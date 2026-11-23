@@ -88,8 +88,20 @@ pub(super) fn write(data: &mut Tag) {
     write_horizon(data);
 }
 
-/// `write` with the list given.
+/// `write` with the list given. An empty list is omitted so unmodded saves do not
+/// add an empty `fml.LoadingModList` tag that vanilla never writes.
 fn write_list(data: &mut Tag, mods: &[ModRecord]) {
+    if mods.is_empty() {
+        if let Tag::Compound(root) = data
+            && let Some(Tag::Compound(fml)) = root.get_mut(&"fml".into())
+        {
+            fml.remove(&"LoadingModList".into());
+            if fml.is_empty() {
+                root.remove(&"fml".into());
+            }
+        }
+        return;
+    }
     let mut fml = compound_or_empty(data.get("fml").cloned());
     put(&mut fml, "LoadingModList", list(mods));
     put(data, "fml", fml);
@@ -252,7 +264,8 @@ fn write_horizon(root: &mut Tag) {
     );
 }
 
-/// `write` with what it records given.
+/// `write` with what it records given. Empty lists and absent commits are omitted,
+/// and the `horizon` root compound itself is omitted when nothing remains in it.
 fn write_with(
     root: &mut Tag,
     content: Option<&[ModRecord]>,
@@ -261,11 +274,23 @@ fn write_with(
 ) {
     let mut compound = compound_or_empty(root.get(COMPOUND).cloned());
     if let Some(content) = content {
-        put(&mut compound, CONTENT_MODS, list(content));
+        if content.is_empty() {
+            if let Tag::Compound(map) = &mut compound {
+                map.remove(&CONTENT_MODS.into());
+            }
+        } else {
+            put(&mut compound, CONTENT_MODS, list(content));
+        }
     }
     if let Some(namespaces) = namespaces {
-        let list = namespaces.iter().map(|namespace| string(namespace));
-        put(&mut compound, BLOCK_NAMESPACES, Tag::List(list.collect()));
+        if namespaces.is_empty() {
+            if let Tag::Compound(map) = &mut compound {
+                map.remove(&BLOCK_NAMESPACES.into());
+            }
+        } else {
+            let list = namespaces.iter().map(|namespace| string(namespace));
+            put(&mut compound, BLOCK_NAMESPACES, Tag::List(list.collect()));
+        }
     }
     match commit {
         Some(commit) => put(&mut compound, BUILD_COMMIT, string(commit)),
@@ -275,7 +300,13 @@ fn write_with(
             }
         }
     }
-    put(root, COMPOUND, compound);
+    if matches!(&compound, Tag::Compound(map) if map.is_empty()) {
+        if let Tag::Compound(map) = root {
+            map.remove(&COMPOUND.into());
+        }
+    } else {
+        put(root, COMPOUND, compound);
+    }
 }
 
 /// What is loaded now, to check a world against.
@@ -661,5 +692,36 @@ mod tests {
             ..Level::default()
         };
         assert!(unchanged.mod_mismatches(&loaded).is_empty());
+    }
+
+    #[test]
+    fn unmodded_saves_omit_empty_fml_and_horizon_tags() {
+        let mut root = Tag::compound([(
+            "Data",
+            Tag::compound([("LevelName", Tag::String("Vanilla".into()))]),
+        )]);
+        write_list(&mut root, &[]);
+        write_with(&mut root, Some(&[]), Some(&[]), None);
+        assert!(root.get("fml").is_none(), "unexpected fml tag: {root:?}");
+        assert!(
+            root.get(COMPOUND).is_none(),
+            "unexpected horizon tag: {root:?}"
+        );
+
+        // Existing unrelated keys in `fml` and `horizon` are preserved when lists clear.
+        let mut with_other = Tag::compound([
+            ("fml", Tag::compound([("Other", Tag::Int(1))])),
+            (COMPOUND, Tag::compound([("Other", Tag::Int(2))])),
+        ]);
+        write_list(&mut with_other, &[]);
+        write_with(&mut with_other, Some(&[]), Some(&[]), None);
+        assert_eq!(
+            with_other.get("fml").and_then(|c| c.get("Other")),
+            Some(&Tag::Int(1))
+        );
+        assert_eq!(
+            with_other.get(COMPOUND).and_then(|c| c.get("Other")),
+            Some(&Tag::Int(2))
+        );
     }
 }
