@@ -15,7 +15,10 @@ use horizon_assets::{
 };
 use horizon_client::fast_hash::{FxHashMap, FxHasher};
 use horizon_core::nbt::Tag;
-use mod_api::{ClientHost, MAX_SPECIAL_MODEL_PARTS, SpecialModelPart, SpecialModelRenderer};
+use mod_api::{
+    ClientHost, MAX_SPECIAL_MODEL_PARTS, SpecialModelContext, SpecialModelPart,
+    SpecialModelRenderer,
+};
 use serde_json::Value;
 use std::{
     hash::{Hash, Hasher},
@@ -78,18 +81,29 @@ pub(in crate::game) fn parts(
     if resolved.failed.load(Ordering::Relaxed) {
         return None;
     }
-    answer(&ANSWERS, Arc::as_ptr(config) as usize, stack, || {
-        // A stack the API can't take is refused alone: the renderer isn't at fault.
-        use super::api_values::TryIntoApi;
-        let api_stack = stack
-            .try_into_api()
-            .map_err(|e| warn_unreadable_once(kind, &stack.item, || format!("{e:?}")))
-            .ok()?;
-        let parts = guarded(kind, resolved, || {
-            resolved.inner.extract(host, &api_stack, config)
-        })?;
-        Some(prepare(&parts))
-    })
+    let cache_across_frames = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        resolved.inner.context()
+    }))
+    .unwrap_or(SpecialModelContext::STACK)
+        == SpecialModelContext::STACK;
+    answer(
+        &ANSWERS,
+        Arc::as_ptr(config) as usize,
+        stack,
+        cache_across_frames,
+        || {
+            // A stack the API can't take is refused alone: the renderer isn't at fault.
+            use super::api_values::TryIntoApi;
+            let api_stack = stack
+                .try_into_api()
+                .map_err(|e| warn_unreadable_once(kind, &stack.item, || format!("{e:?}")))
+                .ok()?;
+            let parts = guarded(kind, resolved, || {
+                resolved.inner.extract(host, &api_stack, config)
+            })?;
+            Some(prepare(&parts))
+        },
+    )
 }
 
 /// Says once per type and item that a stack of the item couldn't be given to the type's
@@ -117,11 +131,12 @@ fn answer(
     answers: &Mutex<Answers>,
     node: usize,
     stack: &StackView,
+    cache_across_frames: bool,
     ask: impl FnOnce() -> Option<PreparedParts>,
 ) -> Option<PreparedParts> {
     let lock = || answers.lock().unwrap_or_else(PoisonError::into_inner);
     let key = (node, stack_hash(stack));
-    if let Some(kept) = lock().drawn(key, stack) {
+    if let Some(kept) = lock().drawn(key, stack, cache_across_frames) {
         return Some(kept);
     }
     if lock()
@@ -160,22 +175,38 @@ struct Kept {
 }
 impl Answers {
     /// The answer kept for a stack equal to `stack`, now drawn in this frame.
-    fn drawn(&mut self, key: (usize, u64), stack: &StackView) -> Option<PreparedParts> {
+    /// When `cache_across_frames` is false (`SpecialModelContext::FRAME`), only an answer
+    /// already extracted in this same frame is reused.
+    fn drawn(
+        &mut self,
+        key: (usize, u64),
+        stack: &StackView,
+        cache_across_frames: bool,
+    ) -> Option<PreparedParts> {
         let frame = self.frame;
         let kept = self
             .kept
             .get_mut(&key)?
             .iter_mut()
             .find(|k| k.stack == *stack)?;
+        if !cache_across_frames && kept.drawn != frame {
+            return None;
+        }
         kept.drawn = frame;
         Some(kept.prepared.clone())
     }
     fn keep(&mut self, key: (usize, u64), stack: &StackView, prepared: PreparedParts) {
-        self.kept.entry(key).or_default().push(Kept {
-            stack: stack.clone(),
-            prepared,
-            drawn: self.frame,
-        });
+        let entries = self.kept.entry(key).or_default();
+        if let Some(existing) = entries.iter_mut().find(|k| k.stack == *stack) {
+            existing.prepared = prepared;
+            existing.drawn = self.frame;
+        } else {
+            entries.push(Kept {
+                stack: stack.clone(),
+                prepared,
+                drawn: self.frame,
+            });
+        }
     }
     /// Starts the next frame of `view`, keeping only the answers drawn since the oldest of the
     /// views' previous frames began: what some view's last frame may have drawn.
@@ -284,10 +315,30 @@ fn checked(parts: &[SpecialModelPart]) -> Result<Vec<SpecialPart>, String> {
             if !pose.is_finite() {
                 return Err(format!("{}'s transform isn't finite", part.model));
             }
+            let item_transform = match part.item_transform {
+                Some(t) => {
+                    let all_finite = t
+                        .rotation
+                        .into_iter()
+                        .chain(t.translation)
+                        .chain(t.scale)
+                        .all(f32::is_finite);
+                    if !all_finite {
+                        return Err(format!("{}'s item transform isn't finite", part.model));
+                    }
+                    Some(horizon_assets::model::ItemTransform {
+                        rotation: t.rotation,
+                        translation: t.translation,
+                        scale: t.scale,
+                    })
+                }
+                None => None,
+            };
             Ok(SpecialPart {
                 model: part.model.clone(),
                 pose,
                 tints: part.tints.iter().map(|&argb| argb as i32).collect(),
+                item_transform,
             })
         })
         .collect()
@@ -339,7 +390,7 @@ mod tests {
         let stack = StackView::new("t:pan", 1);
         let asked = std::cell::Cell::new(0);
         let draw = || {
-            answer(&answers, 1, &stack, || {
+            answer(&answers, 1, &stack, true, || {
                 asked.set(asked.get() + 1);
                 None
             })
@@ -361,7 +412,7 @@ mod tests {
         let answers = Mutex::<Answers>::default();
         let asked = std::cell::Cell::new(0);
         let draw = |node: usize, stack: &StackView| {
-            answer(&answers, node, stack, || {
+            answer(&answers, node, stack, true, || {
                 asked.set(asked.get() + 1);
                 Some(PreparedParts(Arc::new(stack.count)))
             })
@@ -457,5 +508,42 @@ mod tests {
             guarded("t:pan", &renderer(), || Ok(full)).map(|parts| parts.len()),
             Some(MAX_SPECIAL_MODEL_PARTS)
         );
+    }
+
+    #[test]
+    fn frame_policy_reextracts_each_frame_and_preserves_layer_item_transform() {
+        const VIEW: usize = 1;
+        let answers = Mutex::<Answers>::default();
+        let stack = StackView::new("t:animated", 1);
+        let asked = std::cell::Cell::new(0_i32);
+        let draw = || {
+            let prepared = answer(&answers, 1, &stack, false, || {
+                let next = asked.get() + 1;
+                asked.set(next);
+                Some(PreparedParts(Arc::new(next)))
+            })
+            .unwrap();
+            *prepared.0.downcast_ref::<i32>().unwrap()
+        };
+        assert_eq!(draw(), 1);
+        assert_eq!(draw(), 1, "reused within the same frame");
+        answers.lock().unwrap().begin_frame(VIEW);
+        assert_eq!(draw(), 2, "re-extracted on the next frame");
+        answers.lock().unwrap().begin_frame(VIEW);
+        assert_eq!(draw(), 3, "re-extracted on every subsequent frame");
+
+        let layer = mod_api::ItemModelLayer::new("t:item/blade").with_item_transform(
+            mod_api::ItemModelTransform::new([15.0, 30.0, 45.0], [0.1, 0.2, 0.3], [0.5; 3]),
+        );
+        let parts = guarded("t:animated", &renderer(), || Ok(vec![layer])).unwrap();
+        let transform = parts[0].item_transform.expect("layer item transform");
+        assert_eq!(transform.rotation, [15.0, 30.0, 45.0]);
+        assert_eq!(transform.translation, [0.1, 0.2, 0.3]);
+        assert_eq!(transform.scale, [0.5; 3]);
+
+        let bad = mod_api::ItemModelLayer::new("t:item/blade").with_item_transform(
+            mod_api::ItemModelTransform::new([f32::NAN, 0.0, 0.0], [0.0; 3], [1.0; 3]),
+        );
+        assert_eq!(guarded("t:animated", &renderer(), || Ok(vec![bad])), None);
     }
 }

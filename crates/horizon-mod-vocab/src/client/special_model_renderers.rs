@@ -10,6 +10,55 @@ use crate::wire::{Reader, Wire, WireError, Writer};
 use crate::{ClientHost, ItemStack, Tag};
 use std::{collections::BTreeMap, sync::Arc};
 
+/// A per-layer item display transform (rotation in degrees, translation in blocks, scale),
+/// matching a model JSON `display` entry (`ItemTransform`).
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, horizon_mod_api_macros::Wire)]
+pub struct ItemModelTransform {
+    /// Euler rotation in degrees `[x, y, z]`.
+    pub rotation: [f32; 3],
+    /// Translation in blocks `[x, y, z]`.
+    pub translation: [f32; 3],
+    /// Scale factors `[x, y, z]`.
+    pub scale: [f32; 3],
+}
+
+impl ItemModelTransform {
+    /// Identity display transform (no rotation, no translation, unit scale).
+    pub const IDENTITY: Self = Self {
+        rotation: [0.0; 3],
+        translation: [0.0; 3],
+        scale: [1.0; 3],
+    };
+
+    /// A display transform with the given rotation (degrees), translation (blocks), and scale.
+    pub const fn new(rotation: [f32; 3], translation: [f32; 3], scale: [f32; 3]) -> Self {
+        Self {
+            rotation,
+            translation,
+            scale,
+        }
+    }
+}
+
+/// What a [`SpecialModelRenderer`]'s answer depends on, choosing its caching policy.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, horizon_mod_api_macros::Wire)]
+pub enum SpecialModelContext {
+    /// Answer depends only on stack and model configuration; cached across frames while the
+    /// stack is unchanged (the default).
+    #[default]
+    Stack,
+    /// Answer depends on per-frame state (such as animation time); re-extracted on each frame.
+    Frame,
+}
+
+impl SpecialModelContext {
+    /// Stack-only caching policy (alias for [`Self::Stack`]).
+    pub const STACK: Self = Self::Stack;
+    /// Per-frame extraction policy (alias for [`Self::Frame`]).
+    pub const FRAME: Self = Self::Frame;
+}
+
 /// One resource model a special model renderer draws.
 #[non_exhaustive]
 #[derive(Clone, Debug, PartialEq, horizon_mod_api_macros::Wire)]
@@ -22,7 +71,13 @@ pub struct SpecialModelPart {
     /// ARGB per tint index, as an item model's `tints`: a quad with a tint index past them, or
     /// none, draws white.
     pub tints: Vec<u32>,
+    /// Optional per-layer item display transform; when `None`, inherits the special model's
+    /// `base` display transform for the active display context.
+    pub item_transform: Option<ItemModelTransform>,
 }
+
+/// Alias for [`SpecialModelPart`] representing one rendered layer of a special item model.
+pub type ItemModelLayer = SpecialModelPart;
 
 impl SpecialModelPart {
     /// The identity transform.
@@ -34,6 +89,7 @@ impl SpecialModelPart {
             model: model.into(),
             transform: Self::IDENTITY,
             tints: Vec::new(),
+            item_transform: None,
         }
     }
 
@@ -54,6 +110,12 @@ impl SpecialModelPart {
     /// The part tinted per tint index (ARGB).
     pub fn with_tints(mut self, tints: Vec<u32>) -> Self {
         self.tints = tints;
+        self
+    }
+
+    /// Gives this layer its own item display transform instead of inheriting the base model's.
+    pub fn with_item_transform(mut self, item_transform: ItemModelTransform) -> Self {
+        self.item_transform = Some(item_transform);
         self
     }
 }
@@ -86,6 +148,13 @@ pub trait SpecialModelRenderer: Send + Sync + 'static {
         stack: &ItemStack,
         config: &Tag,
     ) -> Result<Vec<SpecialModelPart>, String>;
+
+    /// What this renderer's answer depends on. Defaults to [`SpecialModelContext::STACK`]
+    /// (cached while the stack is unchanged); override to return [`SpecialModelContext::FRAME`]
+    /// for renderers that animate over time or depend on per-frame state.
+    fn context(&self) -> SpecialModelContext {
+        SpecialModelContext::STACK
+    }
 }
 
 crate::wire::wire_handlers::handler!(dyn SpecialModelRenderer, "SpecialModelRenderer");
@@ -212,5 +281,32 @@ mod tests {
             [2.0, 0.0, 0.0, 1.5, 0.0, 2.0, 0.0, 0.25, 0.0, 0.0, 2.0, 0.0]
         );
         assert_eq!(part.tints, [0xFF00_FF00]);
+    }
+
+    #[test]
+    fn layer_owns_item_transform_and_renderer_defaults_to_stack_context() {
+        let renderer = Nothing;
+        assert_eq!(renderer.context(), SpecialModelContext::STACK);
+
+        struct Animated;
+        impl SpecialModelRenderer for Animated {
+            fn context(&self) -> SpecialModelContext {
+                SpecialModelContext::FRAME
+            }
+            fn extract(
+                &self,
+                _: &dyn ClientHost,
+                _: &ItemStack,
+                _: &Tag,
+            ) -> Result<Vec<SpecialModelPart>, String> {
+                Ok(Vec::new())
+            }
+        }
+        assert_eq!(Animated.context(), SpecialModelContext::FRAME);
+
+        let transform = ItemModelTransform::new([10.0, 20.0, 30.0], [0.1, 0.2, 0.3], [0.5; 3]);
+        let layer = ItemModelLayer::new("a:item/blade").with_item_transform(transform);
+        assert_eq!(layer.model, "a:item/blade");
+        assert_eq!(layer.item_transform, Some(transform));
     }
 }
