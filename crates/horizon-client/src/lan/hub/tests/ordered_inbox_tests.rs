@@ -95,7 +95,7 @@ fn an_away_players_packets_keep_their_order_around_one_for_the_server() {
     publish_packet(
         &hub,
         S::ChatCommand(horizon_protocol::packets::play::ChatCommand {
-            command: "kill @a".to_owned(),
+            command: "fill 0 0 0 1 1 1 stone".to_owned(),
         }),
     );
     publish_packet(&hub, S::ClientTickEnd(horizon_protocol::packets::Empty));
