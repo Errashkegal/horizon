@@ -99,11 +99,25 @@ pub struct ModCraft {
     pub result: Option<ItemStack>,
 }
 
-/// Dispatch a mod menu type's `stillValid` answer for a player's menu: `pos` is
-/// `Some([x, y, z])` for a block menu and `None` for a blockless menu; `valid`
-/// arrives as the game's own answer and the scoped part may change it.
+/// Dispatch a mod menu type's `stillValid` answer for a player's block
+/// menu: `valid` arrives as the game's own answer and the scoped part may change it.
 #[inline(always)]
 pub fn native_menu_still_valid(
+    context: &LoopContext,
+    player: u128,
+    menu: &str,
+    pos: [i32; 3],
+    eye: [f64; 3],
+    valid: &mut bool,
+) {
+    crate::native_client_hooks::menu_still_valid(context, player, menu, pos, eye, valid);
+}
+
+/// Dispatch a mod menu type's `stillValid` answer for a player's blockless
+/// menu (`Slots::Native`): `pos` is `None` (or the optional position passed when
+/// opened) and `valid` starts `true`; the scoped part may set it to `false`.
+#[inline(always)]
+pub fn native_blockless_menu_still_valid(
     context: &LoopContext,
     player: u128,
     menu: &str,
@@ -111,23 +125,25 @@ pub fn native_menu_still_valid(
     eye: [f64; 3],
     valid: &mut bool,
 ) {
-    crate::native_client_hooks::menu_still_valid(context, player, menu, pos, eye, valid);
+    crate::native_client_hooks::blockless_menu_still_valid(context, player, menu, pos, eye, valid);
 }
 
-/// Whether a menu of this type asks its parts `menu_still_valid`: only a mod
-/// menu type, and only when a part on it answers. Resolved once, when it opens.
+/// Whether a menu of this type asks its parts `menu_still_valid` or
+/// `blockless_menu_still_valid`: only a mod menu type, and only when a part on
+/// it answers. Resolved once, when it opens.
 pub fn asks_still_valid(mod_type: Option<&crate::containers::ModMenuType>, menu: &str) -> bool {
-    mod_type.is_some() && crate::native_client_hooks::menu_still_valid_listens(menu)
+    mod_type.is_some()
+        && (crate::native_client_hooks::menu_still_valid_listens(menu)
+            || crate::native_client_hooks::blockless_menu_still_valid_listens(menu))
 }
 
 impl Menu {
     /// `AbstractContainerMenu.stillValid` of this menu for the guest: its
     /// slots' own answer (`Slots::still_valid`), which the parts on its mod
-    /// menu type may change (`menu_still_valid`). Vanilla menu types, chest
-    /// vehicles and menus whose type no part answers are not asked, nor is a
-    /// block menu whose block entities are gone: it closes. Blockless mod menus
-    /// (`Slots::Native`) are asked with `pos: None` (or the optional position
-    /// passed when opened) and `valid` starting `true`.
+    /// menu type may change (`menu_still_valid` for block menus,
+    /// `blockless_menu_still_valid` for blockless `Slots::Native` menus).
+    /// Vanilla menu types, chest vehicles and menus whose type no part answers
+    /// are not asked, nor is a block menu whose block entities are gone: it closes.
     pub fn still_valid(&self, context: &LoopContext, world: &World, guest: &Guest) -> bool {
         if !self.asks_still_valid {
             return self.slots.still_valid(world, guest, self.pos);
@@ -145,7 +161,7 @@ impl Menu {
                     context,
                     guest.uuid,
                     &self.registry_id,
-                    Some([k.0, k.1, k.2]),
+                    [k.0, k.1, k.2],
                     guest.eye(),
                     &mut valid,
                 );
@@ -163,7 +179,7 @@ impl Menu {
                     context,
                     guest.uuid,
                     &self.registry_id,
-                    Some([k.0, k.1, k.2]),
+                    [k.0, k.1, k.2],
                     guest.eye(),
                     &mut valid,
                 );
@@ -171,7 +187,7 @@ impl Menu {
             }
             Slots::Native => {
                 let mut valid = true;
-                native_menu_still_valid(
+                native_blockless_menu_still_valid(
                     context,
                     guest.uuid,
                     &self.registry_id,

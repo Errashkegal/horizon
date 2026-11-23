@@ -8,7 +8,9 @@ use horizon_client::{
     lan::menu::{Menu, Slots, VEHICLE_KEY_Y, asks_still_valid},
 };
 use horizon_protocol::packets::play::{ContainerClick, Serverbound};
-use mod_api::{Hooks, MenuPart, MenuStillValidEvent, ModEntry, Mods, Registrar};
+use mod_api::{
+    BlocklessMenuStillValidEvent, Hooks, MenuPart, MenuStillValidEvent, ModEntry, Mods, Registrar,
+};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -26,6 +28,17 @@ struct Shell;
 #[mod_api::horizon_part]
 impl MenuPart for Shell {
     fn menu_still_valid(&self, _: &dyn mod_api::LoopContext, event: &mut MenuStillValidEvent<'_>) {
+        ASKED.fetch_add(1, Ordering::Relaxed);
+        assert_eq!(event.menu, "test:shell");
+        LAST_HAS_POS.store(true, Ordering::Relaxed);
+        LAST_INITIAL_VALID.store(event.valid, Ordering::Relaxed);
+        event.valid = KEEP.load(Ordering::Relaxed);
+    }
+    fn blockless_menu_still_valid(
+        &self,
+        _: &dyn mod_api::LoopContext,
+        event: &mut BlocklessMenuStillValidEvent<'_>,
+    ) {
         ASKED.fetch_add(1, Ordering::Relaxed);
         assert_eq!(event.menu, "test:shell");
         LAST_HAS_POS.store(event.pos.is_some(), Ordering::Relaxed);
