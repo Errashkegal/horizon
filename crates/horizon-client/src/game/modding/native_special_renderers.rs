@@ -16,7 +16,7 @@ use horizon_assets::{
 use horizon_client::fast_hash::{FxHashMap, FxHasher};
 use horizon_core::nbt::Tag;
 use mod_api::{
-    ClientHost, MAX_SPECIAL_MODEL_PARTS, SpecialModelContext, SpecialModelPart,
+    ClientHost, ItemModelLayer, MAX_SPECIAL_MODEL_PARTS, SpecialModelContext, SpecialModelPart,
     SpecialModelRenderer,
 };
 use serde_json::Value;
@@ -27,7 +27,8 @@ use std::{
 
 /// The registrations, by slot ([`SpecialModelSlot`]): each type and its renderer, kept once at
 /// start.
-static REGISTERED: OnceLock<Vec<(String, Resolved<dyn SpecialModelRenderer>)>> = OnceLock::new();
+static REGISTERED: OnceLock<Vec<(String, SpecialModelContext, Resolved<dyn SpecialModelRenderer>)>> =
+    OnceLock::new();
 
 /// The prepared answers of the stacks drawn since the last frame began.
 static ANSWERS: LazyLock<Mutex<Answers>> = LazyLock::new(Mutex::default);
@@ -42,7 +43,7 @@ pub(super) fn register(renderers: Vec<(String, Arc<dyn SpecialModelRenderer>)>) 
         .set(
             renderers
                 .into_iter()
-                .map(|(kind, renderer)| (kind, Resolved::new(renderer)))
+                .map(|(kind, renderer)| (kind, SpecialModelContext::STACK, Resolved::new(renderer)))
                 .collect(),
         )
         .is_ok()
@@ -51,7 +52,7 @@ pub(super) fn register(renderers: Vec<(String, Arc<dyn SpecialModelRenderer>)>) 
 /// On every resource reload: the renderers that failed are asked again, and no answer is kept
 /// (the model nodes and baked models they belonged to are gone).
 pub(in crate::game) fn reload() {
-    for (_, resolved) in REGISTERED.get().into_iter().flatten() {
+    for (_, _, resolved) in REGISTERED.get().into_iter().flatten() {
         resolved.failed.store(false, Ordering::Relaxed);
     }
     let mut answers = answers();
@@ -77,15 +78,11 @@ pub(in crate::game) fn parts(
     stack: &StackView,
     prepare: impl FnOnce(&[SpecialPart]) -> PreparedParts,
 ) -> Option<PreparedParts> {
-    let (kind, resolved) = REGISTERED.get()?.get(slot.0 as usize)?;
+    let (kind, context, resolved) = REGISTERED.get()?.get(slot.0 as usize)?;
     if resolved.failed.load(Ordering::Relaxed) {
         return None;
     }
-    let cache_across_frames = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        resolved.inner.context()
-    }))
-    .unwrap_or(SpecialModelContext::STACK)
-        == SpecialModelContext::STACK;
+    let cache_across_frames = *context == SpecialModelContext::STACK;
     answer(
         &ANSWERS,
         Arc::as_ptr(config) as usize,
@@ -300,13 +297,20 @@ fn guarded(
 /// `parts` as the resolver takes them, or why they are refused: more than
 /// [`MAX_SPECIAL_MODEL_PARTS`], or a transform that isn't finite. Nothing is kept of a refusal.
 fn checked(parts: &[SpecialModelPart]) -> Result<Vec<SpecialPart>, String> {
-    if parts.len() > MAX_SPECIAL_MODEL_PARTS {
+    let layers: Vec<ItemModelLayer> = parts.iter().cloned().map(ItemModelLayer::from).collect();
+    checked_layers(&layers)
+}
+
+/// `layers` as the resolver takes them, or why they are refused: more than
+/// [`MAX_SPECIAL_MODEL_PARTS`], or a transform/item_transform that isn't finite.
+fn checked_layers(layers: &[ItemModelLayer]) -> Result<Vec<SpecialPart>, String> {
+    if layers.len() > MAX_SPECIAL_MODEL_PARTS {
         return Err(format!(
             "{} parts, more than {MAX_SPECIAL_MODEL_PARTS}",
-            parts.len()
+            layers.len()
         ));
     }
-    parts
+    layers
         .iter()
         .map(|part| {
             let [a, b, c, d, e, f, g, h, i, j, k, l] = part.transform;
@@ -535,8 +539,11 @@ mod tests {
         let layer = mod_api::ItemModelLayer::new("t:item/blade").with_item_transform(
             mod_api::ItemModelTransform::new([15.0, 30.0, 45.0], [0.1, 0.2, 0.3], [0.5; 3]),
         );
-        let parts = guarded("t:animated", &renderer(), || Ok(vec![layer])).unwrap();
-        let transform = parts[0].item_transform.expect("layer item transform");
+        let parts = checked_layers(&[layer]).unwrap();
+        let transform = parts[0]
+            .item_transform
+            .as_ref()
+            .expect("layer item transform");
         assert_eq!(transform.rotation, [15.0, 30.0, 45.0]);
         assert_eq!(transform.translation, [0.1, 0.2, 0.3]);
         assert_eq!(transform.scale, [0.5; 3]);
@@ -544,6 +551,6 @@ mod tests {
         let bad = mod_api::ItemModelLayer::new("t:item/blade").with_item_transform(
             mod_api::ItemModelTransform::new([f32::NAN, 0.0, 0.0], [0.0; 3], [1.0; 3]),
         );
-        assert_eq!(guarded("t:animated", &renderer(), || Ok(vec![bad])), None);
+        assert!(checked_layers(&[bad]).is_err());
     }
 }

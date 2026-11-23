@@ -42,6 +42,7 @@ impl ItemModelTransform {
 }
 
 /// What a [`SpecialModelRenderer`]'s answer depends on, choosing its caching policy.
+#[non_exhaustive]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, horizon_mod_api_macros::Wire)]
 pub enum SpecialModelContext {
     /// Answer depends only on stack and model configuration; cached across frames while the
@@ -71,13 +72,7 @@ pub struct SpecialModelPart {
     /// ARGB per tint index, as an item model's `tints`: a quad with a tint index past them, or
     /// none, draws white.
     pub tints: Vec<u32>,
-    /// Optional per-layer item display transform; when `None`, inherits the special model's
-    /// `base` display transform for the active display context.
-    pub item_transform: Option<ItemModelTransform>,
 }
-
-/// Alias for [`SpecialModelPart`] representing one rendered layer of a special item model.
-pub type ItemModelLayer = SpecialModelPart;
 
 impl SpecialModelPart {
     /// The identity transform.
@@ -89,7 +84,6 @@ impl SpecialModelPart {
             model: model.into(),
             transform: Self::IDENTITY,
             tints: Vec::new(),
-            item_transform: None,
         }
     }
 
@@ -112,11 +106,69 @@ impl SpecialModelPart {
         self.tints = tints;
         self
     }
+}
+
+/// One rendered layer of a special item model, optionally owning its own item display transform.
+#[non_exhaustive]
+#[derive(Clone, Debug, PartialEq, horizon_mod_api_macros::Wire)]
+pub struct ItemModelLayer {
+    /// The model's id (`mymod:item/skillet_pan`), a model file of the packs.
+    pub model: String,
+    /// Row-major 3×4 affine transform in the special model's space.
+    pub transform: [f32; 12],
+    /// ARGB per tint index.
+    pub tints: Vec<u32>,
+    /// Optional per-layer item display transform; when `None`, inherits the special model's
+    /// `base` display transform for the active display context.
+    pub item_transform: Option<ItemModelTransform>,
+}
+
+impl ItemModelLayer {
+    /// `model` where the special model is, untinted and inheriting the base display transform.
+    pub fn new(model: impl Into<String>) -> Self {
+        Self {
+            model: model.into(),
+            transform: SpecialModelPart::IDENTITY,
+            tints: Vec::new(),
+            item_transform: None,
+        }
+    }
+
+    /// The layer drawn under `transform` (row-major 3×4 affine).
+    pub fn with_transform(mut self, transform: [f32; 12]) -> Self {
+        self.transform = transform;
+        self
+    }
+
+    /// The layer moved by `by`, in blocks, after its transform.
+    pub fn translated(mut self, by: [f32; 3]) -> Self {
+        self.transform[3] += by[0];
+        self.transform[7] += by[1];
+        self.transform[11] += by[2];
+        self
+    }
+
+    /// The layer tinted per tint index (ARGB).
+    pub fn with_tints(mut self, tints: Vec<u32>) -> Self {
+        self.tints = tints;
+        self
+    }
 
     /// Gives this layer its own item display transform instead of inheriting the base model's.
     pub fn with_item_transform(mut self, item_transform: ItemModelTransform) -> Self {
         self.item_transform = Some(item_transform);
         self
+    }
+}
+
+impl From<SpecialModelPart> for ItemModelLayer {
+    fn from(part: SpecialModelPart) -> Self {
+        Self {
+            model: part.model,
+            transform: part.transform,
+            tints: part.tints,
+            item_transform: None,
+        }
     }
 }
 
@@ -148,13 +200,6 @@ pub trait SpecialModelRenderer: Send + Sync + 'static {
         stack: &ItemStack,
         config: &Tag,
     ) -> Result<Vec<SpecialModelPart>, String>;
-
-    /// What this renderer's answer depends on. Defaults to [`SpecialModelContext::STACK`]
-    /// (cached while the stack is unchanged); override to return [`SpecialModelContext::FRAME`]
-    /// for renderers that animate over time or depend on per-frame state.
-    fn context(&self) -> SpecialModelContext {
-        SpecialModelContext::STACK
-    }
 }
 
 crate::wire::wire_handlers::handler!(dyn SpecialModelRenderer, "SpecialModelRenderer");
@@ -284,29 +329,17 @@ mod tests {
     }
 
     #[test]
-    fn layer_owns_item_transform_and_renderer_defaults_to_stack_context() {
-        let renderer = Nothing;
-        assert_eq!(renderer.context(), SpecialModelContext::STACK);
-
-        struct Animated;
-        impl SpecialModelRenderer for Animated {
-            fn context(&self) -> SpecialModelContext {
-                SpecialModelContext::FRAME
-            }
-            fn extract(
-                &self,
-                _: &dyn ClientHost,
-                _: &ItemStack,
-                _: &Tag,
-            ) -> Result<Vec<SpecialModelPart>, String> {
-                Ok(Vec::new())
-            }
-        }
-        assert_eq!(Animated.context(), SpecialModelContext::FRAME);
+    fn layer_owns_item_transform_and_context_defaults_to_stack() {
+        assert_eq!(SpecialModelContext::default(), SpecialModelContext::STACK);
+        assert_ne!(SpecialModelContext::STACK, SpecialModelContext::FRAME);
 
         let transform = ItemModelTransform::new([10.0, 20.0, 30.0], [0.1, 0.2, 0.3], [0.5; 3]);
         let layer = ItemModelLayer::new("a:item/blade").with_item_transform(transform);
         assert_eq!(layer.model, "a:item/blade");
         assert_eq!(layer.item_transform, Some(transform));
+
+        let converted = ItemModelLayer::from(SpecialModelPart::new("a:item/hilt"));
+        assert_eq!(converted.model, "a:item/hilt");
+        assert_eq!(converted.item_transform, None);
     }
 }
