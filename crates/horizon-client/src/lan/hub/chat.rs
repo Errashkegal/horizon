@@ -652,6 +652,38 @@ impl Hub {
         }
     }
 
+    /// MsgCommand.sendMessage to players another hub holds (a region): the outgoing line for the sender and the
+    /// incoming one for each, as unsigned disguised chat: the signed chain of a message is kept by the hub of its
+    /// recipient.
+    pub fn whisper_roster(&self, i: usize, targets: &[super::super::RosterEntry], text: &str) {
+        let (uuid, name) = (self.guests[i].uuid, self.guests[i].name.clone());
+        let (outgoing, incoming) = (
+            self.chat_type_id("msg_command_outgoing"),
+            self.chat_type_id("msg_command_incoming"),
+        );
+        for e in targets {
+            let called = e.info.name.clone().unwrap_or_default();
+            let out = play::ChatTypeBound {
+                chat_type: outgoing,
+                name: self.player_display_name(uuid, &name),
+                target: Some(self.player_display_name(e.uuid, &called)),
+            };
+            let inc = play::ChatTypeBound {
+                chat_type: incoming,
+                name: self.player_display_name(uuid, &name),
+                target: None,
+            };
+            self.send_disguised(i, literal(text), out);
+            e.sender.send(
+                C::DisguisedChat(play::DisguisedChat {
+                    message: literal(text),
+                    chat_type: inc,
+                })
+                .encode(),
+            );
+        }
+    }
+
     /// MsgCommand.sendMessage from a source that is no player (the console, a command block): the
     /// incoming line for each target, an unsigned disguised chat bound to the source's name.
     pub fn whisper_from_source(&self, targets: &[usize], name: Tag, text: &str) {

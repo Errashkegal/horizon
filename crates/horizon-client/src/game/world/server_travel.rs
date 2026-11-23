@@ -345,12 +345,25 @@ impl Game<'_> {
             });
         }
     }
-    /// Whether a trip is waiting that is more than a respawn at this level's own world spawn: a portal, a
-    /// command's arrival, a respawn in another level. A resident region comes home for these.
+    /// Whether a trip is waiting that the server's thread has to see: a portal, an End gateway, a respawn at a
+    /// bed or an anchor, a trip into another level than this game's. A resident region comes home for these. The
+    /// arrival of a player who is already in this level (a command's or a hand-off's, `placed` or not) and a
+    /// respawn at its own world spawn wait for the chunks around them, which the region loads itself: it finishes
+    /// them in `arrive_server_trips`. A trip of a player this game no longer holds is dropped there.
     pub(super) fn has_trip_between_levels(&self) -> bool {
-        self.server_trips
-            .iter()
-            .any(|t| !(t.world_spawn && t.dim == self.dim))
+        let holds = |conn: u32| {
+            self.lan
+                .as_ref()
+                .is_some_and(|h| h.hub.guests.iter().any(|g| g.conn == conn))
+        };
+        self.server_trips.iter().any(|t| {
+            holds(t.conn)
+                && !(t.dim == self.dim
+                    && !t.end
+                    && t.plan.is_none()
+                    && t.gateway.is_none()
+                    && (t.respawn.is_none() || t.world_spawn))
+        })
     }
     /// Whether `conn` is between two levels: the server leaves its body
     /// alone until it arrives.

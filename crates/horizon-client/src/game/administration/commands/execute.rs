@@ -71,6 +71,9 @@ pub(in crate::game) struct ExecState {
     /// The leaf text of the mod command whose `run_mod_command` listeners run
     /// (`ServerHost::mod_command_raw`).
     pub native_command_raw: Option<String>,
+    /// The command running was also sent to other regions (`region_scatter.rs`): the lines inside it are the
+    /// command's own and are not sent on.
+    pub in_scatter: bool,
 }
 
 /// A modifier that brings the sources to `max_command_forks` ends the chain
@@ -286,6 +289,18 @@ impl Game<'_> {
     /// Run a parsed command (`root` is the first context; `ctx` the one with
     /// the executable node): `execute` and `return` walk their own chains.
     pub(in crate::game) fn run_chain(&mut self, root: &Context, ctx: &Context) -> R<i32> {
+        // A command that works on targets other regions hold is sent to them as well, and runs here for
+        // what this game holds (region_scatter.rs).
+        let Some(plan) = self.scatter_plan(root, ctx) else {
+            return self.run_chain_here(root, ctx);
+        };
+        self.scatter_out(plan, root, ctx);
+        self.exec.in_scatter = true;
+        let result = self.run_chain_here(root, ctx);
+        self.exec.in_scatter = false;
+        result
+    }
+    fn run_chain_here(&mut self, root: &Context, ctx: &Context) -> R<i32> {
         self.exec.commands += 1;
         let limit = self
             .ui

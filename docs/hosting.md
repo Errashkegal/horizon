@@ -927,30 +927,79 @@ Region ticking trades some of vanilla's behaviour for speed, the way other regio
   world border, the game rules and the level data are the level's own (the global tick's, [server-levels.md](
   server-levels.md#the-global-tick)): a region reads a snapshot of them at the start of its tick, so it sees them one
   tick late, and never waits for them.
-- **Things that need the whole level bring regions home first.** Commands (the console's too), datapack tick
-  functions, a join or a leave, a death, a save, and a native mod's hook for a player make the regions involved
-  (often all of them) come back to the server's thread before they run. They work as without regions; a datapack
-  that runs every tick, or a busy command line, costs most of the gain. Teleports are an exception, below, and so
-  are `/time`, `/weather` and `/gamerule`: the region of the player who typed one runs it, with no region coming
-  home, and the change is in every region at its next tick. Its feedback reaches the operators of that region
-  (the console and the log get it too).
+- **Things that need the whole level bring regions home first.** A command that names a block or an area (`/fill`,
+  `/setblock`, `/clone`), the scoreboard, storage or a function by itself, a save, a stop, a native mod's hook for a
+  player, and a command from a mod make the regions involved (often all of them) come back to the server's thread
+  before they run. They work as without regions; a busy line of them costs most of the gain. What works on the
+  entities a name or a selector finds does not (next point), and neither do teleports, `/time`, `/weather` and
+  `/gamerule`: the region of the player who typed one runs it, with no region coming home, and the change is in
+  every region at its next tick. Its feedback reaches the operators of that region (the console and the log get it
+  too).
+- **Commands across regions.** A player's command runs in their region, on what that region holds: its chunks, its
+  entities and its players. A name, `@a` or `@e` that is not found there is looked for in every other region, and
+  the effect happens in the region that holds the target. This is how it works:
+  - the command is run by the sender's region as usual, and the same command, already parsed, is sent as a task to
+    the regions that may hold a target: the one region that holds a named player (from the shared player list), or
+    every other region and the server thread's game for `@a` and `@e`. Each runs it at its next tick **as the same
+    sender** (name, permission, position and the level `execute in` named), so `/msg` is from them and
+    `distance=` and relative coordinates read their place;
+  - each region answers with whether the command did anything and what it told. The sender is told the lines of
+    the regions where it did something, and, where it did nothing anywhere, the failure of their own region ("No
+    entity was found"). The answers come a tick or two later than without regions; a region that does not answer
+    in two seconds is not waited for;
+  - it covers `/give`, `/kill`, `/effect`, `/clear`, `/gamemode`, `/xp`, `/tell` and `/msg`, `/tellraw`, `/title`,
+    `/tp`, `/tag`, `/attribute`, `/enchant`, `/advancement`, `/recipe`, `/damage`, `/rotate`, `/swing`,
+    `/playsound`, `/stopsound`, `/data get|merge|modify|remove entity` and `/item replace|modify entity`;
+  - the rest of the selectors look in the sender's region only: `@s`, `@p`, `@r`, `@n`, `limit=`, `sort=`, and a
+    selector with `distance=`, a position or `dx`, `dy`, `dz` (they find what is near the sender, and a region is
+    never near another). So `@a[distance=..10]` reaches the players around the sender and `@p` is the nearest in
+    the sender's region. A UUID that is not here is looked for like a name;
+  - a result is the sender's own region's: `execute store` and the count a command returns do not add up what
+    other regions did. An `execute` with `if`, `unless`, `store`, a score, a block, storage or an absolute position
+    in a player's line is not run in the region: the regions come home for it, as without this;
+  - a coordinate is read in the region that runs the command. A position in a chunk another region holds, or no
+    region, is "not loaded" there. Use `execute as <player> at @s run …` to act where a player stands, or the
+    console; a command that names a block or an area still brings the regions home, as above.
+
+  **`/execute as … at …`.** `execute` forks on entities in the region of the sender, and also in every other region
+  for `as @a`, `as @e`, `as <name>`, `at @a`, `at @e` and `at <name>` that is the first entity fork of the chain
+  (before any `if` or `unless`): each region runs the rest of the chain, once for each executor it holds, with that
+  executor and, after `at`, their place. So `execute as @a at @s run give @s minecraft:apple` and `execute as @a run
+  effect give @s minecraft:glowing` work for every player in every region and level, each in their own region. Its
+  `run` part must be one of the commands listed above, or `function`. The executor's place is that region's:
+  `execute as @a run setblock ~ ~ ~ stone` (no `at @s`) runs at the sender's place in each region, where it is not
+  loaded in all but one.
+
+  **Functions, tick functions and command blocks.** Datapack functions run where they are called, with no region
+  brought home. A `#minecraft:tick`, `#minecraft:load` or scheduled function runs on the server thread's game, the
+  global tick's: as the server, at the world spawn, on the chunks and players that game holds,
+  and each line that works on the targets its selectors find (the list above) is also sent to the regions that
+  hold them, like a console line, with its feedback dropped. A function a player runs (or `execute … run
+  function`) runs in the region of the one who ran it, and its lines are sent to other regions the same way. Every
+  line is its own command: nothing joins what two lines did, and `return` or a score a line reads sees one game's
+  scoreboard (the scoreboard, boss bars and storage are not shared between regions yet: a tick function that
+  counts a score for every player in a region counts the ones its own game holds). A command block runs in the
+  region that owns its chunk, as any block entity does, with its selectors sent on in the same way; its output goes
+  to the block. A command block in a chunk no region owns (nobody is near) does not tick, as in vanilla.
+
+  **The console, RCON and the control socket** run a line that works on targets on the server thread's game, with
+  no region brought home, and send it to every region the same way; the output is the lines of the regions where it
+  did something, answered a tick or two later. A line that names a block or an area still brings the regions home.
+  A command from a native mod does too.
 - **Teleports hand the player to the region that owns the place.** A player who is teleported (a command, a
   portal, a respawn, a mod, another region's task) goes to the region that owns where they arrive, in their level
   or in another, and no other region comes home for it. A place no region owns gets a region of its own; a level
   with no regions is the server thread's. `/tp <targets> <player>` for a player in another region (of the same
-  level or another) asks that player's region for their place first: the region answers at its next tick, so the
-  command runs a tick or two later than without regions (held until then, five seconds at most, then it fails with
-  "No entity was found"). Only a command typed by a player that is made of nothing but the `/tp` is held: inside a
-  function or an `execute` chain, a player in another region is not found. `/tp <player in another region>
-  <destination>` is run by that player's own region. Work for a region or an entity is queued, never run across
-  regions: a region's queue is run at its next tick, an entity's by whichever region holds the entity then (it
-  follows the entity when it is handed over), and a task whose entity is gone for good is dropped after five
-  seconds.
+  level or another) uses the place their region last reported, at most a tick old, so it works in a function or an
+  `execute` chain too, the End's players and the Overworld's alike. `/tp <player in another region> <destination>`
+  is run by that player's own region, as any command that works on a player. Work for a region or an entity is
+  queued, never run across regions: a region's queue is run at its next tick, an entity's by whichever region
+  holds the entity then (it follows the entity when it is handed over), and a task whose entity is gone for good is
+  dropped after five seconds.
 - **Chat stays in its region.** A line a player says is relayed by their region to its own players, and the
   server's thread carries it to the others (the server's own players and the other regions, which send it at
   their next tick). It brings no region home, unless a native mod has to see it first, or the chat filter refuses it
   (or someone is muted): the server's thread then handles it.
-- **Command blocks** reach only the chunks and players of the region they are in.
 - **Scores** a region's players change reach the clients when the region comes home.
 - **Raids and the dragon fight** run on the server's thread: a level with a raid near a player, and the End until its
   dragon is killed, are not split. A raid a player starts in a region brings that region home.

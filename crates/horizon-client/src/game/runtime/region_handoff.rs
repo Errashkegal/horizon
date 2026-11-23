@@ -67,6 +67,11 @@ impl Game<'_> {
         host.hub.release_away_conns(&[conn]);
         self.bind_lan_residents();
         self.arrive_player(super::commands::Target::Guest(conn), arrival);
+        // A trip into another level is made now, with the other level's regions still out: left queued, it
+        // would bring every region home when this tick came to look at what they have to say.
+        if arrival.dim != from {
+            self.run_level_teleports();
+        }
     }
 
     /// `conn` is no longer among the connections of any resident region.

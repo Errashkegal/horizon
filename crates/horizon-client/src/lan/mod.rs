@@ -872,9 +872,36 @@ pub struct RosterEntry {
     /// The scoreboard as this player's client has it, while the player is in another hub than the one whose tick
     /// sends the scoreboard (None: the player's own hub keeps it).
     pub scoreboard: Option<scoreboard::View>,
+    /// Where the player stood at the end of their hub's last tick (None until the hub has ticked with them).
+    /// Another region reads it without asking: a command that names the player as a destination (`/tp`) finds
+    /// them in a function or an `execute` chain too, at most one tick behind.
+    pub place: Option<RosterPlace>,
+}
+
+/// Where a player stood at the end of their hub's last tick.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RosterPlace {
+    pub dimension: String,
+    pub position: [f64; 3],
+    pub rotation: [f32; 2],
 }
 
 impl Shared {
+    /// Records where the players of one hub stand (`places`: connection and place): every tick, from
+    /// [`hub::Hub::end_tick`].
+    pub fn roster_set_places(&self, places: &[(u32, RosterPlace)]) {
+        if places.is_empty() {
+            return;
+        }
+        let mut roster = self.roster.lock().unwrap();
+        for e in roster.iter_mut() {
+            if let Some((_, place)) = places.iter().find(|(conn, _)| *conn == e.conn)
+                && e.place.as_ref() != Some(place)
+            {
+                e.place = Some(place.clone());
+            }
+        }
+    }
     /// The scoreboard a player's client has, kept here while a region holds the player.
     pub fn roster_lend_scoreboard(&self, conn: u32, view: scoreboard::View) {
         if let Some(e) = self
@@ -920,8 +947,10 @@ impl Shared {
         match roster.iter_mut().find(|e| e.conn == entry.conn) {
             Some(e) => {
                 let kept = e.scoreboard.take();
+                let place = e.place.take();
                 *e = entry;
                 e.scoreboard = kept;
+                e.place = place;
             }
             None => roster.push(entry),
         }

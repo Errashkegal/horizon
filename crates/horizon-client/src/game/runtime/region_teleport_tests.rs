@@ -41,6 +41,8 @@ struct Seen {
     /// How many times it was shown the death screen, and was sent a respawn.
     deaths: u32,
     respawns: u32,
+    /// The private messages it was sent (`/msg`), as `ClientboundDisguisedChatPacket` text.
+    whispers: Vec<String>,
 }
 
 thread_local! {
@@ -141,6 +143,11 @@ impl Bot {
                         seen.respawns += 1;
                     }
                     C::PlayerChat(c) => s.lock().unwrap().said.push(c.content),
+                    C::DisguisedChat(c) => s
+                        .lock()
+                        .unwrap()
+                        .whispers
+                        .push(readable(&format!("{:?}", c.message))),
                     C::PlayerInfoUpdate(u) => {
                         let mut seen = s.lock().unwrap();
                         for e in u.entries {
@@ -175,12 +182,13 @@ impl Bot {
                     C::KeepAlive(k) => send(S::KeepAlive(k)),
                     C::Ping(p) => send(S::Pong(p)),
                     C::SystemChat(chat) => {
-                        let text = format!("{:?}", chat.content);
+                        // The strings spelled out: a component's debug text holds their bytes.
+                        let text = readable(&format!("{:?}", chat.content));
                         let mut seen = s.lock().unwrap();
                         if text.contains("argument.entity.notfound") {
                             seen.notfound += 1;
                         }
-                        seen.chat.push(readable(&text));
+                        seen.chat.push(text);
                     }
                     C::Disconnect(d) => {
                         s.lock().unwrap().left = Some(format!("{d:?}"));
@@ -320,7 +328,7 @@ fn until(game: &mut Game<'_>, what: &str, secs: u64, mut done: impl FnMut(&mut G
     let deadline = Instant::now() + Duration::from_secs(secs);
     while !done(game) {
         if Instant::now() >= deadline {
-            let held: Vec<_> = ["Alpha", "Bravo", "Charlie"]
+            let held: Vec<_> = ["Alpha", "Bravo", "Charlie", "Delta", "Echo"]
                 .iter()
                 .map(|n| (*n, find(game, n)))
                 .collect();
@@ -1409,4 +1417,302 @@ fn players_join_leave_die_respawn_chat_and_change_the_tab_list_across_regions_wi
 /// The connection of the player `name` in whichever game holds them.
 fn guest_conn_in(game: &mut Game<'_>, name: &str) -> u32 {
     in_region(game, name, |w| guest_conn(w, name)).expect("a region holds the player")
+}
+
+/// The player `name` wherever the server holds them, read by `f`: the server's own game, or a resident region at
+/// rest.
+fn holding<R>(
+    game: &mut Game<'_>,
+    name: &str,
+    f: impl FnOnce(&horizon_client::lan::guest::Guest) -> R,
+) -> Option<R> {
+    if let Some(g) = game
+        .lan
+        .as_ref()?
+        .hub
+        .guests
+        .iter()
+        .find(|g| g.name == name && g.placed)
+    {
+        return Some(f(g));
+    }
+    for set in game.regions.resident.values_mut() {
+        for slot in &mut set.games {
+            let _ = slot.home(Some(Instant::now()));
+            let Some(w) = slot.game.as_deref() else {
+                continue;
+            };
+            if let Some(g) = w
+                .lan
+                .as_ref()
+                .and_then(|h| h.hub.guests.iter().find(|g| g.name == name && g.placed))
+            {
+                return Some(f(g));
+            }
+        }
+    }
+    None
+}
+
+/// Whether the player has the effect `name` (an id with or without its namespace).
+fn has_effect(p: &horizon_client::lan::guest::Guest, name: &str) -> bool {
+    p.effects
+        .list
+        .iter()
+        .any(|e| e.id.trim_start_matches("minecraft:") == name)
+}
+
+/// How many of `item` the player `name` carries.
+fn carried(game: &mut Game<'_>, name: &str, item: &str) -> i64 {
+    holding(game, name, |g| {
+        g.inventory
+            .iter()
+            .flatten()
+            .filter(|s| &*s.item == item)
+            .map(|s| i64::from(s.count))
+            .sum()
+    })
+    .unwrap_or(0)
+}
+
+/// A player's chat, as the server told their client, holds `key` this many times.
+fn told(bot: &Bot, key: &str) -> usize {
+    bot.seen
+        .lock()
+        .unwrap()
+        .chat
+        .iter()
+        .filter(|l| l.contains(key))
+        .count()
+}
+
+/// Players in several regions of the Overworld and the End, and the commands they type. Every row of the review's
+/// teleport table passes (the End included), and `/give`, `/kill`, `/effect`, `/msg`, `/data get`, `execute as @a`,
+/// a plain `@a` and the console's `give @a` reach players in other regions and levels, with no region coming home
+/// for any of them.
+#[test]
+#[ignore = "daily"]
+fn commands_reach_players_in_other_regions_and_levels_and_the_teleport_table_passes_with_no_landing()
+ {
+    let mut resources = None;
+    let (mut game, port) = serve_by_regions(&mut resources, "region-commands", 2);
+    // The End is one region while its dragon's fight runs (`tick_world_regions`): this world's is over.
+    game.fight.loaded = true;
+    game.fight.killed = true;
+    game.fight.previously_killed = true;
+    let bots: Vec<Bot> = ["Alpha", "Bravo", "Charlie", "Delta", "Echo"]
+        .into_iter()
+        .map(|n| join_bot(&mut game, port, n))
+        .collect();
+    let [alpha, _bravo, charlie, delta, echo] = &bots[..] else {
+        unreachable!()
+    };
+    until(&mut game, "the bots in the world", 120, |g| {
+        bots.iter()
+            .all(|b| find(g, b.name).is_some() && b.position().is_some())
+    });
+    let y = find(&mut game, "Alpha").unwrap().position[1];
+    let hub = &mut game.lan.as_mut().unwrap().hub;
+    for b in &bots {
+        hub.ops.insert(offline_uuid(b.name), 4);
+    }
+    hub.refresh_permissions();
+
+    // Bravo (east) and Charlie (west) are moved far from Alpha at the spawn: three regions of the Overworld.
+    let (bravo_at, charlie_at) = ([4800.5, y, 5.5], [-4800.5, y, 4800.5]);
+    for (name, at) in [("Bravo", bravo_at), ("Charlie", charlie_at)] {
+        let conn = guest_conn(&game, name);
+        game.teleport_to(Target::Guest(conn), at, None, true);
+    }
+    until(&mut game, "three regions of the Overworld", 240, |g| {
+        regions_of(g, Dim::Overworld) == 3
+            && bots
+                .iter()
+                .all(|b| find(g, b.name).is_some_and(|h| h.region.is_some()))
+    });
+    // Delta and Echo go to the End, far from each other, by their own commands: two regions of the End.
+    let delta_end = [100.5, 70.0, 100.5];
+    delta.command("execute in minecraft:the_end run tp @s 100.5 70 100.5");
+    echo.command("execute in minecraft:the_end run tp @s 4800.5 70 4800.5");
+    until(
+        &mut game,
+        "Delta and Echo in two regions of the End",
+        300,
+        |g| {
+            let end = Dim::End.id();
+            let (d, e) = (find(g, "Delta"), find(g, "Echo"));
+            d.zip(e).is_some_and(|(d, e)| {
+                d.dimension == end
+                    && e.dimension == end
+                    && is(Some(d.position), delta_end)
+                    && d.region.is_some()
+                    && d.region != e.region
+            }) && delta.dimension() == end
+                && echo.dimension() == end
+        },
+    );
+    // Whatever landed to set this up is not what is measured.
+    let base = connection_landings(&game);
+
+    let at = |g: &mut Game<'_>, n: &str| find(g, n).map(|h| (h.position, h.dimension, h.region));
+
+    // The review's table. Row 1: the Overworld, to a player in another region of it.
+    alpha.command("tp Bravo");
+    until(&mut game, "Alpha at Bravo", 180, |g| {
+        let (a, b) = (at(g, "Alpha"), at(g, "Bravo"));
+        a.zip(b).is_some_and(|(a, b)| {
+            is(Some(a.0), bravo_at) && a.1 == Dim::Overworld.id() && a.2.is_some() && a.2 == b.2
+        }) && is(alpha.position(), bravo_at)
+    });
+    // Row 2: the Overworld, to a player in the End.
+    alpha.command("tp Delta");
+    until(&mut game, "Alpha at Delta in the End", 300, |g| {
+        let (a, d) = (at(g, "Alpha"), at(g, "Delta"));
+        a.zip(d).is_some_and(|(a, d)| {
+            is(Some(a.0), delta_end) && a.1 == Dim::End.id() && a.2.is_some() && a.2 == d.2
+        }) && alpha.dimension() == Dim::End.id()
+    });
+    // Row 3: the End, to a player in another region of the End.
+    echo.command("tp Delta");
+    until(&mut game, "Echo at Delta", 180, |g| {
+        let (e, d) = (at(g, "Echo"), at(g, "Delta"));
+        e.zip(d).is_some_and(|(e, d)| {
+            is(Some(e.0), delta_end) && e.1 == Dim::End.id() && e.2.is_some() && e.2 == d.2
+        }) && is(echo.position(), delta_end)
+    });
+    // Row 4: the End, to a player in a region of the Overworld (the row that failed: "No entity was found").
+    delta.command("tp Charlie");
+    until(&mut game, "Delta at Charlie in the Overworld", 300, |g| {
+        let (d, c) = (at(g, "Delta"), at(g, "Charlie"));
+        d.zip(c).is_some_and(|(d, c)| {
+            is(Some(d.0), charlie_at) && d.1 == Dim::Overworld.id() && d.2.is_some() && d.2 == c.2
+        }) && delta.dimension() == Dim::Overworld.id()
+    });
+    // Row 5: the End, a command into the Overworld, `execute in`, for the player who typed it.
+    echo.command("execute in minecraft:overworld run tp Echo 100.5 90.5 100.5");
+    until(&mut game, "Echo in the Overworld", 300, |g| {
+        at(g, "Echo").is_some_and(|(p, d, r)| {
+            is(Some(p), [100.5, 90.5, 100.5]) && d == Dim::Overworld.id() && r.is_some()
+        }) && echo.dimension() == Dim::Overworld.id()
+    });
+    for b in &bots {
+        assert_eq!(
+            b.seen.lock().unwrap().notfound,
+            0,
+            "{} was told \"No entity was found\": {:?}",
+            b.name,
+            b.seen.lock().unwrap().chat
+        );
+    }
+
+    // Alpha is now in the End, Delta and Charlie in one region of the Overworld, Bravo and Echo in two others.
+    // /give to a player in another region and level, and the feedback comes back to the sender.
+    alpha.command("give Charlie minecraft:diamond 3");
+    alpha.command("give Delta minecraft:emerald 2");
+    until(&mut game, "the diamonds and emeralds given", 180, |g| {
+        carried(g, "Charlie", "minecraft:diamond") == 3
+            && carried(g, "Delta", "minecraft:emerald") == 2
+            && told(alpha, "commands.give.success.single") >= 2
+    });
+    // /effect in another region.
+    alpha.command("effect give Bravo minecraft:speed 60");
+    until(&mut game, "speed on Bravo", 180, |g| {
+        holding(g, "Bravo", |p| has_effect(p, "speed")).unwrap_or(false)
+    });
+    // /msg: Delta, in a region of the Overworld, reads what Alpha, in the End, whispered.
+    alpha.command("msg Delta hello across");
+    until(&mut game, "Delta's whisper", 180, |_| {
+        delta
+            .seen
+            .lock()
+            .unwrap()
+            .whispers
+            .iter()
+            .any(|w| w.contains("hello across"))
+            && alpha
+                .seen
+                .lock()
+                .unwrap()
+                .whispers
+                .iter()
+                .any(|w| w.contains("hello across"))
+    });
+    // /data get entity: read in Bravo's region, told to Alpha.
+    alpha.command("data get entity Bravo Health");
+    until(&mut game, "Bravo's health read", 180, |_| {
+        told(alpha, "commands.data.entity.query") >= 1
+    });
+    // execute as @a: every player in every region and both levels runs the command as themselves.
+    alpha.command("execute as @a run give @s minecraft:stone 2");
+    until(&mut game, "stone for every player", 240, |g| {
+        bots.iter()
+            .all(|b| carried(g, b.name, "minecraft:stone") == 2)
+    });
+    // A plain @a, and an `at @s` chain that runs where each player stands.
+    alpha.command("give @a minecraft:apple 1");
+    alpha.command("execute as @a at @s run effect give @s minecraft:glowing 30");
+    until(
+        &mut game,
+        "an apple and glowing for every player",
+        240,
+        |g| {
+            bots.iter().all(|b| {
+                carried(g, b.name, "minecraft:apple") == 1
+                    && holding(g, b.name, |p| has_effect(p, "glowing")).unwrap_or(false)
+            })
+        },
+    );
+    // The console: `give @a` runs on the server thread's game and in every region.
+    let (tx, rx) = std::sync::mpsc::channel();
+    game.console_run_line("give @a minecraft:cobblestone 1");
+    assert!(
+        game.hold_console_scatter(Vec::new(), Some(tx)),
+        "the console's line is also sent to the regions"
+    );
+    until(&mut game, "the console's line told", 120, |_| {
+        rx.try_recv().is_ok()
+    });
+    until(&mut game, "cobblestone for every player", 120, |g| {
+        bots.iter()
+            .all(|b| carried(g, b.name, "minecraft:cobblestone") == 1)
+    });
+    // A name nobody has still fails, once, with the sender's own region's message.
+    let before = alpha.seen.lock().unwrap().notfound;
+    alpha.command("give Nobody minecraft:dirt");
+    until(&mut game, "the failure told", 240, |_| {
+        alpha.seen.lock().unwrap().notfound > before
+    });
+    // A teleport inside an `execute` chain finds a player in another region and level: Alpha, in the End, goes
+    // to Bravo in the Overworld (the chain is no plain `/tp`, so nothing holds it for an answer).
+    alpha.command("execute as @s run tp @s Bravo");
+    until(&mut game, "Alpha at Bravo by an execute chain", 300, |g| {
+        let (a, b) = (at(g, "Alpha"), at(g, "Bravo"));
+        a.zip(b).is_some_and(|(a, b)| {
+            is(Some(a.0), bravo_at) && a.1 == Dim::Overworld.id() && a.2.is_some() && a.2 == b.2
+        }) && alpha.dimension() == Dim::Overworld.id()
+    });
+    // /kill: Charlie dies in their region, and the sender is told.
+    let deaths = charlie.seen.lock().unwrap().deaths;
+    alpha.command("kill Charlie");
+    until(&mut game, "Charlie killed", 180, |_| {
+        charlie.seen.lock().unwrap().deaths > deaths && told(alpha, "commands.kill.success") >= 1
+    });
+    // Nothing waited for a region to come home.
+    assert_eq!(
+        connection_landings(&game),
+        base,
+        "no landing for the teleports or the commands"
+    );
+    for b in &bots {
+        assert!(
+            b.seen.lock().unwrap().left.is_none(),
+            "{} was kicked",
+            b.name
+        );
+    }
+    assert_eq!(
+        alpha.seen.lock().unwrap().notfound,
+        before + 1,
+        "only the name nobody has was not found"
+    );
 }

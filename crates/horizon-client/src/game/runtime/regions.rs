@@ -374,6 +374,27 @@ pub(super) struct RegionState {
     pub(super) conns_dirty: bool,
     /// The tick a command run again first ran in, while it is.
     pub(super) deferred_since: Option<u64>,
+    /// Who typed the command this game now runs for another region (game/administration/commands/
+    /// region_scatter.rs): the source it takes its name, permission and position from.
+    pub(super) remote_source: Option<super::commands::region_scatter::RemoteSource>,
+    /// The numbers of the last commands this game ran for other regions, so one it is handed twice (a region
+    /// merged into it) runs once.
+    pub(super) ran_scatters: std::collections::VecDeque<u64>,
+    /// What the command now running here sent to other regions, and how many answers it is owed: taken by the
+    /// code that ran it (a player's command, the console), which holds the command for them.
+    pub(super) scatter_rx: Vec<(
+        std::sync::mpsc::Receiver<super::region_tasks::Outcome>,
+        usize,
+    )>,
+    /// The console's command that also ran in other regions: their channels and the console's own outcome, until
+    /// the code that ran it holds the command for them ([`Game::hold_console_scatter`]).
+    pub(super) console_scattered: Option<(
+        Vec<(
+            std::sync::mpsc::Receiver<super::region_tasks::Outcome>,
+            usize,
+        )>,
+        super::region_tasks::Outcome,
+    )>,
     /// The global tick every game of the server shares: the snapshots a region reads, the messages it sends
     /// (game/runtime/global_tick.rs).
     pub(super) global: Arc<super::global_tick::GlobalTick>,
@@ -835,6 +856,29 @@ impl Game<'_> {
         self.share_spawn_conditions();
         self.copy_tick_settings_from(from);
         self.lend_scoreboard_from(from);
+        self.copy_command_tables_from(from);
+    }
+
+    /// What a command is parsed against, as the server's game has it: the command tree and the registries (item
+    /// ids, effects, recipes, functions, loot tables...). A region runs its players' commands itself, so
+    /// `/give Bob minecraft:diamond` must find the item there. Built once by the server and copied when a
+    /// table it holds has a different size (a datapack reload), not at every lend.
+    fn copy_command_tables_from(&mut self, from: &Game<'_>) {
+        let (a, b) = (&self.ui.registries, &from.ui.registries);
+        let same = a.items.len() == b.items.len()
+            && a.functions.len() == b.functions.len()
+            && a.recipes.len() == b.recipes.len()
+            && a.loot_tables.len() == b.loot_tables.len()
+            && a.effects.len() == b.effects.len();
+        if same && !a.items.is_empty() {
+            return;
+        }
+        let permission = self.ui.registries.permission;
+        self.ui.registries.clone_from(&from.ui.registries);
+        self.ui.registries.permission = permission;
+        self.ui.registries.sender = None;
+        self.ui.dispatcher =
+            crate::game::chat::SessionDispatcher(Arc::clone(&from.ui.dispatcher.0));
     }
 
     /// What can change from tick to tick that a region reads but never writes: the rules, the difficulty, the
@@ -1637,11 +1681,6 @@ impl Game<'_> {
         if !region_threads_on() || self.regions.worker || self.regions.flight.is_some() {
             return;
         }
-        // The prelude's tick and scheduled functions run commands over the whole level: they take the old path,
-        // with the regions started after them.
-        if self.level_pass.first && self.functions_run_this_tick() {
-            return;
-        }
         let Some(set) = self.regions.resident.get(&dim) else {
             return;
         };
@@ -2183,19 +2222,6 @@ impl Game<'_> {
         Some(self.live_entity_ids().len() + lent)
     }
 
-    /// Brings every resident region home when this tick runs datapack functions (the `load` and `tick` tags, or a
-    /// scheduled one due): their commands (`execute as @a`) read the whole server's players and chunks, which
-    /// regions away would hide. The regions are lent again after the prelude.
-    pub(super) fn land_residents_for_functions(&mut self) {
-        if self.regions.worker
-            || (self.regions.resident.is_empty() && self.regions.flight.is_none())
-            || !self.functions_run_this_tick()
-        {
-            return;
-        }
-        self.land_residents();
-    }
-
     /// Brings every resident region home before a native mod runs a command (`/tp`, `/execute`...): its selectors
     /// and teleports find players and chunks in the server's own game only, and a player away in a region is
     /// not there, so the command would fail ("no entity was found"). A no-op where nothing is away.
@@ -2206,6 +2232,19 @@ impl Game<'_> {
             return;
         }
         self.land_residents();
+    }
+
+    /// The ids of the regions that tick on threads of their own this tick, in every level: where a command that
+    /// reaches every region sends its tasks (those home are the server's game's part).
+    pub(super) fn live_region_ids(&self) -> Vec<super::region_map::RegionId> {
+        self.regions
+            .resident
+            .values()
+            .chain(self.regions.flight.iter().map(|(_, f)| &f.set))
+            .flat_map(|set| set.games.iter())
+            .filter(|s| !s.landed)
+            .map(|s| s.uid)
+            .collect()
     }
 
     /// Whether `dim` has resident regions (lent players, entities and chunks), those just started early included.
@@ -3121,8 +3160,11 @@ pub(super) mod tests {
             assert!(hub.region_handles(&typed("mspt")));
             // What reaches other players or chunks still brings every region home.
             assert!(!hub.region_handles(&typed("tps extra")));
-            assert!(!hub.region_handles(&typed("kill @a")));
-            assert!(!hub.region_handles(&typed("tp Bob")));
+            assert!(!hub.region_handles(&typed("fill 0 0 0 1 1 1 stone")));
+            assert!(!hub.region_handles(&typed("scoreboard players add @a points 1")));
+            // What works on the targets a name or selector finds is the region's: it looks in the others.
+            assert!(hub.region_handles(&typed("kill @a")));
+            assert!(hub.region_handles(&typed("tp Bob")));
             // Chat, respawning and settings are the region's own.
             assert!(hub.region_handles(&Serverbound::ClientCommand(
                 horizon_protocol::packets::play::ClientCommand { action: 0 }
@@ -3571,12 +3613,12 @@ pub(super) mod tests {
                     "{line} stays in its region"
                 );
             }
-            // A command that merely starts like one, or reaches players, brings every region home.
+            // A command that merely starts like one, or names a block or an area, brings every region home.
             for line in [
                 "timer",
                 "execute as @a run time set day",
-                "kill @a",
-                "give Bob stone",
+                "setblock 1 2 3 stone",
+                "fill 0 0 0 1 1 1 stone",
             ] {
                 assert!(
                     !hub.region_handles(&typed(line)),

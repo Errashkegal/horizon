@@ -164,6 +164,8 @@ impl Game<'_> {
         self.ui.registries.permission = level;
         self.regions.deferrable = false;
         let mut lines = self.chat_capture.take().unwrap_or_default();
+        // What the command sent to other regions (region_scatter.rs): their answers come in a tick or two.
+        let scattered = self.take_scattered();
         self.leave_guest(swap);
         // The command asked another region something: it is held, and run again from the start once the answer
         // is in. What its failed run said is not told.
@@ -183,6 +185,15 @@ impl Game<'_> {
         }
         // What the command earned is announced before its feedback.
         self.announce_guest_advancements();
+        if !scattered.is_empty() {
+            let local = crate::game::region_tasks::Outcome {
+                ok,
+                lines: lines.clone(),
+            };
+            self.hold_for_regions(c.conn, scattered, local);
+            self.send_admin_feedback(Some(c.conn));
+            return Some((ok, lines));
+        }
         for line in &lines {
             let Some(host) = self.lan.as_ref() else {
                 return Some((ok, lines));
@@ -198,6 +209,42 @@ impl Game<'_> {
         // The other operators hear of it; never the player whose command it was.
         self.send_admin_feedback(Some(c.conn));
         Some((ok, lines))
+    }
+
+    /// Holds the lines of a command that also ran in other regions until they answer, then tells the player what
+    /// the regions where it did something said (or, where it did nothing anywhere, its own region's failure).
+    fn hold_for_regions(
+        &mut self,
+        conn: u32,
+        scattered: Vec<(
+            std::sync::mpsc::Receiver<crate::game::region_tasks::Outcome>,
+            usize,
+        )>,
+        local: crate::game::region_tasks::Outcome,
+    ) {
+        let Some(sender) = self
+            .lan
+            .as_ref()
+            .and_then(|h| h.hub.guest(conn))
+            .map(|g| g.sender.clone())
+        else {
+            return;
+        };
+        self.regions.tasks.gather(
+            scattered,
+            local,
+            Box::new(move |_, local, got| {
+                for line in crate::game::region_tasks::merged_lines(local, got) {
+                    sender.send(
+                        C::SystemChat(play::SystemChat {
+                            content: horizon_client::lan::data::component_nbt(&line.component()),
+                            overlay: false,
+                        })
+                        .encode(),
+                    );
+                }
+            }),
+        );
     }
 
     /// The `broadcastToAdmins` lines a command queued (`source`: the guest

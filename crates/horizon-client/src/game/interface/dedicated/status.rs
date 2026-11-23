@@ -53,9 +53,16 @@ impl Game<'_> {
             // of every level comes home first, as it does for a line typed on the console.
             // `server-status` is asked every second by the supervisor: it reads the regions' last reports
             // instead (`away_status_players`), so a region stays out.
+            // A console or RCON line that works on the targets its selectors find runs here and in the regions
+            // that hold them, with none brought home (region_scatter.rs); `/tps` reads the last reports.
+            let fans_out = matches!(
+                request.line.trim().split_once(' '),
+                Some(("console" | "rcon", line)) if horizon_client::lan::hub::fans_out(line)
+            );
             if !request.line.trim().starts_with("server-events")
                 && request.line.trim() != "server-status"
                 && !horizon_client::lan::hub::reads_tick_reports(&request.line)
+                && !fans_out
             {
                 self.land_residents();
             }
@@ -83,6 +90,10 @@ impl Game<'_> {
                                 .map_or(l.clone(), str::to_owned)
                         })
                         .collect();
+                    // Also run in other regions: the reply waits for them.
+                    if self.hold_console_scatter(output.clone(), Some(request.reply.clone())) {
+                        continue;
+                    }
                     json!({ "output": output })
                 }
                 // An RCON command: run as the console, with the `Rcon` source, whose feedback the
@@ -95,6 +106,9 @@ impl Game<'_> {
                                 .map_or(l.clone(), str::to_owned)
                         })
                         .collect();
+                    if self.hold_console_scatter(output.clone(), Some(request.reply.clone())) {
+                        continue;
+                    }
                     json!({ "output": output })
                 }
                 _ => json!({ "error": format!("unknown request {:?}", request.line) }),

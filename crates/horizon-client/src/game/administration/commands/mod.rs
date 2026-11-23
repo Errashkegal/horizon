@@ -22,6 +22,7 @@ mod position_args;
 pub(super) mod pregen;
 mod profiles;
 mod raid;
+pub(in crate::game) mod region_scatter;
 mod selector_bounds;
 mod summon;
 mod targets;
@@ -1789,6 +1790,38 @@ impl Game<'_> {
         turn_riders: bool,
         motion: TeleportMotion,
     ) -> R<bool> {
+        // A region's player is moved by their own region at its next tick, as a task, when the place is not in
+        // this region's part of its level: another region's, nobody's, or another level's (game/runtime/
+        // region_tasks.rs). No region comes home for it.
+        if let Some(uuid) = self.guest_uuid_of(t)
+            && let Some(link) = self.regions.link.as_ref()
+        {
+            let chunk = ((pos[0].floor() as i32) >> 4, (pos[2].floor() as i32) >> 4);
+            let here = level == self.dim
+                && link
+                    .shared
+                    .map
+                    .owner_of_chunk(chunk)
+                    .is_some_and(|o| o.id == link.id)
+                && self.world.chunks.contains_key(&chunk);
+            if !here {
+                self.regions.tasks.entity(
+                    uuid,
+                    move |owner| {
+                        owner.teleport_player_task(
+                            uuid,
+                            super::region_tasks::Arrival {
+                                dim: level,
+                                position: pos,
+                                rotation,
+                            },
+                        );
+                    },
+                    None,
+                );
+                return Ok(true);
+            }
+        }
         match self.teleport_target_across(t, level, pos, rotation, turn_riders, motion) {
             Ok(Some(moved)) => return Ok(moved),
             Ok(None) => {}
@@ -1828,6 +1861,18 @@ impl Game<'_> {
                 vehicle: None,
             });
         Ok(true)
+    }
+    /// The UUID of the player a target is, when it is one held by a hub of this game.
+    pub(in crate::game) fn guest_uuid_of(&self, t: Target) -> Option<u128> {
+        let host = self.lan.as_ref()?;
+        match t {
+            Target::Guest(conn) => host.hub.guest(conn).map(|g| g.uuid),
+            Target::Player => self
+                .lan_acting
+                .and_then(|c| host.hub.guest(c))
+                .map(|g| g.uuid),
+            _ => None,
+        }
     }
     /// `ServerPlayer.lookAt`: besides turning the player, tell their client
     /// with a `ClientboundPlayerLookAtPacket` (`from` anchor, the point, and
@@ -1941,6 +1986,19 @@ impl Game<'_> {
         let Some(Arg::Entity(selector)) = ctx.get("destination") else {
             return Ok(None);
         };
+        // A player another hub holds stands where their hub last said, at most a tick ago: no question to ask,
+        // so a function or an `execute` chain finds them too.
+        if let Some((_, name, place)) = self.lan.as_ref().and_then(|h| {
+            h.hub
+                .roster_other_place(selector.player_name.as_deref(), selector.uuid)
+        }) {
+            return Ok(Some(super::region_tasks::Place {
+                name,
+                dim: Dim::from_id(&place.dimension),
+                position: place.position,
+                rotation: place.rotation,
+            }));
+        }
         let Some((uuid, _)) = self.remote_player_of(selector) else {
             return Ok(None);
         };
@@ -4040,7 +4098,9 @@ impl Game<'_> {
                 }
                 Text::translate("chat.type.announcement", &[name, message])
             }
-            "me" if self.lan.is_some() && self.command_source.is_some_and(|s| s.entity.is_none()) => {
+            "me" if self.lan.is_some()
+                && self.command_source.is_some_and(|s| s.entity.is_none()) =>
+            {
                 // EmoteCommands from a source that is no player (the console, a command block):
                 // every player gets it, an unsigned announcement like `say`'s, and the log keeps it.
                 let line = Text::translate("chat.type.emote", &[name.clone(), message.clone()]);

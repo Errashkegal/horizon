@@ -30,6 +30,10 @@ const ENTITY_TASK_TICKS: u64 = 100;
 /// Server ticks a question to another region may take before it is taken as unanswered.
 const QUESTION_TICKS: u64 = 100;
 
+/// Server ticks a command that ran in several regions waits for the regions' answers before it tells what it has:
+/// a region that does not answer (it merged, or came home, or lags far behind) is not waited for longer.
+const GATHER_TICKS: u64 = 40;
+
 /// What a task does with its owner's game.
 pub(super) type Work = Box<dyn for<'a, 'b> FnOnce(&'a mut Game<'b>) + Send + 'static>;
 
@@ -39,6 +43,47 @@ pub(super) struct Task {
     retired: Option<Work>,
     /// The server tick it was queued in.
     since: u64,
+}
+
+/// What one region made of a command that ran in several (game/administration/commands/region_scatter.rs): whether
+/// it did anything, and what it told the person who typed it.
+#[derive(Default)]
+pub(super) struct Outcome {
+    pub ok: bool,
+    pub lines: Vec<horizon_client::text::Text>,
+}
+
+/// What a command that ran in several regions tells in the end, from every region's [`Outcome`]: the lines of the
+/// regions where it did something, or, where it did nothing anywhere, those of the region that was asked first.
+pub(super) fn merged_lines(local: Outcome, got: Vec<Outcome>) -> Vec<horizon_client::text::Text> {
+    if local.ok || got.iter().any(|o| o.ok) {
+        std::iter::once(local)
+            .chain(got)
+            .filter(|o| o.ok)
+            .flat_map(|o| o.lines)
+            .collect()
+    } else if local.lines.is_empty() {
+        got.into_iter()
+            .find(|o| !o.lines.is_empty())
+            .map(|o| o.lines)
+            .unwrap_or_default()
+    } else {
+        local.lines
+    }
+}
+
+/// How a held command ends: with its own region's outcome and every other region's that came in time.
+pub(super) type Finish =
+    Box<dyn for<'a, 'b> FnOnce(&'a mut Game<'b>, Outcome, Vec<Outcome>) + Send + 'static>;
+
+/// A command that ran in several regions, waiting for their answers.
+pub(super) struct Gather {
+    /// The channels the regions answer on, and how many answers each is owed.
+    pub parts: Vec<(std::sync::mpsc::Receiver<Outcome>, usize)>,
+    got: Vec<Outcome>,
+    since: u64,
+    local: Outcome,
+    finish: Finish,
 }
 
 /// A player on their way to the region that holds `arrival`'s place.
@@ -68,6 +113,13 @@ pub(super) struct Tasks {
     queued: AtomicUsize,
     /// Server ticks so far (for the age of a task).
     clock: AtomicU64,
+    /// The regions that tick on a thread of their own this tick (the server thread's game, [`SERVER`], besides),
+    /// as the server thread last counted them: where a command that reaches every region sends its tasks.
+    live: Mutex<Vec<RegionId>>,
+    /// Commands that ran in several regions and wait for their answers (the server thread tells them).
+    gathers: Mutex<Vec<Gather>>,
+    /// Numbers a command that ran in several regions, so a game that gets its task twice runs it once.
+    scatters: AtomicU64,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -177,6 +229,70 @@ impl Tasks {
         lock(&self.entities).get(&uuid).map_or(0, VecDeque::len)
     }
 
+    /// The regions ticking on their own threads, as of the server thread's last count.
+    pub(super) fn set_live(&self, ids: Vec<RegionId>) {
+        *lock(&self.live) = ids;
+    }
+
+    /// The regions ticking on their own threads.
+    pub(super) fn live(&self) -> Vec<RegionId> {
+        lock(&self.live).clone()
+    }
+
+    /// Whether any region ticks on a thread of its own: a command has other games to look in.
+    pub(super) fn any_live(&self) -> bool {
+        !lock(&self.live).is_empty()
+    }
+
+    /// A number for a command that runs in several regions.
+    pub(super) fn next_scatter(&self) -> u64 {
+        self.scatters.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    /// A command that ran in several regions waits for what they answer.
+    pub(super) fn gather(
+        &self,
+        parts: Vec<(std::sync::mpsc::Receiver<Outcome>, usize)>,
+        local: Outcome,
+        finish: Finish,
+    ) {
+        let since = self.now();
+        lock(&self.gathers).push(Gather {
+            parts,
+            got: Vec::new(),
+            since,
+            local,
+            finish,
+        });
+    }
+
+    /// The gathered commands that have every answer, or have waited long enough, with what came in.
+    fn finished_gathers(&self) -> Vec<(Finish, Outcome, Vec<Outcome>)> {
+        let now = self.now();
+        let mut gathers = lock(&self.gathers);
+        if gathers.is_empty() {
+            return Vec::new();
+        }
+        let mut done = Vec::new();
+        let mut waiting = Vec::new();
+        for mut g in gathers.drain(..) {
+            let mut owed = 0;
+            for (rx, n) in &g.parts {
+                owed += n;
+                while let Ok(o) = rx.try_recv() {
+                    g.got.push(o);
+                }
+            }
+            if g.got.len() >= owed || now.saturating_sub(g.since) >= GATHER_TICKS {
+                done.push((g.finish, g.local, g.got));
+            } else {
+                waiting.push(g);
+            }
+        }
+        *gathers = waiting;
+        done
+    }
+
     /// One more server tick has begun.
     pub(super) fn tick(&self) {
         self.clock.fetch_add(1, Ordering::Relaxed);
@@ -230,6 +346,8 @@ impl Game<'_> {
     pub(super) fn run_region_tasks(&mut self) {
         let tasks = std::sync::Arc::clone(&self.regions.tasks);
         let id = self.regions.link.as_ref().map_or(SERVER, |l| l.id);
+        // A command that ran in several regions has been held by its tick's end or never will be.
+        self.regions.scatter_rx.clear();
         for task in tasks.take_region(id) {
             (task.run)(self);
         }
@@ -243,6 +361,7 @@ impl Game<'_> {
     /// The server thread's tick: counts it, and retires the entity tasks whose entity nobody holds any more.
     pub(super) fn run_server_tasks(&mut self) {
         self.regions.tasks.tick();
+        self.regions.tasks.set_live(self.live_region_ids());
         for task in self.regions.tasks.expired() {
             if let Some(retired) = task.retired {
                 retired(self);
@@ -251,6 +370,10 @@ impl Game<'_> {
         self.run_region_tasks();
         // The commands that asked another region something, run again with what it answered since.
         self.retry_deferred_commands();
+        // The commands that ran in several regions, told with what the regions answered.
+        for (finish, local, got) in self.regions.tasks.finished_gathers() {
+            finish(self, local, got);
+        }
     }
 
     /// Whether this game holds the entity `uuid`: a player placed in its hub, or an entity of its level.
@@ -534,6 +657,88 @@ mod tests {
         assert_eq!(tasks.entity_len(0xB), 1);
         assert_eq!(tasks.take_entities(|_| true).len(), 1);
         assert!(!tasks.has_entity_tasks(), "nothing is left queued");
+    }
+
+    fn said(ok: bool, what: &str) -> Outcome {
+        Outcome {
+            ok,
+            lines: vec![horizon_client::text::Text::literal(what)],
+        }
+    }
+
+    fn plain(lines: Vec<horizon_client::text::Text>) -> Vec<String> {
+        lines.iter().map(|l| l.plain()).collect()
+    }
+
+    #[test]
+    fn a_command_that_did_something_in_a_region_tells_what_those_regions_said_and_not_the_failures()
+    {
+        // Alpha's own region found nobody: its "No entity was found" is dropped for the region that gave.
+        let told = merged_lines(
+            said(false, "No entity was found"),
+            vec![
+                said(true, "Gave 3 [Diamond] to Bob"),
+                said(false, "No entity was found"),
+            ],
+        );
+        assert_eq!(plain(told), ["Gave 3 [Diamond] to Bob"]);
+        // Done in two regions: both are told, the sender's own first.
+        let told = merged_lines(said(true, "Killed Alpha"), vec![said(true, "Killed Bob")]);
+        assert_eq!(plain(told), ["Killed Alpha", "Killed Bob"]);
+    }
+
+    #[test]
+    fn a_command_that_did_nothing_anywhere_tells_its_own_regions_failure() {
+        let told = merged_lines(
+            said(false, "No entity was found"),
+            vec![said(false, "another region's"), Outcome::default()],
+        );
+        assert_eq!(plain(told), ["No entity was found"]);
+        // Its own region said nothing (it never looked): the first failure that came in stands.
+        let told = merged_lines(
+            Outcome::default(),
+            vec![
+                Outcome::default(),
+                said(false, "Unknown or incomplete command"),
+            ],
+        );
+        assert_eq!(plain(told), ["Unknown or incomplete command"]);
+    }
+
+    #[test]
+    fn a_held_command_is_told_once_every_region_answered_or_after_its_wait() {
+        let tasks = Tasks::default();
+        let (tx_a, rx_a) = std::sync::mpsc::channel();
+        let (tx_b, rx_b) = std::sync::mpsc::channel();
+        tasks.gather(
+            vec![(rx_a, 1), (rx_b, 2)],
+            said(true, "here"),
+            Box::new(|_, _, _| {}),
+        );
+        assert!(tasks.finished_gathers().is_empty(), "nobody answered yet");
+        tx_a.send(said(true, "a")).unwrap();
+        tx_b.send(said(false, "b1")).unwrap();
+        assert!(
+            tasks.finished_gathers().is_empty(),
+            "one answer of three is owed still"
+        );
+        tx_b.send(said(true, "b2")).unwrap();
+        let done = tasks.finished_gathers();
+        assert_eq!(done.len(), 1);
+        assert_eq!(done[0].2.len(), 3, "all three answers came with it");
+        assert!(tasks.finished_gathers().is_empty(), "it is told once");
+
+        // A region that never answers is not waited for beyond GATHER_TICKS.
+        let (_keep, rx) = std::sync::mpsc::channel::<Outcome>();
+        tasks.gather(vec![(rx, 4)], said(false, "x"), Box::new(|_, _, _| {}));
+        for _ in 0..GATHER_TICKS - 1 {
+            tasks.tick();
+        }
+        assert!(tasks.finished_gathers().is_empty());
+        tasks.tick();
+        let done = tasks.finished_gathers();
+        assert_eq!(done.len(), 1);
+        assert!(done[0].2.is_empty());
     }
 
     #[test]

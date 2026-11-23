@@ -380,6 +380,69 @@ pub fn changes_level_state(line: &str) -> bool {
     )
 }
 
+/// Whether `line` is a command whose effects are on the entities its selectors and names find, so it runs in the
+/// region of whoever typed it (or on the global tick, for the console) without bringing a region home: a name, `@a`
+/// or `@e` that is not in that region is looked for in every other region and the effect runs in the region that
+/// holds the target (game/administration/commands/region_scatter.rs). `/give`, `/kill`, `/effect`, `/tp`, `/msg`,
+/// `/data ... entity` and an `execute` that forks on entities (`as`, `at`) and runs one of them; docs/hosting.md
+/// lists them.
+///
+/// What names a block, an area, the scoreboard, storage or a function by itself (`/fill`, `/setblock`, `/scoreboard`,
+/// `/data ... block`, `/function`) is not here: it still needs the whole level, so the regions come home for it.
+pub fn fans_out(line: &str) -> bool {
+    let line = line.trim().trim_start_matches('/');
+    let words: Vec<&str> = line.split_whitespace().collect();
+    fans_out_words(&words)
+}
+
+fn fans_out_words(words: &[&str]) -> bool {
+    let Some(first) = words.first() else {
+        return false;
+    };
+    let first = first.strip_prefix("minecraft:").unwrap_or(first);
+    match first {
+        "give" | "kill" | "effect" | "clear" | "gamemode" | "experience" | "xp" | "tell"
+        | "msg" | "w" | "tellraw" | "title" | "tp" | "teleport" | "tag" | "attribute"
+        | "enchant" | "advancement" | "recipe" | "damage" | "rotate" | "swing" | "playsound"
+        | "stopsound" => true,
+        "data" => {
+            matches!(words.get(1), Some(&("get" | "merge" | "modify" | "remove")))
+                && words.get(2) == Some(&"entity")
+        }
+        "item" => {
+            matches!(words.get(1), Some(&("replace" | "modify"))) && words.get(2) == Some(&"entity")
+        }
+        "execute" => {
+            // Only a chain that ends in a command of this list, and whose modifiers read no block, storage,
+            // score or area (the part of the level that is one region's) and take no absolute position.
+            let Some(run) = words.iter().rposition(|w| *w == "run") else {
+                return false;
+            };
+            let modifiers = &words[1..run];
+            let position_free = modifiers
+                .windows(2)
+                .all(|w| !(w[0] == "positioned" && w[1] != "as"));
+            // A test (`if`, `unless`) asks about the whole level: a region sees only its own part of it.
+            position_free
+                && !modifiers.iter().any(|w| {
+                    matches!(
+                        *w,
+                        "if" | "unless"
+                            | "block"
+                            | "blocks"
+                            | "storage"
+                            | "score"
+                            | "store"
+                            | "biome"
+                            | "loaded"
+                    )
+                })
+                && fans_out_words(&words[run + 1..])
+        }
+        _ => false,
+    }
+}
+
 /// Whether a player's packet stays inside the player's region, so its region thread handles it. What reaches
 /// other players or the whole server (chat, commands, respawning, settings, mod messages) is the server's.
 pub(crate) fn region_local(p: &S) -> bool {
@@ -1268,6 +1331,29 @@ impl Hub {
                 hit.then(|| (e.uuid, called.to_owned()))
             })
     }
+    /// A player of another hub by name (any case) or UUID, with where they stood at the end of their hub's last
+    /// tick: UUID, name and place. None when the player is in this hub, nowhere, or has no place yet.
+    pub fn roster_other_place(
+        &self,
+        name: Option<&str>,
+        uuid: Option<u128>,
+    ) -> Option<(u128, String, super::RosterPlace)> {
+        self.lan
+            .shared
+            .roster_others(|c| self.guest(c).is_some())
+            .into_iter()
+            .find_map(|e| {
+                let called = e.info.name.as_deref().unwrap_or_default();
+                let hit =
+                    name.is_some_and(|n| n.eq_ignore_ascii_case(called)) || uuid == Some(e.uuid);
+                hit.then(|| e.place.map(|p| (e.uuid, called.to_owned(), p)))
+                    .flatten()
+            })
+    }
+    /// The players of the other hubs (a region holds them), as the shared roster has them.
+    pub fn roster_others_list(&self) -> Vec<super::RosterEntry> {
+        self.lan.shared.roster_others(|c| self.guest(c).is_some())
+    }
     /// Whether players are in other hubs.
     pub fn has_roster_others(&self) -> bool {
         !self
@@ -1295,6 +1381,7 @@ impl Hub {
             latency: g.latency.clone(),
             permission: g.permission,
             scoreboard: None,
+            place: None,
         });
     }
     /// [`Self::broadcast`] to the held players as well, which keep a picture of
@@ -3006,6 +3093,23 @@ impl Hub {
 
     /// After every level: `PlayerList.tick`.
     pub fn end_tick(&mut self) {
+        // Where this hub's players stand, for the other hubs' commands (the roster's places).
+        let places: Vec<_> = self
+            .guests
+            .iter()
+            .filter(|g| g.placed && g.participates_online())
+            .map(|g| {
+                (
+                    g.conn,
+                    super::RosterPlace {
+                        dimension: g.dimension.clone(),
+                        position: g.position,
+                        rotation: [g.yaw, g.pitch],
+                    },
+                )
+            })
+            .collect();
+        self.lan.shared.roster_set_places(&places);
         // Players placed since the roster last saw them, and every 601 ticks all, with their current entries.
         if self.ticks.is_multiple_of(601)
             || self
@@ -3345,9 +3449,10 @@ impl Hub {
 
     /// Whether the region of an away player handles a packet of theirs on its own thread. All of them, but:
     ///
-    /// - a command, except the ones that read only the server's own reports or change the level's own state
-    ///   (`/tps`, `/mspt`, `/time`, `/weather`, `/gamerule`): it may reach any player or chunk, so for now
-    ///   it runs on the server's thread, with the regions home;
+    /// - a command, except the ones that read only the server's own reports, change the level's own state
+    ///   (`/tps`, `/mspt`, `/time`, `/weather`, `/gamerule`) or work on the targets a name or selector finds
+    ///   ([`fans_out`]: the region looks for them in the other regions): any other may reach any chunk, so it
+    ///   runs on the server's thread, with the regions home;
     /// - what changes the whole level's settings (difficulty) or looks for a player in the whole level
     ///   (a spectator's teleport);
     /// - everything but [`region_local`] packets while a native mod may have to hear it first.
@@ -3360,11 +3465,13 @@ impl Hub {
             return region_local(p);
         }
         match p {
-            S::ChatCommand(c) => reads_tick_reports(&c.command) || changes_level_state(&c.command),
-            S::ChatCommandSigned(_)
-            | S::ChangeDifficulty(_)
-            | S::LockDifficulty(_)
-            | S::TeleportToEntity(_) => false,
+            S::ChatCommand(c) => {
+                reads_tick_reports(&c.command)
+                    || changes_level_state(&c.command)
+                    || fans_out(&c.command)
+            }
+            S::ChatCommandSigned(c) => fans_out(&c.command),
+            S::ChangeDifficulty(_) | S::LockDifficulty(_) | S::TeleportToEntity(_) => false,
             _ => true,
         }
     }

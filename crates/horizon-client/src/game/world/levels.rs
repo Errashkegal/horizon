@@ -1208,6 +1208,11 @@ impl Game<'_> {
         if self.options.execution_role.is_client() || dim == self.dim {
             return None;
         }
+        // A region's game holds its part of one level: a command that names another level (`execute in`) runs
+        // here and sends its players there as a hand-off (`teleport_across`).
+        if self.regions.link.is_some() || self.regions.worker {
+            return None;
+        }
         let back = self.dim;
         match self.enter_level(dim) {
             Ok(()) => Some(back),
@@ -1501,9 +1506,9 @@ impl Game<'_> {
             // long before this point; the lazy scoreboard/storage read has to
             // be done by then too, or a load tag writes over what it restores.
             self.load_scoreboard();
-            span("regions_land_functions", || {
-                self.land_residents_for_functions()
-            });
+            // Tick, load and scheduled functions run here, on the server thread's game, with no region
+            // brought home: a line that works on the targets its selectors find is also sent to the regions
+            // that hold them (docs/hosting.md, "Commands across regions").
             span("tick_functions", || self.tick_functions());
             self.world.game_time += 1;
             if self

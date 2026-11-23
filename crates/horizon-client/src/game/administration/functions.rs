@@ -730,15 +730,6 @@ impl Game<'_> {
 
     // ---- ticking -----------------------------------------------------------------
 
-    /// Whether the tick's prelude runs functions that may reach any chunk or player: the `load` tag still to run,
-    /// the `tick` tag's, or a scheduled one due once the clock has moved on. Resident regions are not started
-    /// before them: they would find lent chunks unavailable and their players absent.
-    pub(super) fn functions_run_this_tick(&mut self) -> bool {
-        self.ensure_datapacks();
-        self.fns.load_pending
-            || !self.fns.store.tag_functions("minecraft:tick").is_empty()
-            || self.fns.schedule.has_due(self.world.game_time + 1)
-    }
     /// `ServerFunctionManager.tick`: the `#minecraft:load` functions after a
     /// reload, then the `#minecraft:tick` ones, before the levels tick (and
     /// before the game time moves on).
@@ -3863,7 +3854,9 @@ mod required_tag_tests {
             }
             store.function_tags.insert(
                 "minecraft:tick".into(),
-                ids.iter().map(|id| ((*id).to_owned(), true, false)).collect(),
+                ids.iter()
+                    .map(|id| ((*id).to_owned(), true, false))
+                    .collect(),
             );
             store
         };
