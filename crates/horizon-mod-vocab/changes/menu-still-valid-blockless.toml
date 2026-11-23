@@ -1,0 +1,3 @@
+ids = ["hook:menu_still_valid", "hook:menu_still_valid.pos", "type:MenuStillValidEvent.pos"]
+why = "MenuPart::menu_still_valid now fires for blockless mod menus (opened from an item or command) as well as block menus. event.pos is Option<[i32; 3]>: Some([x, y, z]) for a block menu and None for a blockless menu, where event.valid starts true and event.menu names the menu type. The hook moves from version 1 to 2."
+migrate = "Match event.pos as Option<[i32; 3]> instead of [i32; 3]. Named injections request hook_version = 2. Rebuild native and wasm mods against this SDK."
