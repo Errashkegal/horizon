@@ -770,6 +770,32 @@ impl Game<'_> {
             };
             let frame_packed =
                 (u32::from(frame_light >> 4) * 16) | ((u32::from(frame_light & 15) * 16) << 8);
+            if let Some(resolved) = super::native_entity_renderers::item_frame_renderer(f.glow) {
+                let c = center(f);
+                let partial = self.frame_partial_ticks().0;
+                let entity: mod_api::EntityRenderState =
+                    mod_api::__private::built::EntityRenderState {
+                        id: f.id,
+                        partial,
+                        age: f.check_interval as f32 + partial,
+                        yaw: visual_rotation_y_degrees(f),
+                        pitch: x_rot as f32,
+                        living: None,
+                    }
+                    .into();
+                if self.mod_entity_renderer_geometry(
+                    &resolved,
+                    &entity,
+                    glam::DVec3::from(c) - camera,
+                    f.pos,
+                    frame_packed,
+                    out,
+                ) {
+                    self.finish_lit_entity(culling, f, out, entity_start);
+                    self.lit_entity(entity_start..out.len());
+                    continue;
+                }
+            }
             let frame_start = out.len();
             let mut quad =
                 |m: &glam::DMat4, corners: [[f64; 3]; 4], uv: [[f32; 2]; 4], light: u32| {
