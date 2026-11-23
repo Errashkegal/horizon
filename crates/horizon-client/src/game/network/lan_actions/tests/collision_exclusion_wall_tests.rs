@@ -70,11 +70,42 @@ fn a_block_in_a_players_exclusions_does_not_push_it_out() {
             horizon_client::motion::PlayerMotion::new(game.motion, Vec3::new(3.5, 64.0, 5.5))
                 .unwrap();
         let nudge = |game: &Game<'_>, body: &horizon_client::motion::PlayerMotion| {
-            crate::game::closest_space_nudge(body, &game.world, game.res.facts())
+            crate::game::closest_space_nudge(body, &game.world, game.collision, &game.res.core.suffocation)
         };
         // Every corner is in the stone; east is the nearest free side: 0.1 a tick east.
         assert_eq!(nudge(game, &body), [Some(0.1), None]);
         body.collision_exclusions.set(&OPENING).unwrap();
         assert_eq!(nudge(game, &body), [None, None]);
+    });
+}
+
+#[test]
+#[ignore = "daily"]
+fn suffocating_non_solid_render_blocks_push_the_player_out() {
+    crate::game::native_guest_turn_tests::with_guests(|game| {
+        let mut chunk = horizon_client::chunk::Chunk::empty(0, 0);
+        chunk.lit = true;
+        game.world.chunks.insert((0, 0), Arc::new(chunk));
+        let body =
+            horizon_client::motion::PlayerMotion::new(game.motion, Vec3::new(3.5, 64.0, 5.5))
+                .unwrap();
+        for name in ["minecraft:ice", "minecraft:slime_block", "minecraft:shulker_box"] {
+            let block = game.pack.assets.registry.default_state(name).unwrap();
+            for y in 64..=65 {
+                for (x, z) in [(3, 5), (2, 5), (3, 4), (3, 6)] {
+                    game.world.set(x, y, z, block).unwrap();
+                }
+            }
+            assert_eq!(
+                crate::game::closest_space_nudge(
+                    &body,
+                    &game.world,
+                    game.collision,
+                    &game.res.core.suffocation
+                ),
+                [Some(0.1), None],
+                "{name} should push the player towards the free east side"
+            );
+        }
     });
 }
