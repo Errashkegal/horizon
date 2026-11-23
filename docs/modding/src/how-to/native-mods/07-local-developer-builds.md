@@ -10,6 +10,7 @@ installing. The packager copies `horizon-wasm-std.wasm` from the game's folder f
 base, whether the mods you build are native or wasm; the command names it if it is missing:
 
 ```sh
+cargo build -p horizon-game
 cargo run --locked -p cargo-horizon-mod -- wasm-std CHECKOUT/target/debug/horizon-wasm-std.wasm
 horizon-launcher developer-install CHECKOUT --program CHECKOUT/target/debug/horizon-client --trust-unsigned
 ```
@@ -25,6 +26,7 @@ programs end in `.exe`:
 <!-- required inputs: crates/horizon-mod-package/src/sdk/inputs.json, checked by a test -->
 | File | Where | Needed by | How to make it |
 |---|---|---|---|
+| `horizon-client` | beside the game program | `package` | cargo build PROFILE -p horizon-game |
 | `horizon-ctl` | beside the game program | `package` | cargo build PROFILE -p horizon-client-lib --bin horizon-ctl |
 | `horizon-prepare` | beside the game program | `package`, `package-server` | cargo build PROFILE -p horizon-prepare |
 | `horizon-server` | beside the game program | `package`, `package-server` | cargo build PROFILE -p horizon-server |
