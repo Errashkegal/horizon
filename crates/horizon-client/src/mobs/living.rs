@@ -1952,7 +1952,13 @@ impl Mob {
         self.needs_sync = true;
         if self.species() == super::Species::Rabbit {
             super::rabbit::jump(self, w);
-            crate::motion::native_living_jump(w.loop_context, self.id, &self.kind.id);
+            let v = self.velocity;
+            crate::motion::native_living_jump(
+                w.loop_context,
+                self.id,
+                &self.kind.id,
+                [v.x, v.y, v.z],
+            );
             return;
         }
         if matches!(
@@ -1960,7 +1966,13 @@ impl Mob {
             super::Species::Slime | super::Species::MagmaCube | super::Species::SulfurCube
         ) {
             super::cube::jump(self, w);
-            crate::motion::native_living_jump(w.loop_context, self.id, &self.kind.id);
+            let v = self.velocity;
+            crate::motion::native_living_jump(
+                w.loop_context,
+                self.id,
+                &self.kind.id,
+                [v.x, v.y, v.z],
+            );
             return;
         }
         let power = self.jump_power(w);
@@ -1981,7 +1993,8 @@ impl Mob {
         {
             self.move_relative(0.1, Vec3::new(0.0, 0.0, 1.0));
         }
-        crate::motion::native_living_jump(w.loop_context, self.id, &self.kind.id);
+        let v = self.velocity;
+        crate::motion::native_living_jump(w.loop_context, self.id, &self.kind.id, [v.x, v.y, v.z]);
     }
     /// `LivingEntity.getJumpPower`: the jump power with a multiplier of 1.0.
     pub fn jump_power(&self, w: &MobWorld) -> f32 {

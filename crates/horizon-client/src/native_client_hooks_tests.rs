@@ -11,6 +11,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// The server-side jumps the installed `living_jump` heard.
 pub(crate) static JUMPS: AtomicUsize = AtomicUsize::new(0);
+/// The last velocity passed to `living_jump` on the server side.
+pub(crate) static LAST_JUMP_VELOCITY: std::sync::Mutex<Option<[f64; 3]>> =
+    std::sync::Mutex::new(None);
 /// The asks the installed `menu_still_valid` heard.
 pub(crate) static STILL_VALID_ASKED: AtomicUsize = AtomicUsize::new(0);
 
@@ -126,11 +129,11 @@ pub(crate) fn install() {
                     *multiplier *= 2.0;
                 }
             },
-            living_jump: |context, _, _| {
-                JUMPS.fetch_add(
-                    usize::from(context.side() == LoopSide::Server),
-                    std::sync::atomic::Ordering::Relaxed,
-                );
+            living_jump: |context, _, _, velocity| {
+                if context.side() == LoopSide::Server {
+                    *LAST_JUMP_VELOCITY.lock().unwrap_or_else(|e| e.into_inner()) = Some(velocity);
+                    JUMPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
             },
             living_jump_power: |context, _, _, power| {
                 *power += context.setting("rules_mod", "stack").map_or(0.0, |_| 1.0);
