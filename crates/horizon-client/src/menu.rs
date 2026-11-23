@@ -4422,7 +4422,7 @@ pub(crate) mod tests {
                 &mut target,
                 &mut teleport,
             );
-            crate::motion::native_living_jump(context, 1, "minecraft:cow", [0.1, 0.42, -0.2]);
+            crate::motion::native_living_jump(context, 1, "minecraft:cow");
             (distance, multiplier, cancel, trample, target, teleport)
         };
         assert_eq!(

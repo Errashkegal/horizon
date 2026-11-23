@@ -129,10 +129,15 @@ pub(crate) fn install() {
                     *multiplier *= 2.0;
                 }
             },
-            living_jump: |context, _, _, velocity| {
+            living_jump: |context, _, _| {
+                JUMPS.fetch_add(
+                    usize::from(context.side() == LoopSide::Server),
+                    std::sync::atomic::Ordering::Relaxed,
+                );
+            },
+            living_jump_velocity: |context, _, _, velocity| {
                 if context.side() == LoopSide::Server {
                     *LAST_JUMP_VELOCITY.lock().unwrap_or_else(|e| e.into_inner()) = Some(velocity);
-                    JUMPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 }
             },
             living_jump_power: |context, _, _, power| {

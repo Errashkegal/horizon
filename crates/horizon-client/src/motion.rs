@@ -54,8 +54,25 @@ mod restitution;
 
 /// A living entity jumped (`LivingEvent.LivingJumpEvent`).
 #[inline(never)]
-pub fn native_living_jump(context: &LoopContext, entity: u32, kind: &str, velocity: [f64; 3]) {
-    crate::native_client_hooks::living_jump(context, entity, kind, velocity);
+pub fn native_living_jump(context: &LoopContext, entity: u32, kind: &str) {
+    crate::native_client_hooks::living_jump(context, entity, kind);
+}
+
+/// A living entity jumped (`LivingEvent.LivingJumpEvent`), with its post-write jump velocity.
+#[inline(never)]
+pub fn native_living_jump_velocity(
+    context: &LoopContext,
+    entity: u32,
+    kind: &str,
+    velocity: [f64; 3],
+) {
+    crate::native_client_hooks::living_jump_velocity(context, entity, kind, velocity);
+}
+
+/// Notify both `living_jump` and `living_jump_velocity` after a living entity writes its jump velocity.
+pub(crate) fn fire_living_jump(context: &LoopContext, entity: u32, kind: &str, velocity: Vec3) {
+    native_living_jump(context, entity, kind);
+    native_living_jump_velocity(context, entity, kind, [velocity.x, velocity.y, velocity.z]);
 }
 
 /// A living entity's jump power is about to be used (beyond NeoForge: there is no counterpart).
@@ -2367,12 +2384,11 @@ impl MotionWorld<'_, '_, '_> {
     pub fn jump_from_ground(&mut self) -> Result<()> {
         living_motion::jump_from_ground(self)?;
         if !self.player.replaying {
-            let v = self.player.velocity;
-            native_living_jump(
+            fire_living_jump(
                 self.loop_context,
                 self.player.entity_id as u32,
                 "minecraft:player",
-                [v.x, v.y, v.z],
+                self.player.velocity,
             );
         }
         self.player
@@ -7218,7 +7234,12 @@ mod tests {
         crate::native_client_hooks::test_hooks::install();
         let context = crate::test_resources::server_loop_context();
         let expected = [0.2, 0.42, -0.15];
-        native_living_jump(context, 7, "minecraft:player", expected);
+        fire_living_jump(
+            context,
+            7,
+            "minecraft:player",
+            Vec3::new(expected[0], expected[1], expected[2]),
+        );
         let seen = *crate::native_client_hooks::test_hooks::LAST_JUMP_VELOCITY
             .lock()
             .unwrap_or_else(|e| e.into_inner());
