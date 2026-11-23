@@ -180,3 +180,34 @@ impl Game<'_> {
         Ok(())
     }
 }
+#[cfg(test)]
+mod autosave_retry_tests {
+    use super::super::levels::AUTOSAVE_RETRY_TICKS;
+    use crate::game::native_guest_turn_tests::with_guests;
+    use horizon_client::join_seq::visibility::PassLease;
+
+    /// An autosave that finds an entity pass lifted fails without ending the server's tick (which would stop the
+    /// server), and is tried again until it writes the world.
+    #[test]
+    #[ignore = "daily"]
+    fn an_autosave_that_finds_a_pass_lifted_is_tried_again_and_ends_no_tick() {
+        with_guests(|game| {
+            let lease = PassLease::enter();
+            game.ticks_until_autosave = 1;
+            game.tick_server(false)
+                .expect("an autosave that failed ended the server's tick");
+            assert_eq!(game.autosave_failures, 1);
+            assert_eq!(game.ticks_until_autosave, i64::from(AUTOSAVE_RETRY_TICKS));
+            drop(lease);
+            // Other tests of this process lift passes too: a try may fail again, the next one saves.
+            for _ in 0..50 * AUTOSAVE_RETRY_TICKS {
+                game.tick_server(false).unwrap();
+                if game.autosave_failures == 0 {
+                    break;
+                }
+            }
+            assert_eq!(game.autosave_failures, 0, "the autosave never ran again");
+            assert!(game.ticks_until_autosave > i64::from(AUTOSAVE_RETRY_TICKS));
+        });
+    }
+}

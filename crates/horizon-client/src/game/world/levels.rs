@@ -136,6 +136,8 @@ pub(super) use entity_count_view;
 /// in it, before it is saved and closed (vanilla unloads a level's chunks
 /// once no ticket holds them; the Overworld stays loaded).
 const IDLE_TICKS: u32 = 300;
+/// Ticks between an autosave that failed and its next try.
+pub(in crate::game) const AUTOSAVE_RETRY_TICKS: u32 = 20;
 
 /// A level that is not in place: every per-level field of `Game`.
 pub(super) struct Parked {
@@ -1536,8 +1538,27 @@ impl Game<'_> {
             serving.set_saving(self.autosaving);
         }
         if self.autosaving {
-            span("autosave", || self.save_game_with(false))?;
-            self.ticks_until_autosave = self.next_autosave_interval();
+            // `MinecraftServer.tickServer` runs `autoSave` without letting what it throws end the server: a save
+            // that fails is logged and tried again shortly, so a world never goes unsaved for good.
+            match span("autosave", || self.save_game_with(false)) {
+                Ok(()) => {
+                    self.ticks_until_autosave = self.next_autosave_interval();
+                    self.autosave_failures = 0;
+                }
+                Err(e) => {
+                    self.autosave_failures += 1;
+                    // The first failure and then one a minute: a cause that lasts doesn't fill the log.
+                    if self.autosave_failures == 1
+                        || self.autosave_failures % (60 * 20 / AUTOSAVE_RETRY_TICKS) == 0
+                    {
+                        log::error!(
+                            "the autosave failed ({} in a row), tried again in {AUTOSAVE_RETRY_TICKS} ticks: {e}",
+                            self.autosave_failures
+                        );
+                    }
+                    self.ticks_until_autosave = AUTOSAVE_RETRY_TICKS as i64;
+                }
+            }
             if let Some(serving) = &self.serving {
                 serving.set_saving(false);
             }

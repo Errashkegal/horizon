@@ -1378,6 +1378,9 @@ struct Game<'a> {
     /// `MinecraftServer.ticksUntilAutosave`: the ticks left before the next
     /// autosave, counted down a tick at a time.
     ticks_until_autosave: i64,
+    /// Autosaves that failed in a row since the last one that wrote the world: each is tried again
+    /// `AUTOSAVE_RETRY_TICKS` later (game/world/levels.rs), and only some are logged.
+    autosave_failures: u32,
     applied_modifiers: Vec<(String, String)>,
     experience: Experience,
     orbs: horizon_client::join_seq::JoinList<ExperienceOrb>,
@@ -11048,6 +11051,7 @@ impl<'a> Game<'a> {
             autosaving: false,
             // `computeNextAutosaveInterval` at the clock's 20 ticks a second.
             ticks_until_autosave: 6000,
+            autosave_failures: 0,
             applied_modifiers: Vec::new(),
             experience: Experience::default(),
             orbs: Default::default(),
