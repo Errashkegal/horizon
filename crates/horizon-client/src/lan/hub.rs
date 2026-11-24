@@ -1509,6 +1509,17 @@ impl Hub {
             .filter(|g| g.participates_online())
             .count()
     }
+    /// [`Self::online_count`] and the players a resident region holds on its thread (`away`, still in the
+    /// server's roster: one who left is not): who the dedicated server's empty pause counts. Without regions
+    /// nobody is away, and this is `online_count`.
+    pub fn online_or_away_count(&self) -> usize {
+        self.online_count()
+            + self
+                .away
+                .iter()
+                .filter(|&&c| self.guest(c).is_none() && self.lan.shared.roster_has(c))
+                .count()
+    }
     /// Whether an online guest is placed in the level in place (`config.dimension`).
     pub fn here(&self, g: &Guest) -> bool {
         g.placed_in(&self.config.dimension)
