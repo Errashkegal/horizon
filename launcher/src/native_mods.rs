@@ -3392,6 +3392,7 @@ mod tests {
         .unwrap();
         let verdict = fit::Verdict::NoList {
             made_for: pin,
+            why: None,
             age: fit::Age::Newer,
         };
         let stopped = guard_worlds(

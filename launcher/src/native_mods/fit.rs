@@ -41,9 +41,14 @@ pub enum Verdict {
         why: &'static str,
         age: Age,
     },
-    /// Its package doesn't say what it uses (made by an older tool, or its list is for another
-    /// build than its pin): it works on the build it was made for only.
-    NoList { made_for: String, age: Age },
+    /// Its package doesn't say what it uses (made by an older tool, missing game-code
+    /// fingerprints when `why == Some("game-code")`, or its list is for another build than its
+    /// pin): it works on the build it was made for only.
+    NoList {
+        made_for: String,
+        why: Option<&'static str>,
+        age: Age,
+    },
     /// Items it uses changed in this build.
     DoesNotFit {
         made_for: String,
@@ -69,6 +74,7 @@ impl Verdict {
             | Self::NoList {
                 made_for,
                 age: Age::Newer,
+                ..
             }
             | Self::DoesNotFit {
                 made_for,
@@ -98,20 +104,68 @@ pub(super) fn judge(
     build: &str,
     surface: &mut dyn FnMut() -> Result<std::rc::Rc<mod_surface::Surface>, sdk_cache::Refusal>,
 ) -> Result<Verdict, sdk_cache::Refusal> {
+    judge_with_game(project, build, surface, &std::collections::BTreeMap::new())
+}
+
+/// Like [`judge`], evaluating declared game-code fingerprints (`game:fn:<path>`,
+/// `game:internal:<kind>:<path>`, `game:loop:<name>`) against `game_fingerprints` alongside the
+/// API surface.
+pub(super) fn judge_with_game(
+    project: &api::Project<'_>,
+    build: &str,
+    surface: &mut dyn FnMut() -> Result<std::rc::Rc<mod_surface::Surface>, sdk_cache::Refusal>,
+    game_fingerprints: &std::collections::BTreeMap<String, String>,
+) -> Result<Verdict, sdk_cache::Refusal> {
     let made_for = project.bundle.native().horizon.clone();
     if made_for == build {
         return Ok(Verdict::MadeFor);
     }
-    if let Some(why) = prebuilt::changes_game(project) {
+    let manifest = &project.bundle.manifest;
+    if let Some(native) = &manifest.native {
+        for (empty, table) in [
+            (native.module.is_empty(), "[[native.module]]"),
+            (native.bridge.is_empty(), "[[native.bridge]]"),
+            (native.state.is_empty(), "[[native.state]]"),
+        ] {
+            if !empty {
+                let age = sdk_cache::age(&made_for, build);
+                return Ok(Verdict::Exact {
+                    made_for,
+                    why: table,
+                    age,
+                });
+            }
+        }
+    }
+    let declared_game = declared_game_ids(manifest);
+    if declared_game.is_empty() && prebuilt::changes_game(project) == Some("internals") {
         let age = sdk_cache::age(&made_for, build);
-        return Ok(Verdict::Exact { made_for, why, age });
+        return Ok(Verdict::Exact {
+            made_for,
+            why: "internals",
+            age,
+        });
     }
     let Some(table) = table(&project.bundle.dir).filter(|table| table.made_for == made_for) else {
         let age = sdk_cache::age(&made_for, build);
-        return Ok(Verdict::NoList { made_for, age });
+        let why = (!declared_game.is_empty()).then_some("game-code");
+        return Ok(Verdict::NoList { made_for, why, age });
     };
+    if !declared_game.is_empty() {
+        let listed: HashSet<&str> = table.entries.iter().map(|e| e.id.as_str()).collect();
+        if declared_game.iter().any(|id| !listed.contains(id.as_str())) {
+            let age = sdk_cache::age(&made_for, build);
+            return Ok(Verdict::NoList {
+                made_for,
+                why: Some("game-code"),
+                age,
+            });
+        }
+    }
     let target = surface()?;
-    if let Fit::DoesNotFit(misfits) = uses::fits(&table.entries, target.as_ref()) {
+    if let Fit::DoesNotFit(misfits) =
+        uses::fits_with_game(&table.entries, target.as_ref(), game_fingerprints)
+    {
         let age = sdk_cache::age(&made_for, build);
         return Ok(Verdict::DoesNotFit {
             made_for,
@@ -120,6 +174,25 @@ pub(super) fn judge(
         });
     }
     Ok(Verdict::Fits { made_for })
+}
+
+/// The `uses.json` `game:*` entry ids required by `manifest`'s declared mixins, loops and
+/// internals.
+fn declared_game_ids(manifest: &horizon_platform::mod_package::Manifest) -> Vec<String> {
+    let mut ids = Vec::new();
+    if let Some(native) = &manifest.native {
+        for mixin in &native.mixin {
+            ids.push(uses::game_fn_id(&mixin.target));
+        }
+        for r#loop in &native.r#loop {
+            ids.push(uses::game_loop_id(&r#loop.name));
+        }
+    }
+    for internal in &manifest.internals {
+        let kind = internal.kind.as_deref().unwrap_or("any");
+        ids.push(uses::game_internal_id(kind, &internal.path));
+    }
+    ids
 }
 
 /// An item as people read it: "the hook `player_logged_in`".
@@ -140,6 +213,9 @@ pub fn item(id: &str) -> String {
         ItemKind::Type => "the type {name}",
         ItemKind::Variant => "the variant {name}",
         ItemKind::Field => "the field {name}",
+        ItemKind::GameFunction => "the game function {name}",
+        ItemKind::GameInternal => "the game internal {name}",
+        ItemKind::GameLoop => "the game loop {name}",
     };
     trf(en, &[("name", &name)])
 }
@@ -239,7 +315,27 @@ pub fn line(name: &str, verdict: &Verdict, build: &str) -> String {
             "Made for {made_for} only: it changes the game's own code, so it works on exactly that build.",
             &[("made_for", &made(made_for))],
         ),
-        Verdict::NoList { made_for, age: Age::Newer } => trf(
+        Verdict::NoList {
+            made_for,
+            why: Some("game-code"),
+            age: Age::Newer,
+        } => trf(
+            "{mod}'s package doesn't list the game code it touches, so it works on {made_for} only.",
+            &[("mod", name), ("made_for", &made(made_for))],
+        ),
+        Verdict::NoList {
+            made_for,
+            why: Some("game-code"),
+            ..
+        } => trf(
+            "{mod}'s package doesn't list the game code it touches, so it works on {made_for} only. Its author can rebuild it with the current mod tools.",
+            &[("mod", name), ("made_for", &made(made_for))],
+        ),
+        Verdict::NoList {
+            made_for,
+            age: Age::Newer,
+            ..
+        } => trf(
             "{mod}'s package doesn't say what it uses, so it works on {made_for} only.",
             &[("mod", name), ("made_for", &made(made_for))],
         ),
@@ -333,6 +429,10 @@ fn short(verdict: &Verdict) -> String {
             tr("it uses the game's internals").to_owned()
         }
         Verdict::Exact { .. } => tr("it changes the game's own code").to_owned(),
+        Verdict::NoList {
+            why: Some("game-code"),
+            ..
+        } => tr("its package doesn't list the game code it touches").to_owned(),
         Verdict::NoList { .. } => tr("its package doesn't say what it uses").to_owned(),
         Verdict::DoesNotFit { misfits, .. } => changes(misfits),
     }

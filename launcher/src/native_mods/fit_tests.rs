@@ -193,6 +193,7 @@ fn without_a_list_for_its_pin_a_mod_works_on_its_own_build_only() {
         judged(&none, OTHER_BUILD, &target),
         Verdict::NoList {
             made_for: pin(&none),
+            why: None,
             age: Age::Unknown,
         }
     );
@@ -206,6 +207,7 @@ fn without_a_list_for_its_pin_a_mod_works_on_its_own_build_only() {
         judged(&stale, OTHER_BUILD, &target),
         Verdict::NoList {
             made_for: pin(&stale),
+            why: None,
             age: Age::Unknown,
         }
     );
@@ -219,6 +221,7 @@ fn without_a_list_for_its_pin_a_mod_works_on_its_own_build_only() {
         judged(&none, OTHER_BUILD, &target),
         Verdict::NoList {
             made_for: pin(&none),
+            why: None,
             age: Age::Unknown,
         }
     );
@@ -342,7 +345,11 @@ fn mods_made_for_a_newer_build_tell_the_player_to_update_the_instance() {
             why: "internals",
             age,
         },
-        Verdict::NoList { made_for, age },
+        Verdict::NoList {
+            made_for,
+            why: None,
+            age,
+        },
     ] {
         let message = refusal("Greeter", &verdict, build);
         assert!(message.ends_with(directions), "{message}");
@@ -447,6 +454,7 @@ fn update_preview_follows_dependencies_to_the_root_exclusion() {
 fn a_world_stop_keeps_the_instance_update_directions_without_forecasting_the_build() {
     let verdict = Verdict::NoList {
         made_for: OTHER_BUILD.into(),
+        why: None,
         age: Age::Newer,
     };
     let Route::Unfit {
@@ -487,4 +495,111 @@ fn the_worlds_buttons_and_the_stopped_mod_say_what_is_so() {
     );
     assert!(did_not_build_pending("Greeter").contains("stays on until you choose"));
     assert!(did_not_build_last("Greeter").contains("didn't build the last time"));
+}
+
+#[test]
+fn mixins_loops_and_internals_fit_while_declared_game_code_fingerprints_match() {
+    let dir = project_dir(
+        "fit-game-code",
+        Some(&[
+            ("fn:give", "h1"),
+            ("game:fn:game::tick", "fn_h1"),
+            ("game:loop:block_entities.tick", "loop_h1"),
+            ("game:internal:fn:game::helper", "int_h1"),
+        ]),
+        None,
+    );
+    let manifest = dir.join(crate::native_mods::NATIVE_MANIFEST);
+    let text = std::fs::read_to_string(&manifest).unwrap()
+        + "[[native.mixin]]\nid = \"m\"\ntarget = \"game::tick\"\nkind = \"HEAD\"\nhelper = \"src/m.rs\"\n"
+        + "[[native.loop]]\nid = \"l\"\nloop = \"block_entities.tick\"\nhelper = \"src/l.rs\"\nwith = \"MyLoop\"\n"
+        + "[[internals]]\nkind = \"fn\"\npath = \"game::helper\"\nhash = \"int_h1\"\n";
+    std::fs::write(&manifest, text).unwrap();
+    std::fs::write(dir.join("src/m.rs"), "").unwrap();
+    std::fs::write(dir.join("src/l.rs"), "").unwrap();
+
+    let bundle = crate::native_mods::bundle_in(&dir).unwrap().unwrap();
+    let project = api::Project::read(&bundle).unwrap();
+    let target = surface(&[("fn:give", "h1")]);
+    let matching = std::collections::BTreeMap::from([
+        ("game:fn:game::tick".to_owned(), "fn_h1".to_owned()),
+        (
+            "game:loop:block_entities.tick".to_owned(),
+            "loop_h1".to_owned(),
+        ),
+        (
+            "game:internal:fn:game::helper".to_owned(),
+            "int_h1".to_owned(),
+        ),
+    ]);
+    assert_eq!(
+        judge_with_game(
+            &project,
+            OTHER_BUILD,
+            &mut || Ok(std::rc::Rc::new(target.clone())),
+            &matching
+        )
+        .unwrap(),
+        Verdict::Fits {
+            made_for: pin(&dir)
+        }
+    );
+
+    // Changing one game-code fingerprint yields DoesNotFit naming the game function.
+    let mut changed = matching.clone();
+    changed.insert("game:fn:game::tick".to_owned(), "fn_h2".to_owned());
+    let verdict = judge_with_game(
+        &project,
+        OTHER_BUILD,
+        &mut || Ok(std::rc::Rc::new(target.clone())),
+        &changed,
+    )
+    .unwrap();
+    assert_eq!(
+        verdict,
+        Verdict::DoesNotFit {
+            made_for: pin(&dir),
+            age: Age::Unknown,
+            misfits: vec![Misfit {
+                id: "game:fn:game::tick".into(),
+                change: Change::Changed,
+            }],
+        }
+    );
+    assert_eq!(item("game:fn:game::tick"), "the game function game::tick");
+    assert_eq!(
+        item("game:internal:fn:game::helper"),
+        "the game internal game::helper"
+    );
+    assert_eq!(
+        item("game:loop:block_entities.tick"),
+        "the game loop block_entities.tick"
+    );
+
+    // A uses.json missing the declared game:* entries yields NoList with why = Some("game-code").
+    let partial = project_dir("fit-game-code-missing", Some(&[("fn:give", "h1")]), None);
+    let pmanifest = partial.join(crate::native_mods::NATIVE_MANIFEST);
+    let ptext = std::fs::read_to_string(&pmanifest).unwrap()
+        + "[[native.mixin]]\nid = \"m\"\ntarget = \"game::tick\"\nkind = \"HEAD\"\nhelper = \"src/m.rs\"\n";
+    std::fs::write(&pmanifest, ptext).unwrap();
+    std::fs::write(partial.join("src/m.rs"), "").unwrap();
+    let pbundle = crate::native_mods::bundle_in(&partial).unwrap().unwrap();
+    let pproject = api::Project::read(&pbundle).unwrap();
+    assert_eq!(
+        judge_with_game(
+            &pproject,
+            OTHER_BUILD,
+            &mut || Ok(std::rc::Rc::new(target.clone())),
+            &matching
+        )
+        .unwrap(),
+        Verdict::NoList {
+            made_for: pin(&partial),
+            why: Some("game-code"),
+            age: Age::Unknown,
+        }
+    );
+
+    std::fs::remove_dir_all(dir).unwrap();
+    std::fs::remove_dir_all(partial).unwrap();
 }
