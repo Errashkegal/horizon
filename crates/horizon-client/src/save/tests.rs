@@ -4285,7 +4285,11 @@ fn level_dat_data_packs_select_the_worlds_packs() {
     for name in ["a", "b", "c", "d"] {
         let pack = dir.join("datapacks").join(name);
         fs::create_dir_all(&pack).unwrap();
-        fs::write(pack.join("pack.mcmeta"), r#"{"pack":{"description":"fixture"}}"#).unwrap();
+        fs::write(
+            pack.join("pack.mcmeta"),
+            r#"{"pack":{"description":"fixture"}}"#,
+        )
+        .unwrap();
     }
     let ids = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect::<Vec<_>>();
     let mut level = Level {
@@ -4301,7 +4305,10 @@ fn level_dat_data_packs_select_the_worlds_packs() {
     let enabled = crate::datapack::enabled_ids(saved.as_ref(), &packs, &[]);
     assert_eq!(enabled, ["file/c", "file/a", "file/d"]);
     assert!(crate::datapack::vanilla_selected(saved.as_ref(), &enabled));
-    level.data_packs = Some((ids(&["file/d"]), ids(&["file/a", "file/b", "file/c", "vanilla"])));
+    level.data_packs = Some((
+        ids(&["file/d"]),
+        ids(&["file/a", "file/b", "file/c", "vanilla"]),
+    ));
     level.write(&dir).unwrap();
     let saved = data_pack_selection(&dir);
     assert_eq!(saved, level.data_packs);
