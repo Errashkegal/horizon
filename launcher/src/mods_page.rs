@@ -169,6 +169,9 @@ pub(super) struct Mods {
     pub(super) page: usize,
     pub(super) total: Option<usize>,
     next_offset: Option<usize>,
+    /// True only while a fresh default search is scanning past empty pages;
+    /// cleared once results land or the user chooses an explicit page.
+    auto_scan: bool,
     error: Option<String>,
     /// The failed search's own words are shown under its plain message.
     pub(super) error_details: bool,
@@ -305,6 +308,7 @@ impl Mods {
             page: 0,
             total: None,
             next_offset: None,
+            auto_scan: false,
             error: None,
             error_details: false,
             installed: Vec::new(),
@@ -416,7 +420,54 @@ impl Mods {
                 .is_some_and(|query| query.text.is_empty() && !query.everything)
     }
 
+    fn start_search(&mut self, keep: bool) {
+        let query = self.new_query();
+        self.page = 0;
+        self.auto_scan = true;
+        if !keep {
+            self.results.clear();
+            self.total = None;
+            self.next_offset = None;
+            self.results_list.reset();
+        }
+        self.installed_list.reset();
+        self.submitted = Some(query);
+    }
+
+    fn select_page(&mut self, page: usize) -> usize {
+        self.page = page;
+        self.auto_scan = false;
+        self.picked = None;
+        if self.submitted.is_none() {
+            let query = self.new_query();
+            self.submitted = Some(query);
+        }
+        page.saturating_mul(PAGE)
+    }
+
+    fn finish_page(
+        &mut self,
+        offset: usize,
+        page: browser::SearchPage,
+    ) -> (Option<usize>, Vec<Project>) {
+        let found = page.projects;
+        self.next_offset = page.next_offset;
+        self.total = page.total;
+        self.page = offset / PAGE;
+        self.results = found.clone();
+        self.results_list.reset();
+        self.error = None;
+        let next = self.next_default_page();
+        if next.is_none() {
+            self.auto_scan = false;
+        }
+        (next, found)
+    }
+
     fn next_default_page(&self) -> Option<usize> {
+        if !self.auto_scan {
+            return None;
+        }
         let offset = self.next_offset?;
         (offset < PAGE * DEFAULT_SCAN_PAGES
             && self.filtered_pack_defaults()
@@ -440,6 +491,7 @@ impl Mods {
         self.page = 0;
         self.total = None;
         self.next_offset = None;
+        self.auto_scan = false;
         self.results.clear();
         self.results_list.reset();
     }
@@ -790,14 +842,8 @@ impl Launcher {
                     m.searched = true;
                     match result {
                         Ok(page) => {
-                            let found = page.projects;
-                            m.next_offset = page.next_offset;
-                            m.total = page.total;
-                            m.page = offset / PAGE;
-                            m.results = found.clone();
-                            m.results_list.reset();
-                            m.error = None;
-                            next_page = m.next_default_page();
+                            let (next, found) = m.finish_page(offset, page);
+                            next_page = next;
                             to_check.extend(found);
                         }
                         Err(e) => {
@@ -940,32 +986,18 @@ impl Launcher {
     /// so the page doesn't shrink (and the scroll doesn't jump to the top) while it waits.
     pub(super) fn mods_search_keeping(&mut self, offset: usize, keep: bool) {
         if offset == 0 {
-            let query = self.mods.new_query();
-            self.mods.page = 0;
-            if !keep {
-                self.mods.results.clear();
-                self.mods.total = None;
-                self.mods.next_offset = None;
-                self.mods.results_list.reset();
-            }
-            self.mods.installed_list.reset();
-            self.mods.submitted = Some(query);
+            self.mods.start_search(keep);
         }
         self.fetch_mods_page(offset);
     }
 
     /// Switches to 0-indexed `page`, replacing the current results and resetting the scroll to top.
     pub(super) fn mods_go_page(&mut self, page: usize) {
-        self.mods.page = page;
-        self.mods.picked = None;
+        let offset = self.mods.select_page(page);
         self.content_scroll
             .handle
             .set_offset(gpui::point(px(0.), px(0.)));
-        if self.mods.submitted.is_none() {
-            let query = self.mods.new_query();
-            self.mods.submitted = Some(query);
-        }
-        self.fetch_mods_page(page.saturating_mul(PAGE));
+        self.fetch_mods_page(offset);
     }
 
     fn retry_mods_page(&mut self) {
@@ -3117,5 +3149,71 @@ mod tests {
             "Page 1 of 12 (234)"
         );
         assert_eq!(pagination_indicator(2, None, None), "Page 3");
+    }
+
+    #[gpui::test]
+    fn explicit_page_choice_does_not_auto_scan_past_empty_page(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let mut mods = Mods::new(cx);
+            mods.kind = PackKind::ResourcePack;
+            mods.source = SourceId::Modrinth;
+
+            let compatible = Project {
+                source: SourceId::Modrinth,
+                id: "faithful".into(),
+                slug: "faithful".into(),
+                title: "Faithful".into(),
+                summary: String::new(),
+                author: String::new(),
+                downloads: 0,
+                page: String::new(),
+                icon: None,
+                license: String::new(),
+                kind: PackKind::ResourcePack,
+                game_versions: vec!["26.3".into()],
+                loaders: vec!["minecraft".into()],
+                blocked: None,
+            };
+
+            // Fresh default search on page 1 (offset 0) with no compatible results
+            // auto-scans forward to page 2 (offset PAGE).
+            mods.start_search(false);
+            let (next, _) = mods.finish_page(
+                0,
+                browser::SearchPage {
+                    projects: Vec::new(),
+                    next_offset: Some(PAGE),
+                    total: Some(PAGE * 2),
+                },
+            );
+            assert_eq!(next, Some(PAGE));
+
+            // Page 2 has compatible results, ending the auto-scan.
+            let (next, _) = mods.finish_page(
+                PAGE,
+                browser::SearchPage {
+                    projects: vec![compatible],
+                    next_offset: None,
+                    total: Some(PAGE * 2),
+                },
+            );
+            assert_eq!(next, None);
+            assert_eq!(mods.page, 1);
+
+            // Explicitly choosing Previous (page 1 / offset 0) must stay on page 1
+            // even when its response is empty, instead of bouncing back to page 2.
+            let offset = mods.select_page(0);
+            assert_eq!(offset, 0);
+            let (next, _) = mods.finish_page(
+                offset,
+                browser::SearchPage {
+                    projects: Vec::new(),
+                    next_offset: Some(PAGE),
+                    total: Some(PAGE * 2),
+                },
+            );
+            assert_eq!(next, None);
+            assert_eq!(mods.page, 0);
+        });
     }
 }
