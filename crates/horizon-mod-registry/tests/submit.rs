@@ -42,6 +42,12 @@ struct Mock {
     slow_pull: Option<std::time::Duration>,
     /// Branches moved back to main.
     resets: Vec<String>,
+    native_comparisons: HashMap<String, (StatusCode, Value)>,
+    native_checks: usize,
+    native_dispatches: Vec<Value>,
+    native_release: Option<(String, String)>,
+    /// Every request GitHub got, as "METHOD path".
+    requests: Vec<String>,
 }
 
 type Shared = Arc<Mutex<Mock>>;
@@ -152,6 +158,39 @@ async fn mock_github() -> (String, Shared) {
             }),
         )
         .route(
+            "/repos/horizon-rust/horizon/compare/{spec}",
+            get(|State(s): State<Shared>, UrlPath(spec): UrlPath<String>| async move {
+                let base = spec.strip_prefix("main...").unwrap();
+                let mut s = s.lock().unwrap();
+                s.native_checks += 1;
+                let (status, body) = s
+                    .native_comparisons
+                    .get(base)
+                    .cloned()
+                    .unwrap_or((StatusCode::NOT_FOUND, json!({})));
+                (status, Json(body))
+            }),
+        )
+        .route(
+            "/repos/o/r/releases/tags/{tag}",
+            get(|State(s): State<Shared>, UrlPath(tag): UrlPath<String>| async move {
+                let s = s.lock().unwrap();
+                match &s.native_release {
+                    Some((expected, archive)) if expected == &tag => {
+                        Ok(Json(json!({"assets": [{"name": archive}]})))
+                    }
+                    _ => Err(StatusCode::NOT_FOUND),
+                }
+            }),
+        )
+        .route(
+            "/repos/o/r/actions/workflows/native-build.yml/dispatches",
+            post(|State(s): State<Shared>, Json(body): Json<Value>| async move {
+                s.lock().unwrap().native_dispatches.push(body);
+                StatusCode::NO_CONTENT
+            }),
+        )
+        .route(
             "/repos/o/r/pulls",
             get(|State(s): State<Shared>, Query(q): Query<HashMap<String, String>>| async move {
                 assert_eq!(q["state"], "open");
@@ -184,6 +223,16 @@ async fn mock_github() -> (String, Shared) {
                 Json(json!([]))
             }),
         )
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            |State(s): State<Shared>, request: Request<Body>, next: axum::middleware::Next| async move {
+                s.lock()
+                    .unwrap()
+                    .requests
+                    .push(format!("{} {}", request.method(), request.uri().path()));
+                next.run(request).await
+            },
+        ))
         .with_state(state.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
@@ -391,6 +440,7 @@ async fn setup_keyed(
         update_key: update_key.map(<[u8]>::to_vec),
         scratch,
         database: ":memory:".into(),
+        trust_proxy: false,
     };
     let client = Client {
         app: router(App::new(config).unwrap()),
@@ -777,6 +827,7 @@ async fn a_submission_comes_from_the_sites_own_pages() {
                 update_key: None,
                 scratch: std::env::temp_dir().join("horizon-mod-registry-test"),
                 database: ":memory:".into(),
+                trust_proxy: false,
             })
             .unwrap(),
         )
@@ -1410,4 +1461,26 @@ async fn an_owner_edits_the_page_without_a_version() {
     let csrf = client.sign_in().await;
     let (status, json) = edit(&mut client, &csrf, |f| f["tags"] = json!(["x"])).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{json}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_edit_of_a_malformed_id_never_reaches_github() {
+    let (mut client, mock) = setup().await;
+    let csrf = client.sign_in().await;
+    client.images.clear();
+    mock.lock().unwrap().requests.clear();
+    for id in [
+        "../../../../other/repo/contents/x",
+        "%2e%2e/%2e%2e/x",
+        "coords_hud?ref=x",
+        "coords_hud#",
+        "Coords_Hud",
+        "",
+    ] {
+        let (status, json) = edit(&mut client, &csrf, |f| f["id"] = json!(id)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{id:?}: {json}");
+    }
+    let m = mock.lock().unwrap();
+    assert!(m.requests.is_empty(), "{:?}", m.requests);
+    assert!(m.branches.is_empty());
 }
