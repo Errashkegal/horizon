@@ -1026,6 +1026,12 @@ Region ticking trades some of vanilla's behaviour for speed, the way other regio
   Light that an edit at the edge of a region's chunks sends towards a chunk another region holds is worked out
   again when the two come into one world (the regions merge, or come home): regions never touch, so this is
   only the one tick before they merge.
+- **Saves** are a region's own too. The autosave and `save-all` bring no region home: the server writes the
+  chunks, entities and players no region holds, and the level's data (`level.dat`, the border, forced chunks,
+  maps, scores), and each region writes its own chunks, entities and players' files on its thread at the end of
+  its next tick. A region's save that fails is tried again after its next tick, and an autosave that fails is
+  logged (`the autosave failed`) and tried again a second later; neither stops the server. `stop` brings every
+  region home and saves the whole level once the ticks have ended.
 
 A region that panics comes home and the level ticks whole for 200 ticks before it is split again; the log says
 `a region of <level> failed`. A save that writes none of the entities in memory logs `regions: save lost entities`:
