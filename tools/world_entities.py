@@ -31,8 +31,9 @@ from pathlib import Path
 from types import SimpleNamespace
 
 try:
-    from . import server_bench as sb, world_players as wp
+    from . import lab, server_bench as sb, world_players as wp
 except ImportError:
+    import lab
     import server_bench as sb
     import world_players as wp
 
@@ -177,7 +178,8 @@ def restart(args):
     crowd = subprocess.Popen([*bots, '--server', f'127.0.0.1:{port}', '--bots', str(args.bots), '--name', 'Bot',
                               '--behaviour', 'stand', '--join-every', '0.25', '--seconds', str(args.minutes * 60 + 900),
                               '--stdin-stop', '--report', str(out / 'restart-bots.json')],
-                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+                             env=lab.game_env())
     lines = []
     threading.Thread(target=lambda: lines.extend(crowd.stdout), daemon=True).start()
     try:
