@@ -4978,9 +4978,9 @@ mod same_vehicle_push_tests {
             assert!(!burns("minecraft:pig", &day), "the game's own tag");
             let pack: std::collections::HashMap<_, std::collections::HashSet<_>> =
                 std::collections::HashMap::from([(
-                "minecraft:burn_in_daylight".to_owned(),
-                ["minecraft:pig".to_owned()].into(),
-            )]);
+                    "minecraft:burn_in_daylight".to_owned(),
+                    ["minecraft:pig".to_owned()].into(),
+                )]);
             day.entity_tags = Some(&pack);
             assert!(burns("minecraft:pig", &day), "the pack's tag");
             assert!(!burns("minecraft:zombie", &day), "the pack's tag");
