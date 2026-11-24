@@ -1033,6 +1033,48 @@ Region ticking trades some of vanilla's behaviour for speed, the way other regio
   server's thread carries it to the others (the server's own players and the other regions, which send it at
   their next tick). It brings no region home, unless a native mod has to see it first, or the chat filter refuses it
   (or someone is muted): the server's thread then handles it.
+- **Entities cross borders by themselves.** A mob, an item, an experience orb, a projectile or a thrown pearl, a
+  boat or minecart and what rides it, an armor stand, primed TNT or a falling block that moves into ground another
+  region owns is handed to that region at the end of the tick it moved in, with what is kept for it (its UUID, its
+  saved data, its portal cooldown, the mod data on it), and ticks there from that region's next tick. A vehicle goes
+  with its passengers, and a leashed mob with whoever holds its lead, by where the bottom vehicle or the holder
+  stands; one with a player in it stays until the player is handed over. An entity in ground no region owns stays
+  where it is and ticks again once its chunk is loaded, as in vanilla. A section a region gives up stays its own
+  until its chunks are unloaded and saved, and a region loads no chunk the server's thread still holds, so a chunk
+  and its entities are never in two games at once.
+  A mob's attack target, a lead's holder and a projectile's owner that stay behind in another region become their
+  UUID: the new region asks the other where the entity is. A target out of the mob's follow range or in another
+  level is let go, as vanilla's `TargetGoal` does; a holder beyond the lead's reach (12 blocks) or in another level
+  breaks the lead and drops it, and one within reach takes the mob to its own region, where the lead holds again.
+  A pearl that lands in another region than its thrower's takes them there: their region gives them the damage and
+  the endermite chance and hands them to the region that owns the place.
+- **Portals in a region.** A player who walks through a Nether or End portal in a region is handed to the server's
+  thread for the trip, with no region coming home: the server's thread takes them across, and the level they
+  arrive in hands them to the region of the place they arrive at. Mobs, items, minecarts and thrown pearls go
+  through portals in a region as without regions: the region sends them on to the level they go to, and when that
+  level has regions, to the region that owns the place they come out at (or the server's thread where no region
+  does), which lands them once its chunks there are lit. Still left to the server's thread (the region comes home
+  for them): a vehicle with a player on it going through a portal, an End gateway, and an arrival whose exit portal
+  search reaches ground the region does not hold (after 10 seconds of waiting).
+- **Block updates at borders.** Redstone, fluids, pistons, falling blocks, explosions and every other block update
+  stay inside a region, and a region's border never changes what they do. Why:
+  - A region owns every section within its players' view and around every chunk where blocks tick, and a ring of
+    one section (64 blocks) around each section with a ticking chunk. Regions whose sections would touch merge, so
+    in the steady state every chunk within 64 blocks of a ticking chunk is the region's own, loaded in its world.
+  - What a block does at once reaches less than 64 blocks: a wire line 15 blocks plus its neighbours, a powered
+    rail 9, a piston 13 (and its block event needs a ticking chunk), a falling portal's frame about 22, an
+    explosion 1.7 blocks a point of power (a crystal's 6, a charged creeper's 6, TNT 4, a wither's 7, a minecart of
+    TNT at most about 20 blocks).
+  - What goes on a later tick (a scheduled tick, a block event, a fluid flowing on, a piston moving, a repeater or a
+    comparator) runs only in a chunk that ticks, so it starts again from inside the region.
+  - For the tick between a region reaching ground another region owns and the two merging, the region keeps still
+    its sections next to ground it does not own: their chunks stay loaded but their blocks, block entities and
+    entities do not tick until the merge, at the next tick boundary.
+
+  So no update needs to be sent to another region, and none is. An explosion of power 37 or more (only a command or
+  a mod makes one) reaches past the ring: what it breaks beyond is not broken. Known gap: a region's own streamer
+  does not yet finish ground it was not lent (its generation and light jobs for it are not answered), so a chunk at
+  the edge of what the server had loaded stays unlit there and runs no block ticks until the region comes home.
 - **The scoreboard, teams, custom boss bars and command storage** are the server's, held by the global tick. A
   region reads them at the start of its tick and changes its own copy freely (commands, criteria such as deaths
   and health, functions); at the end of its tick it sends what changed, and the global tick takes it in at its next

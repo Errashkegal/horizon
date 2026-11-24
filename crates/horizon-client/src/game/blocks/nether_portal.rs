@@ -1133,7 +1133,9 @@ impl Game<'_> {
     /// portal: only a server moves players between its levels. Elsewhere a
     /// ridden vehicle stays, rather than leave its rider behind.
     fn carries_riders(&self) -> bool {
-        self.options.dedicated.is_some()
+        // A region's game holds one level: its ridden vehicle waits in the portal until the region is home
+        // (`regions.rs`, `wants_land`), where the server's game takes it and its riders across.
+        self.options.dedicated.is_some() && self.regions.link.is_none()
     }
     /// The vehicles that went through a portal in `dim` with server players
     /// on them.
@@ -1716,8 +1718,15 @@ impl Game<'_> {
         while i < self.portals.arrivals.len() {
             let plan = self.portals.arrivals[i].plan;
             let (cx, cz) = (plan.approximate.x >> 4, plan.approximate.z >> 4);
+            // A region's game lands what arrives in its own ground: a chunk of the 3x3 another region holds
+            // is lit there, not here.
             let ready = plan.dim == self.dim
-                && (-1..=1).all(|dz| (-1..=1).all(|dx| self.streaming.is_lit(cx + dx, cz + dz)));
+                && (-1..=1).all(|dz| {
+                    (-1..=1).all(|dx| {
+                        self.streaming.is_lit(cx + dx, cz + dz)
+                            || (dx, dz) != (0, 0) && self.region_lacks_chunk((cx + dx, cz + dz))
+                    })
+                });
             if !ready {
                 i += 1;
                 continue;
@@ -1990,7 +1999,8 @@ impl Game<'_> {
     }
     /// The waiting entities of the open world (read once).
     pub(super) fn load_portal_arrivals(&mut self) {
-        if self.portals.loaded || self.remote.is_some() {
+        // A region's game: the server's game holds the saved ones.
+        if self.portals.loaded || self.remote.is_some() || self.regions.link.is_some() {
             return;
         }
         self.portals.loaded = true;
@@ -2006,7 +2016,8 @@ impl Game<'_> {
     }
     /// Write the waiting entities when they changed.
     pub(super) fn save_portal_arrivals(&mut self) {
-        if !self.portals.dirty || self.remote.is_some() {
+        // A region's arrivals are on their way to another game; the server's game writes the file.
+        if !self.portals.dirty || self.remote.is_some() || self.regions.link.is_some() {
             return;
         }
         let list = self.portals.arrivals.iter().map(arrival_tag).collect();
@@ -2017,7 +2028,72 @@ impl Game<'_> {
     }
 }
 
-impl Game<'_> {}
+/// Portal arrivals on their way from one game of a server to another (a region's, the server thread's).
+pub(super) struct ArrivalParcel(Vec<Arrival>);
+
+impl ArrivalParcel {
+    pub(super) fn len(&self) -> usize {
+        self.0.len()
+    }
+}
+
+impl Game<'_> {
+    /// The arrivals `route` sends elsewhere (by their level and approximate chunk), taken out, one parcel for
+    /// each place in the order first met; the others stay.
+    pub(super) fn take_arrivals_by<K: PartialEq + Copy>(
+        &mut self,
+        route: impl Fn(Dim, (i32, i32)) -> Option<K>,
+    ) -> Vec<(K, ArrivalParcel)> {
+        let mut out: Vec<(K, ArrivalParcel)> = Vec::new();
+        if self.portals.arrivals.is_empty() {
+            return out;
+        }
+        let mut kept = Vec::new();
+        for a in std::mem::take(&mut self.portals.arrivals) {
+            let chunk = (a.plan.approximate.x >> 4, a.plan.approximate.z >> 4);
+            match route(a.plan.dim, chunk) {
+                None => kept.push(a),
+                Some(k) => match out.iter_mut().find(|(o, _)| *o == k) {
+                    Some((_, p)) => p.0.push(a),
+                    None => out.push((k, ArrivalParcel(vec![a]))),
+                },
+            }
+        }
+        self.portals.arrivals = kept;
+        if !out.is_empty() {
+            self.portals.dirty = true;
+        }
+        out
+    }
+
+    /// Arrivals another game handed to this one: they land here once their exit is ready.
+    pub(super) fn give_arrivals(&mut self, parcel: ArrivalParcel) {
+        if parcel.0.is_empty() {
+            return;
+        }
+        self.portals.arrivals.extend(parcel.0);
+        self.portals.dirty = true;
+    }
+
+    /// How many arrivals wait for the level in place.
+    pub(super) fn arrivals_waiting_here(&self) -> usize {
+        self.portals
+            .arrivals
+            .iter()
+            .filter(|a| a.plan.dim == self.dim)
+            .count()
+    }
+
+    /// Whether this is a region's game and chunk `chunk` is not its own ground.
+    pub(super) fn region_lacks_chunk(&self, chunk: (i32, i32)) -> bool {
+        self.regions.link.as_ref().is_some_and(|l| {
+            l.shared
+                .map
+                .owner_of_chunk(chunk)
+                .is_none_or(|o| o.id != l.id)
+        })
+    }
+}
 
 #[cfg(test)]
 mod tests {

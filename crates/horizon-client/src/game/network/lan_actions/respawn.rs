@@ -47,6 +47,7 @@ impl Game<'_> {
                         position,
                         rotation: None,
                     },
+                    trip: None,
                     respawn: true,
                 });
             return;

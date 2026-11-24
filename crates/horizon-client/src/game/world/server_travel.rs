@@ -531,7 +531,18 @@ impl Game<'_> {
 
     /// The respawn point of the trip a player has just started: its block is
     /// resolved once the level it names has loaded (`arrive_server_trips`).
-    fn trip_respawn(&mut self, conn: u32, respawn: Option<RespawnConfig>) {
+    pub(super) fn trip_respawn(&mut self, conn: u32, respawn: Option<RespawnConfig>) {
+        // A region's trip waits for the end of its tick, to be the server thread's (region_entities.rs).
+        if let Some(trip) = self
+            .regions
+            .crossing
+            .trips
+            .iter_mut()
+            .find(|(c, _)| *c == conn)
+        {
+            trip.1.respawn = respawn;
+            return;
+        }
         if let Some(config) = respawn
             && let Some(trip) = self.server_trips.iter_mut().find(|t| t.is(conn))
         {
@@ -542,6 +553,10 @@ impl Game<'_> {
     /// Whether an exit portal already stands in the plan's dimension
     /// (`PortalForcer.findClosestPortalPosition`), searched without building.
     fn spectator_exit_exists(&mut self, plan: &Plan) -> bool {
+        // A region's game holds its level alone: the server's game looks for the exit as the trip begins.
+        if self.regions.link.is_some() {
+            return true;
+        }
         let source = self.dim;
         if self.enter_level(plan.dim).is_err() {
             return false;
@@ -912,6 +927,11 @@ impl Game<'_> {
         plan: Option<Plan>,
         credits_respawn: bool,
     ) {
+        // A region's game holds one level: the trip is the server thread's, which takes the player over for it
+        // (region_handoff.rs), with no landing.
+        if target != self.dim && self.hand_portal_trip(conn, target, plan, credits_respawn) {
+            return;
+        }
         let Some(host) = self.lan.as_mut() else {
             return;
         };

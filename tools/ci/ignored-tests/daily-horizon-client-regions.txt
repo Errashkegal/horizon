@@ -28,6 +28,15 @@ horizon-client game::region_teleport_tests::an_autosave_brings_no_region_home_an
 # Each region on its own schedule: a slow region falls behind alone; one that panics or hangs is let go alone.
 horizon-client game::region_teleport_tests::a_slow_region_falls_behind_alone_and_the_others_tick_twenty_times_a_second lib daily resources
 horizon-client game::region_teleport_tests::a_region_that_panics_or_hangs_is_let_go_alone_and_its_chunks_are_read_again_from_disk lib daily resources
+# Entities at borders: handed to the region they enter, 1,000 crossings with nothing lost or doubled; far targets and leads by UUID; a pearl takes its thrower to another region.
+horizon-client game::region_entities_tests::entities_crossing_between_regions_a_thousand_times_are_neither_lost_nor_doubled lib daily resources
+horizon-client game::region_entities_tests::a_mob_handed_away_from_its_target_and_lead_holder_asks_for_them_and_lets_go_out_of_reach lib daily resources
+horizon-client game::region_entities_tests::a_pearl_that_lands_in_another_region_takes_its_thrower_there lib daily resources
+# Portals, block updates and explosions at a region's border, against regions off.
+horizon-client game::region_teleport_tests::entities_and_a_player_go_through_a_nether_portal_in_a_region_with_no_landing lib daily resources
+horizon-client game::region_teleport_tests::a_redstone_line_over_a_regions_border_ends_as_with_regions_off lib daily resources
+horizon-client game::region_teleport_tests::a_big_explosion_at_a_regions_border_converges_to_the_light_of_its_blocks lib daily resources
+horizon-client game::region_teleport_tests::a_big_explosion_in_a_whole_level_converges_to_the_light_of_its_blocks lib daily resources
 # Commands on blocks run in the region that owns them, the scoreboard and storage on the server's game, a function's teleport finds a player in another region: none lands a region.
 horizon-client game::region_teleport_tests::commands::commands_on_blocks_scores_and_functions_run_where_they_belong_with_no_landing lib daily resources
 # Players and the global tick: the scoreboard, teams, storage and bars; the lists, logins, respawns, difficulty and spectators across regions and levels, none landing.

@@ -443,6 +443,12 @@ pub(super) struct RegionState {
     /// What vanilla's mob caps counted in this game's own chunks in its last spawning pass: spawnable chunks and
     /// mobs per category, sent to the global tick as a census.
     pub(super) last_caps: Option<(i32, [i32; 8])>,
+    /// Entities crossing between this game's region and the others (game/runtime/region_entities.rs).
+    pub(super) crossing: super::region_entities::Crossing,
+    /// Sections this region gave up and still holds chunks of: it owns them in the map until its streamer has
+    /// unloaded (and saved) them, so no other game loads a chunk and its entities while this one still holds
+    /// them. Its streamer keeps none of their chunks.
+    pub(super) leaving: Arc<std::sync::RwLock<FxHashSet<super::region_map::Section>>>,
     /// The scoreboard, boss bars and storage as this region read them and the changes it sent, or the global
     /// tick's record of what it took in (global_scores.rs).
     pub(super) scores: super::global_scores::RegionScores,
@@ -479,6 +485,12 @@ impl Spares {
         game.streaming.paused = true;
         game.regions.link = None;
         game.regions.area.clear();
+        game.tickets.set_paused(None);
+        game.regions
+            .leaving
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
         game.regions.topology_seen = None;
         game.regions.global_seen = None;
         game.regions.level_seen = None;
@@ -511,9 +523,33 @@ pub(in crate::game) struct SetShared {
     pub(super) merges: std::sync::Mutex<std::collections::BTreeSet<(RegionId, RegionId)>>,
     /// The regions that are home (landed) this tick: their chunks are the server's again.
     landed: std::sync::RwLock<FxHashSet<RegionId>>,
+    /// Chunks the server's game still holds in sections a region owns now (it claimed them since): the region's
+    /// streamer loads none of them until the server's has unloaded (and saved) it.
+    server_held: std::sync::RwLock<FxHashSet<(i32, i32)>>,
 }
 
 impl SetShared {
+    /// Whether the server's game still holds chunk `(x, z)` of a region's section.
+    pub(super) fn server_holds(&self, chunk: (i32, i32)) -> bool {
+        let held = self
+            .server_held
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        !held.is_empty() && held.contains(&chunk)
+    }
+
+    /// The chunks the server's game holds that are not its own any more (`chunks`: all it holds).
+    pub(super) fn set_server_held(&self, chunks: impl Iterator<Item = (i32, i32)>) {
+        let held: FxHashSet<(i32, i32)> = chunks.filter(|&c| !self.server_owns(c)).collect();
+        let mut slot = self
+            .server_held
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if *slot != held {
+            *slot = held;
+        }
+    }
+
     /// Whether the server's own streaming may hold chunk `(x, z)`: no resident region owns its section.
     pub(super) fn server_owns(&self, chunk: (i32, i32)) -> bool {
         match self.map.owner_of_chunk(chunk) {
@@ -869,6 +905,13 @@ fn wants_land(w: &Game<'_>) -> bool {
     if !w.level_teleports.is_empty() || trips_between_levels {
         return true;
     }
+    // An arrival whose exit reaches past the region's ground, and a vehicle that carries a player into a
+    // portal: the server's game makes those trips (region_entities.rs).
+    if w.regions.crossing.arrivals_stuck > super::region_entities::ARRIVAL_STUCK_TICKS
+        || w.ridden_vehicle_in_portal()
+    {
+        return true;
+    }
     let Some(h) = w.lan.as_ref() else {
         return true;
     };
@@ -1056,11 +1099,17 @@ impl Game<'_> {
     /// owns in the level's map and no others, so a chunk is never finished in two games, and it runs.
     pub(super) fn own_region_streaming(&mut self, link: &RegionLink) {
         let (shared, id) = (Arc::clone(&link.shared), link.id);
+        let leaving = Arc::clone(&self.regions.leaving);
         self.streaming.own = Some(Arc::new(move |x, z| {
             shared
                 .map
                 .owner_of_chunk((x, z))
                 .is_some_and(|o| o.id == id)
+                && !shared.server_holds((x, z))
+                && !leaving
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .contains(&(x >> SECTION_SHIFT, z >> SECTION_SHIFT))
         }));
         self.streaming.paused = false;
         self.streaming.remote = false;
@@ -1167,6 +1216,10 @@ impl Game<'_> {
             // Who led it to its death: the server's lead tick would drop it for a mob it does not hold.
             if let Some(v) = self.lead_killers.remove(&id) {
                 w.lead_killers.insert(id, v);
+            }
+            // In a portal or cooling down from one: it goes on where it ticks now.
+            if let Some(v) = self.portals.entities.remove(&id) {
+                w.portals.entities.insert(id, v);
             }
         }
         w.lend_raids_from(self);
@@ -1275,6 +1328,12 @@ impl Game<'_> {
         self.last_hurt_by_player
             .extend(w.last_hurt_by_player.drain());
         self.lead_killers.extend(w.lead_killers.drain());
+        self.portals.entities.extend(w.portals.entities.drain());
+        // Portal arrivals still waiting for the region's ground, and its far references, are the server's now.
+        for (_, parcel) in w.take_arrivals_by(|_, _| Some(())) {
+            self.give_arrivals(parcel);
+        }
+        self.regions.crossing.absorb(&mut w.regions.crossing);
         // What the region's tick left for the server's game, after the server's own.
         self.level_events.append(&mut w.level_events);
         self.pending.absorb(std::mem::take(&mut w.pending));
@@ -1327,6 +1386,9 @@ impl Game<'_> {
         if self.regions.worker {
             return Ok(());
         }
+        // Entities regions handed to this level while another was in place, and its mobs' far references.
+        self.adopt_waiting_parcels();
+        self.resolve_far_refs();
         // The global tick: what the regions sent since, applied to the level before it ticks.
         if region_threads_on() {
             self.record_home_census();
@@ -1355,6 +1417,12 @@ impl Game<'_> {
         let entered = std::time::Instant::now();
         if let Some(set) = self.regions.resident.remove(&dim) {
             self.regions.prof.note_resident();
+            // What the server's own tick left in ground a resident region owns goes to that region, and the chunks
+            // it still holds there are kept from the region's streamer until its own has unloaded them.
+            self.hand_off_strays(Some(&set.shared));
+            self.route_portal_arrivals(Some(&set.shared));
+            set.shared
+                .set_server_held(self.world.chunks.keys().copied());
             if let Some(set) = self.resident_turn(set, false) {
                 // They tick on their own threads, on their own schedules: nothing here waits for them.
                 self.regions.resident.insert(dim, set);
@@ -2431,6 +2499,8 @@ impl Game<'_> {
         self.reconcile_server_lists();
         // What other regions asked of this one, before the tick's own work.
         self.run_region_tasks();
+        // Its mobs' targets and leads in other regions, as far as their regions answered.
+        self.resolve_far_refs();
         self.level_pass = super::levels::Pass {
             first: false,
             last: false,
@@ -2455,6 +2525,10 @@ impl Game<'_> {
         self.tick_item_frames();
         self.tick_armor_stands()?;
         self.tick_cushions();
+        // The arrivals in its own ground land before its entities tick, and each vehicle handles its portal as
+        // its own tick opens, as the server's tick does (`tick_world`).
+        self.land_portal_arrivals();
+        self.handle_vehicle_portals();
         self.tick_boats();
         self.tick_carts();
         self.tick_thunder();
@@ -2464,6 +2538,8 @@ impl Game<'_> {
         self.tick_tridents();
         self.tick_rockets();
         self.tick_ominous_item_spawners();
+        self.handle_entity_portals();
+        self.handle_end_gateway_portals();
         let original_item_moves = self.tick_items();
         self.hoppers_catch_items(&original_item_moves);
         self.touch_arrows();
@@ -2471,10 +2547,14 @@ impl Game<'_> {
         self.recheck_golem_openers();
         self.run_ordered_ticks(horizon_client::join_seq::JoinSeq::MAX, false)?;
         self.tick_experience();
+        self.find_entity_portals();
+        self.resolve_arrivals();
         self.tick_moving_pistons()?;
         self.tick_block_entities()?;
         // Its players' turn: their own ticks, entities, chunks and block changes, from its own world.
         self.tick_lan(false);
+        // A player who went through a portal into another level goes to the server thread for the trip.
+        self.send_portal_trips();
         // The End's fight when this region holds the island (game/runtime/region_level_data.rs), its crystals,
         // breath and thrown eyes, after its players as on the server's tick.
         self.tick_end()?;
@@ -2512,6 +2592,10 @@ impl Game<'_> {
         self.publish_boss_bars();
         // What the global tick needs of this region: its living players and its mob counts.
         self.send_census();
+        // What left its ground for another region's this tick goes to that region (region_entities.rs), and
+        // what went through a portal to where it lands.
+        self.hand_off_strays(None);
+        self.route_portal_arrivals(None);
         // What its commands and players changed of the scoreboard, the boss bars and the storage.
         self.send_score_changes();
         // A save the server asked for: the region writes its own chunks, entities and players (region_saves.rs).
@@ -2521,6 +2605,57 @@ impl Game<'_> {
 }
 
 impl Game<'_> {
+    /// The sections this region gave up whose chunks its streamer has unloaded: released in the map, for another
+    /// region or the server's game to load.
+    fn release_left_sections(&mut self, link: &RegionLink) {
+        let mut leaving = self
+            .regions
+            .leaving
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if leaving.is_empty() {
+            return;
+        }
+        let side = 1 << SECTION_SHIFT;
+        let chunks = &self.world.chunks;
+        leaving.retain(|&(sx, sz)| {
+            let held = (0..side).any(|dx| {
+                (0..side).any(|dz| chunks.contains_key(&((sx << SECTION_SHIFT) + dx, (sz << SECTION_SHIFT) + dz)))
+            });
+            if !held {
+                link.shared.map.release(link.id, (sx, sz));
+            }
+            held
+        });
+    }
+
+    /// Keeps still the sections of this region with a neighbour section it does not own (another region's, until
+    /// the two merge, or nobody's): a block update, redstone, a fluid or a piston there would reach a chunk only
+    /// the other game holds. Every section next to a ticking one is owned (its ring), so in the steady state none
+    /// of the region's ticking chunks is kept still (docs/hosting.md, "Block updates at borders").
+    pub(super) fn pause_border_sections(&mut self) {
+        let area = &self.regions.area;
+        let sections: FxHashSet<(i32, i32)> = area
+            .iter()
+            .filter(|&(_, &kind)| kind != super::region_map::Kind::Ring)
+            .map(|(&s, _)| s)
+            .filter(|&(sx, sz)| {
+                (-1..=1).any(|dx| (-1..=1).any(|dz| !area.contains_key(&(sx + dx, sz + dz))))
+            })
+            .collect();
+        // A ring section's own neighbours are not the region's: its chunks tick only when they are a ticking
+        // section's, which then has a ring of its own.
+        let rings = area
+            .iter()
+            .filter(|&(_, &kind)| kind == super::region_map::Kind::Ring)
+            .map(|(&s, _)| s);
+        let sections = sections.into_iter().chain(rings).collect();
+        self.tickets.set_paused(Some(horizon_client::ticket_levels::Paused {
+            shift: SECTION_SHIFT,
+            sections,
+        }));
+    }
+
     /// The end of a region game's own tick: the sections its players and ticking chunks need now, worked out on
     /// its own thread against the level's [`SectionMap`] that every region reads.
     ///
@@ -2538,6 +2673,7 @@ impl Game<'_> {
         let Some(link) = self.regions.link.clone() else {
             return report;
         };
+        self.release_left_sections(&link);
         let Some(host) = self.lan.as_ref() else {
             return report;
         };
@@ -2560,7 +2696,7 @@ impl Game<'_> {
         }
         // Nothing to work out while no player has moved to another chunk and the chunks that tick are the
         // same: the common tick costs a pass over the chunks.
-        let levels = self.tickets.levels();
+        let levels = self.tickets.levels_unpaused();
         let mix = |a: i32, b: i32| {
             (a as u32 as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
                 ^ (b as u32 as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F)
@@ -2644,6 +2780,12 @@ impl Game<'_> {
                 Claim::Held => {
                     let have = self.regions.area.entry(section).or_insert(kind);
                     *have = (*have).max(kind);
+                    // Needed again before it was unloaded: it stays.
+                    self.regions
+                        .leaving
+                        .write()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .remove(&section);
                 }
                 Claim::Taken(o) => {
                     owners.insert(o.id);
@@ -2659,9 +2801,15 @@ impl Game<'_> {
             .copied()
             .collect();
         if stale.len() >= SHRINK_SLACK {
+            // Given up once its streamer has unloaded their chunks ([`Game::release_left_sections`]).
+            let mut leaving = self
+                .regions
+                .leaving
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             for section in stale {
-                link.shared.map.release(link.id, section);
                 self.regions.area.remove(&section);
+                leaving.insert(section);
             }
         }
         // A raid or the fight whose ground went to a region carved off, or let go: the server's game hands it on.
@@ -2674,6 +2822,7 @@ impl Game<'_> {
                 owners.insert(o.id);
             }
         }
+        self.pause_border_sections();
         // Claimed first and read after, so of two regions that grow towards each other at once, at least one
         // sees the other.
         owners.extend(link.shared.map.neighbours(link.id, &self.regions.area));
@@ -2843,6 +2992,19 @@ impl Game<'_> {
             let have = self.regions.area.entry(section).or_insert(kind);
             *have = (*have).max(kind);
         }
+        // Its sections on their way out are this game's now (the map reassigns them), and leave from here.
+        let left: Vec<_> = b
+            .regions
+            .leaving
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .drain()
+            .collect();
+        self.regions
+            .leaving
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .extend(left.into_iter().filter(|s| !self.regions.area.contains_key(s)));
         self.regions.topology_seen = None;
         // The commands it ran for other games are this one's: one queued for both runs once.
         for id in std::mem::take(&mut b.regions.ran_scatters) {
@@ -2996,6 +3158,24 @@ pub(super) struct Lending<'a> {
     held: &'a FxHashSet<(i32, i32)>,
 }
 
+/// Where a split sends what it splits: how many parts it makes, and the part an item at a block goes to (None: it
+/// stays). A level split goes by its layout ([`Lending`]); entities that left their region's ground by the region
+/// that owns it now (region_entities.rs).
+pub(super) trait Route {
+    fn parts(&self) -> usize;
+    fn of_block(&self, x: f64, z: f64) -> Option<usize>;
+}
+
+impl Route for Lending<'_> {
+    fn parts(&self) -> usize {
+        self.layout.parts()
+    }
+
+    fn of_block(&self, x: f64, z: f64) -> Option<usize> {
+        self.of_chunk(((x.floor() as i32) >> 4, (z.floor() as i32) >> 4))
+    }
+}
+
 impl Lending<'_> {
     fn parts(&self) -> usize {
         self.layout.parts()
@@ -3020,8 +3200,8 @@ impl Lending<'_> {
 
 /// What goes to each region from the items `take` removes: `at` an item's place, `lend` takes the items
 /// whose place a region owns out of the list (in its order) and says which region each went to.
-fn by_region<T>(
-    regions: &Lending<'_>,
+pub(super) fn by_region<T>(
+    regions: &impl Route,
     at: impl Fn(&T) -> (f64, f64),
     lend: impl FnOnce(&mut dyn FnMut(&T) -> bool) -> Vec<T>,
 ) -> Vec<Vec<T>> {
@@ -3045,17 +3225,17 @@ fn by_region<T>(
 
 /// Split a joined list without replacing the list's residency binding. Only the items that move are touched:
 /// the ones that stay keep their place and their membership.
-fn split_list<T: Joined, const DIRECT: bool>(
+pub(super) fn split_list<T: Joined, const DIRECT: bool>(
     list: &mut JoinList<T, DIRECT>,
-    regions: &Lending<'_>,
+    regions: &impl Route,
     at: impl Fn(&T) -> (f64, f64),
 ) -> Vec<Vec<T>> {
     by_region(regions, at, |take| list.extract_if(take).collect())
 }
 
-fn split_resident<T: Joined>(
+pub(super) fn split_resident<T: Joined>(
     list: &mut ResidentList<T>,
-    regions: &Lending<'_>,
+    regions: &impl Route,
     at: impl Fn(&T) -> (f64, f64),
 ) -> Vec<Vec<T>> {
     by_region(regions, at, |take| list.extract_if(take).collect())
@@ -3573,7 +3753,7 @@ pub(super) mod tests {
     /// A region game holding two players far apart, each with chunks around them, a cow and an item, claiming
     /// the union of their areas as one region: what a region looks like when its players have walked apart.
     /// `test` gets that game and a spare game to split into.
-    fn region_of_two_far_players(
+    pub(in crate::game) fn region_of_two_far_players(
         test: impl FnOnce(&mut Game<'_>, Box<Game<'static>>, Arc<SetShared>, Arc<Spares>),
     ) {
         use horizon_core::geometry::Vec3;
@@ -3645,13 +3825,13 @@ pub(super) mod tests {
         });
     }
 
-    fn mob_ids(game: &Game<'_>) -> Vec<u32> {
+    pub(in crate::game) fn mob_ids(game: &Game<'_>) -> Vec<u32> {
         let mut ids: Vec<u32> = game.mobs.iter().map(|m| m.id).collect();
         ids.sort_unstable();
         ids
     }
 
-    fn guest_conns(game: &Game<'_>) -> Vec<u32> {
+    pub(in crate::game) fn guest_conns(game: &Game<'_>) -> Vec<u32> {
         let mut conns: Vec<u32> = game.lan.as_ref().map_or(Vec::new(), |h| {
             h.hub.guests.iter().map(|g| g.conn).collect()
         });
