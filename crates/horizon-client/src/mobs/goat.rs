@@ -939,7 +939,7 @@ mod ram_tests {
             goat.attrs.attack_damage = 2.0;
             goat.ai.speed = 3.0;
             goat.extra.goat.ram_direction = Vec3::new(0.0, 0.0, 1.0);
-            let mut charge = |goat: &mut Mob, scene: &MobWorld| {
+            let charge = |goat: &mut Mob, scene: &MobWorld| {
                 let mut damage = crate::health::TestLevel::new(0);
                 let mut events = Vec::new();
                 ram_tick(
