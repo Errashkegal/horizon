@@ -94,13 +94,7 @@ fn run() {
         if after < before - 20.0 || after < 16.0 {
             walked += 1;
         }
-        let goals: Vec<_> = m
-            .ai
-            .goals
-            .entries()
-            .filter(|g| g.2)
-            .map(|g| g.1)
-            .collect();
+        let goals: Vec<_> = m.ai.goals.entries().filter(|g| g.2).map(|g| g.1).collect();
         report.push(format!(
             "{:?} from {from:?} ({before:.1}) to {:?} ({after:.1}), goals {goals:?}, target {:?}, nav done {}, state {:?}",
             m.species(),
