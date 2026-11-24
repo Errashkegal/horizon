@@ -21,7 +21,7 @@ impl Binding {
         ]);
         for registry in ["worldgen/biome", "instrument"] {
             let mut entries = HashMap::new();
-            load_kind(&root.join("data"), registry, &mut entries)?;
+            load_kind(&root.join("data"), registry, &mut entries, overlay)?;
             overlay_map(overlay, registry, &mut entries);
             if registry == "worldgen/biome" {
                 match fs::read(root.join("worldgen/biomes.json")) {
