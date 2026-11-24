@@ -2049,3 +2049,278 @@ fn a_region_that_panics_or_hangs_is_let_go_alone_and_its_chunks_are_read_again_f
         "the saved block is there and the unsaved one is not"
     );
 }
+
+/// A server by regions with Alpha near the spawn and Bravo 4800 blocks east, each in a region of their own, both
+/// operators, Alpha's terrain loaded around them. Without `regions`, Alpha alone: the level is whole.
+fn alpha_in_a_region<'a>(
+    resources: &'a mut Option<Arc<Resources>>,
+    folder: &str,
+    regions: bool,
+) -> (Game<'a>, Vec<Bot>) {
+    let (mut game, port) = serve_by_regions(resources, folder, 3);
+    let names: &[&'static str] = if regions {
+        &["Alpha", "Bravo"]
+    } else {
+        &["Alpha"]
+    };
+    let bots: Vec<Bot> = names.iter().map(|&n| join_bot(&mut game, port, n)).collect();
+    until(&mut game, "the bots in the world", 120, |g| {
+        bots.iter()
+            .all(|b| find(g, b.name).is_some() && b.position().is_some())
+    });
+    let hub = &mut game.lan.as_mut().unwrap().hub;
+    for b in &bots {
+        hub.ops.insert(offline_uuid(b.name), 4);
+    }
+    hub.refresh_permissions();
+    if regions {
+        let y = find(&mut game, "Alpha").unwrap().position[1];
+        let bravo = guest_conn(&game, "Bravo");
+        game.teleport_to(Target::Guest(bravo), [4800.5, y, 5.5], None, true);
+        until(&mut game, "two regions", 240, |g| {
+            regions_of(g, Dim::Overworld) == 2
+                && bots
+                    .iter()
+                    .all(|b| find(g, b.name).is_some_and(|h| h.region.is_some()))
+        });
+    }
+    let mut waited = 0;
+    until(&mut game, "the terrain around Alpha", 120, |_| {
+        waited += 1;
+        waited > 100
+            && (-3..=3)
+                .all(|x| (-3..=3).all(|z| bots[0].seen.lock().unwrap().chunks.contains(&(x, z))))
+    });
+    (game, bots)
+}
+
+/// Ticks the server `n` times.
+fn ticks(game: &mut Game<'_>, what: &str, n: u32) {
+    let mut done = 0;
+    until(game, what, 240, |_| {
+        done += 1;
+        done > n
+    });
+}
+
+/// The block at `pos` where the server holds Alpha's ground (Alpha's region's game, or its own): its name and
+/// state.
+fn block_at_alpha(game: &mut Game<'_>, pos: [i32; 3]) -> String {
+    let name = |w: &mut Game<'_>| {
+        let state = w.world.block(pos[0], pos[1], pos[2]);
+        let lit = w.pack.assets.registry.default_state("minecraft:redstone_lamp") != Some(state);
+        format!("{} {state:?} {lit}", w.res.facts().get(state).name)
+    };
+    in_region(game, "Alpha", name).unwrap_or_else(|| name(game))
+}
+
+/// How many entities of each kind the Nether holds: cows, stone items, minecarts, ender pearls.
+fn nether_census(game: &mut Game<'_>) -> [usize; 4] {
+    let back = game.dim;
+    game.enter_level(Dim::Nether).unwrap();
+    let count = [
+        game.mobs
+            .iter()
+            .filter(|m| &*m.kind.id == "minecraft:cow" && !m.removed)
+            .count(),
+        game.dropped
+            .iter()
+            .filter(|d| &*d.stack.item == "minecraft:stone")
+            .count(),
+        game.carts.len(),
+        game.creatures
+            .projectiles
+            .iter()
+            .filter(|p| p.kind == horizon_client::projectiles::ProjectileKind::EnderPearl)
+            .count(),
+    ];
+    game.enter_level(back).unwrap();
+    count
+}
+
+/// A cow, an item, a minecart and a thrown pearl sent into a Nether portal next to Alpha (`regions`: Alpha in a
+/// region, Bravo far away; without, the level whole), then Alpha walking through after them: what the Nether
+/// holds of them once the cow and the minecart are there (cows, stone items, minecarts, ender pearls).
+fn a_portal_walk(regions: bool) -> [usize; 4] {
+    let mut resources = None;
+    let folder = if regions {
+        "region-portal"
+    } else {
+        "level-portal"
+    };
+    let (mut game, bots) = alpha_in_a_region(&mut resources, folder, regions);
+    let at = find(&mut game, "Alpha").unwrap().position;
+    let (x, y, z) = (
+        at[0].floor() as i32 + 3,
+        at[1].floor() as i32,
+        at[2].floor() as i32 + 3,
+    );
+    bots[0].command(&format!(
+        "fill {} {} {z} {} {} {z} minecraft:obsidian",
+        x - 1,
+        y - 1,
+        x + 2,
+        y + 3
+    ));
+    bots[0].command(&format!(
+        "fill {x} {y} {z} {} {} {z} minecraft:nether_portal[axis=x]",
+        x + 1,
+        y + 2
+    ));
+    ticks(&mut game, "the portal built", 20);
+    let landed = connection_landings(&game);
+    let wanted = game.regions.prof.landed_for("region wants");
+    let (cx, cz) = (f64::from(x) + 0.5, f64::from(z) + 0.5);
+    bots[0].command(&format!("summon minecraft:cow {cx} {y} {cz}"));
+    bots[0].command(&format!(
+        "summon minecraft:item {} {} {cz} {{Item:{{id:\"minecraft:stone\",count:1}}}}",
+        cx + 1.0,
+        y + 1
+    ));
+    bots[0].command(&format!("summon minecraft:minecart {cx} {} {cz}", y + 1));
+    // A pearl flying through the portal's plane.
+    bots[0].command(&format!(
+        "summon minecraft:ender_pearl {} {} {} {{NoGravity:1b,Motion:[0.0d,0.0d,0.4d]}}",
+        cx + 1.0,
+        y + 2,
+        cz - 2.0
+    ));
+    until(&mut game, "the cow and the minecart in the Nether", 180, |g| {
+        let n = nether_census(g);
+        n[0] == 1 && n[2] == 1
+    });
+    ticks(&mut game, "the others' time to follow", 60);
+    let census = nether_census(&mut game);
+    // Alpha (in creative: a portal takes them at once) steps into it.
+    bots[0].step_to(cx, f64::from(y), cz);
+    until(&mut game, "Alpha in the Nether", 180, |g| {
+        bots[0].step_to(cx, f64::from(y), cz);
+        find(g, "Alpha").is_some_and(|h| h.dimension == "minecraft:the_nether")
+    });
+    until(&mut game, "Alpha's client in the Nether", 120, |_| {
+        bots[0].dimension() == "minecraft:the_nether"
+    });
+    if regions {
+        assert_eq!(
+            game.regions.prof.landed_for("region wants"),
+            wanted,
+            "the trips are the server thread's without the region coming home"
+        );
+        assert_eq!(connection_landings(&game), landed);
+    }
+    // Nothing went through twice.
+    assert_eq!(nether_census(&mut game), census);
+    census
+}
+
+/// Portals in a region: what enters a Nether portal next to a player in a region comes out in the Nether as with
+/// regions off, and the player walks through after it, with no region coming home for any of it.
+#[test]
+#[ignore = "daily"]
+fn entities_and_a_player_go_through_a_nether_portal_in_a_region_with_no_landing() {
+    let on = a_portal_walk(true);
+    let off = a_portal_walk(false);
+    assert_eq!(on, off);
+    assert_eq!([on[0], on[2]], [1, 1], "the cow and the minecart went through");
+}
+
+/// A redstone line from x -10 to a lamp at x 5, over the section border at x 0 in Alpha's ticking ground
+/// (`regions`: Alpha in a region, Bravo far away; without, the level whole): the lamp's state once powered, then
+/// the line's states once the power went.
+fn a_redstone_line_over_a_border(regions: bool) -> (String, Vec<String>) {
+    let mut resources = None;
+    let folder = if regions {
+        "region-redstone"
+    } else {
+        "level-redstone"
+    };
+    let (mut game, bots) = alpha_in_a_region(&mut resources, folder, regions);
+    let at = find(&mut game, "Alpha").unwrap().position;
+    let (y, z) = (at[1].floor() as i32, at[2].floor() as i32 + 2);
+    let (from, lamp) = (-10, 5);
+    bots[0].command(&format!(
+        "fill {from} {} {z} {lamp} {} {z} minecraft:stone",
+        y - 1,
+        y - 1
+    ));
+    bots[0].command(&format!(
+        "fill {} {y} {z} {} {y} {z} minecraft:redstone_wire",
+        from + 1,
+        lamp - 1
+    ));
+    bots[0].command(&format!("setblock {lamp} {y} {z} minecraft:redstone_lamp"));
+    ticks(&mut game, "the line built", 20);
+    bots[0].command(&format!("setblock {from} {y} {z} minecraft:redstone_block"));
+    ticks(&mut game, "the line powered", 20);
+    let lit = block_at_alpha(&mut game, [lamp, y, z]);
+    // The power goes: the wire's updates run back over the border at once, the lamp turns off by a block tick.
+    bots[0].command(&format!("setblock {from} {y} {z} minecraft:air"));
+    ticks(&mut game, "the line unpowered", 40);
+    let states = (from..=lamp)
+        .map(|x| block_at_alpha(&mut game, [x, y, z]))
+        .collect();
+    (lit, states)
+}
+
+/// Block updates at a border: a redstone line powered over a section border in a region lights its lamp and,
+/// once its power goes, leaves the states it leaves with regions off (the lamp off again, by its block tick).
+#[test]
+#[ignore = "daily"]
+fn a_redstone_line_over_a_regions_border_ends_as_with_regions_off() {
+    let on = a_redstone_line_over_a_border(true);
+    let off = a_redstone_line_over_a_border(false);
+    assert!(on.0.ends_with(" true"), "the powered line lit the lamp: {}", on.0);
+    assert_eq!(on, off);
+    assert!(off.1.last().unwrap().ends_with(" false"), "the lamp went off: {:?}", off.1);
+}
+
+/// A big explosion at a section border (a block of primed TNT across x 64): the light of every chunk is the
+/// light its blocks give, as with regions off (`regions`: Alpha in a region, Bravo far away).
+fn a_big_explosion_converges(regions: bool) {
+    let mut resources = None;
+    let folder = if regions {
+        "region-explosion"
+    } else {
+        "level-explosion"
+    };
+    let (mut game, bots) = alpha_in_a_region(&mut resources, folder, regions);
+    let at = find(&mut game, "Alpha").unwrap().position;
+    let (y, z) = (at[1].floor() as i32, at[2].floor() as i32);
+    bots[0].command(&format!(
+        "fill 56 {} {} 63 {} {} minecraft:tnt",
+        y - 4,
+        z - 4,
+        y - 1,
+        z + 4
+    ));
+    bots[0].command(&format!("setblock 60 {y} {z} minecraft:redstone_block"));
+    let mut n = 0;
+    until(&mut game, "the blast and its light settled", 300, |_| {
+        n += 1;
+        n > 600
+    });
+    let tables = game.pack.context.light.clone();
+    let compared = if regions {
+        in_region(&mut game, "Alpha", |w| {
+            assert!(w.world.light_edits.is_empty() && w.world.dirty_light.is_empty());
+            light_matches_blocks(&w.world, &tables)
+        })
+        .expect("Alpha in a region")
+    } else {
+        light_matches_blocks(&game.world, &tables)
+    };
+    let compared = compared.unwrap_or_else(|e| panic!("regions {regions}: {e}"));
+    assert!(compared > 20, "chunks compared: {compared}");
+}
+
+#[test]
+#[ignore = "daily"]
+fn a_big_explosion_at_a_regions_border_converges_to_the_light_of_its_blocks() {
+    a_big_explosion_converges(true);
+}
+
+#[test]
+#[ignore = "daily"]
+fn a_big_explosion_in_a_whole_level_converges_to_the_light_of_its_blocks() {
+    a_big_explosion_converges(false);
+}

@@ -53,7 +53,12 @@ impl Game<'_> {
 
     /// One handed-off player into the server's game, at `arrival`.
     fn take_in_handoff(&mut self, mut set: Option<&mut ResidentSet>, h: HandOff) {
-        let HandOff { kit, from, arrival } = h;
+        let HandOff {
+            kit,
+            from,
+            arrival,
+            trip,
+        } = h;
         let conn = kit.guest.conn;
         // Their packets are the server's again until a region has them.
         if let Some(set) = &mut set {
@@ -66,11 +71,38 @@ impl Game<'_> {
         host.give_player_kit(kit, from);
         host.hub.release_away_conns(&[conn]);
         self.bind_lan_residents();
+        if let Some(trip) = trip {
+            self.make_portal_trip(conn, from, arrival, trip);
+            return;
+        }
         self.arrive_player(super::commands::Target::Guest(conn), arrival);
         // A trip into another level is made now, with the other level's regions still out: left queued, it
         // would bring every region home when this tick came to look at what they have to say.
         if arrival.dim != from {
             self.run_level_teleports();
+        }
+    }
+
+    /// A player's portal trip a region handed over, made by the server's game from their place in `from` as
+    /// though they had gone through the portal here; the level in place is entered again after.
+    fn make_portal_trip(
+        &mut self,
+        conn: u32,
+        from: Dim,
+        arrival: super::region_tasks::Arrival,
+        trip: super::region_tasks::PortalTrip,
+    ) {
+        let back = self.dim;
+        if back != from && self.enter_level(from).is_err() {
+            self.arrive_player(super::commands::Target::Guest(conn), arrival);
+            return;
+        }
+        self.start_server_trip(conn, trip.target, trip.plan, trip.credits_respawn);
+        self.trip_respawn(conn, trip.respawn);
+        if self.dim != back
+            && let Err(e) = self.enter_level(back)
+        {
+            log::error!("could not reopen {}: {e}", back.id());
         }
     }
 

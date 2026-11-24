@@ -92,6 +92,19 @@ pub(super) struct HandOff {
     /// The level the player left.
     pub from: Dim,
     pub arrival: Arrival,
+    /// A trip through a portal into another level the player began in a region: the server's game makes it
+    /// (`start_server_trip`), from the player's place in `from`.
+    pub trip: Option<PortalTrip>,
+}
+
+/// A player's trip through a nether or end portal, handed from a region to the server thread.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct PortalTrip {
+    pub target: Dim,
+    pub plan: Option<super::nether_portal::Plan>,
+    pub credits_respawn: bool,
+    /// Out of the End: the player's own point, which the trip takes them to.
+    pub respawn: Option<super::respawn_anchor::RespawnConfig>,
 }
 
 /// Where a handed-off player appears: a place in a level, with the rotation they keep (None: their own).
@@ -536,6 +549,7 @@ impl Game<'_> {
                 kit,
                 from: dim,
                 arrival,
+                trip: None,
             }),
         }
     }
