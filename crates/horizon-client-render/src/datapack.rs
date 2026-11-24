@@ -2109,8 +2109,16 @@ mod tests {
         }
         write("lib", "data/lib/function/tick.mcfunction", "say lib\n");
         write("lib", "data/lib/function/greet.mcfunction", "say lib\n");
-        write("lib", "data/lib/function/fixed.mcfunction", "say broken \\\n");
-        write("patch", "data/lib/function/tick.mcfunction", "say patch \\\n");
+        write(
+            "lib",
+            "data/lib/function/fixed.mcfunction",
+            "say broken \\\n",
+        );
+        write(
+            "patch",
+            "data/lib/function/tick.mcfunction",
+            "say patch \\\n",
+        );
         write("patch", "data/lib/function/greet.mcfunction", "$say hi\n");
         write("patch", "data/lib/function/fixed.mcfunction", "say fixed\n");
         let packs = discover(&dir);
@@ -2121,9 +2129,15 @@ mod tests {
             ("lib:tick", "Line continuation at end of file"),
             ("lib:greet", "No variables in macro"),
         ] {
-            assert!(!store.functions.contains_key(id), "{id} kept the lower copy");
             assert!(
-                store.errors.iter().any(|(e, m)| e == id && m.contains(error)),
+                !store.functions.contains_key(id),
+                "{id} kept the lower copy"
+            );
+            assert!(
+                store
+                    .errors
+                    .iter()
+                    .any(|(e, m)| e == id && m.contains(error)),
                 "{id} has no load error: {:?}",
                 store.errors
             );
