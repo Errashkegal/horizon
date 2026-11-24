@@ -393,7 +393,10 @@ mod tests {
             let reply = success_reply(&ban, 12 * 3_600_000, 0);
             assert_eq!(
                 reply.text().plain(),
-                "ban-local Steve / default-local for 12 hours, until 1970-01-01 00:00:00 +0000"
+                format!(
+                    "ban-local Steve / default-local for 12 hours, until {}",
+                    format_date(0)
+                )
             );
         });
     }

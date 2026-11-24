@@ -19,7 +19,7 @@ use horizon_client::{
         user_cache::UserCache,
         user_lists::{
             BanEntry, BanList, Change, IpBanList, NameAndId, OpEntry, OpList, WhiteEntry,
-            WhiteList, format_date,
+            WhiteList, format_ban_date,
         },
     },
     text::Text,
@@ -757,7 +757,9 @@ impl Lists {
                     &mut reason,
                     translatable_tag(
                         "multiplayer.disconnect.banned_ip.expiration",
-                        vec![Tag::String(JavaString::from(ban_date(expires).as_str()))],
+                        vec![Tag::String(JavaString::from(
+                            format_ban_date(expires).as_str(),
+                        ))],
                     ),
                 );
             }
@@ -863,11 +865,6 @@ impl Game<'_> {
     }
 }
 
-/// PlayerList.BAN_DATE_FORMAT ("yyyy-MM-dd 'at' HH:mm:ss z"), in UTC.
-fn ban_date(millis: i64) -> String {
-    let s = format_date(millis);
-    format!("{} at {} UTC", &s[..10], &s[11..19])
-}
 /// What a banned player is told: `multiplayer.disconnect.banned.reason` and, for a ban that ends,
 /// `multiplayer.disconnect.banned.expiration` (PlayerList.canPlayerLogin).
 pub(super) fn ban_message(ban: &BanEntry<NameAndId>) -> Tag {
@@ -880,7 +877,9 @@ pub(super) fn ban_message(ban: &BanEntry<NameAndId>) -> Tag {
             &mut reason,
             translatable_tag(
                 "multiplayer.disconnect.banned.expiration",
-                vec![Tag::String(JavaString::from(ban_date(expires).as_str()))],
+                vec![Tag::String(JavaString::from(
+                    format_ban_date(expires).as_str(),
+                ))],
             ),
         );
     }
@@ -2395,10 +2394,12 @@ impl Game<'_> {
             let parse = dispatcher.parse(line, &g.ui.registries);
             match parse.executable() {
                 Ok((ctx, _)) => match ctx.get("message") {
-                    Some(horizon_client::command::Arg::Str(s)) => {
-                        Ok(g.expand_selectors(s).plain())
-                    }
-                    _ => Ok(line.split_whitespace().skip(1).collect::<Vec<_>>().join(" ")),
+                    Some(horizon_client::command::Arg::Str(s)) => Ok(g.expand_selectors(s).plain()),
+                    _ => Ok(line
+                        .split_whitespace()
+                        .skip(1)
+                        .collect::<Vec<_>>()
+                        .join(" ")),
                 },
                 Err(e) => {
                     g.chat_capture = Some(Vec::new());
@@ -3449,9 +3450,13 @@ mod console_source_tests {
         game.block_ticks
             .add_empty_chunk(ChunkPos::new(0, 0))
             .unwrap();
-        assert_eq!(game.console_say_message("say hello"), Ok("hello".to_owned()));
         assert_eq!(
-            game.console_say_message("say hello @s").map(|m| m.trim_end().to_owned()),
+            game.console_say_message("say hello"),
+            Ok("hello".to_owned())
+        );
+        assert_eq!(
+            game.console_say_message("say hello @s")
+                .map(|m| m.trim_end().to_owned()),
             Ok("hello".to_owned())
         );
         let (ok, _) = console(&mut game, "summon pig 0 80 0 {NoAI:1b}");
