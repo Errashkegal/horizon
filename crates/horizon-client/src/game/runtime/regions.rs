@@ -420,6 +420,12 @@ pub(super) struct RegionState {
     /// What vanilla's mob caps counted in this game's own chunks in its last spawning pass: spawnable chunks and
     /// mobs per category, sent to the global tick as a census.
     pub(super) last_caps: Option<(i32, [i32; 8])>,
+    /// The scoreboard, boss bars and storage as this region read them and the changes it sent, or the global
+    /// tick's record of what it took in (global_scores.rs).
+    pub(super) scores: super::global_scores::RegionScores,
+    /// The ops, bans and whitelist as this game last checked its players against them (region_players.rs).
+    pub(super) lists_seen: u64,
+    pub(super) reconciling_lists: bool,
 }
 
 /// Region games made and not in use.
@@ -817,6 +823,17 @@ enum Land {
     Slots(Vec<(usize, &'static str)>),
 }
 
+/// Whether region game `w` has nothing left to tick: no player, no chunk, no entity, and its streamer has nothing in
+/// flight (the unloaded chunks are written).
+fn region_is_spent(w: &Game<'_>) -> bool {
+    w.lan
+        .as_ref()
+        .is_none_or(|h| h.hub.guests.iter().all(|g| !h.hub.here(g)))
+        && w.world.chunks.is_empty()
+        && w.entity_count() == 0
+        && !w.streaming.busy()
+}
+
 /// Whether region game `w` has something for the server's thread, so its region must come back: a command that
 /// reaches past it, a trip between levels, a menu of a native mod, a raid (`region_raids_want_home`). A player
 /// joining, leaving, dying or respawning is not among them: their region handles it, and tells the other regions
@@ -834,7 +851,6 @@ fn wants_land(w: &Game<'_>) -> bool {
     !h.commands.is_empty()
         || !h.quiet.is_empty()
         || !h.hub.native_menu_events.is_empty()
-        || h.hub.guests.iter().any(|g| g.respawn_for_server)
 }
 
 impl Game<'_> {
@@ -1292,6 +1308,11 @@ impl Game<'_> {
         if region_threads_on() {
             self.record_home_census();
             self.tick_global();
+            // The dead players regions handed over to respawn in another level, who died in this one.
+            self.deliver_respawn_handoffs();
+            // A player away in a region who logged in again; the server's lists as changed since.
+            self.kick_away_duplicates();
+            self.reconcile_server_lists();
         }
         // The server's own ids come from the shared pool whenever its block runs low, whichever level ticks and
         // split or not: a level that is never split (the End) spawning past its block would hand out the ids
@@ -1543,6 +1564,18 @@ impl Game<'_> {
                 host.hub.release_unowned_away(&owned);
             }
             self.route_strays(&mut set);
+            // The regions with nothing left in them end where they are.
+            let mut k = 0;
+            while k < set.games.len() {
+                if set.games[k].wants.is_some() && self.end_spent_region(&mut set, k) {
+                    continue;
+                }
+                k += 1;
+            }
+            if set.games.is_empty() {
+                self.land_resident_set(set);
+                return None;
+            }
             match self.residents_must_land(&set) {
                 Some(Land::All(why)) => {
                     self.regions.prof.landed_because(why);
@@ -1861,6 +1894,45 @@ impl Game<'_> {
         drop(slot);
     }
 
+    /// Region `k`'s own thread found nothing left in it ([`region_is_spent`]): it ends where it is. Its sections are
+    /// nobody's, the tasks queued for it are the server's, and its game goes back to the spares. False while it is
+    /// in its tick, or when someone came to it since (a join, a hand-off): it lives on.
+    fn end_spent_region(&mut self, set: &mut ResidentSet, k: usize) -> bool {
+        if !set.games[k].at_rest() {
+            return false;
+        }
+        let slot = &mut set.games[k];
+        if !slot.born.is_empty() || slot.game.as_deref().is_none_or(|w| !region_is_spent(w)) {
+            slot.wants = None;
+            return false;
+        }
+        let mut slot = set.games.remove(k);
+        let uid = slot.uid;
+        let game = slot.game.take();
+        self.streaming.lent = None;
+        let shared = Arc::clone(&set.shared);
+        Arc::make_mut(&mut set.lent)
+            .retain(|&c| shared.map.owner_of_chunk(c).is_none_or(|o| o.id != uid));
+        self.streaming.lent = Some(Arc::clone(&set.lent));
+        set.shared.map.release_all(uid);
+        self.regions
+            .tasks
+            .merge_region(uid, super::region_tasks::SERVER);
+        if let Some(host) = self.lan.as_mut() {
+            host.hub.release_away_conns(&slot.conns);
+            take_sleep(&mut host.hub.away_sleep, std::mem::take(&mut slot.sleep));
+        }
+        if let Some(w) = game {
+            self.regions.spares.give(w);
+        }
+        self.regions.prof.ended_empty();
+        log::info!(
+            "regions: region {uid} of {} ended: nobody and nothing is left in it",
+            self.dim.id()
+        );
+        true
+    }
+
     /// Whether resident regions have to come back before the next tick: all of them, or only some. No timer is
     /// among the reasons: a region comes home because the server's thread has something to do with it.
     fn residents_must_land(&self, set: &ResidentSet) -> Option<Land> {
@@ -1902,9 +1974,6 @@ impl Game<'_> {
             };
             if wants_land(w) {
                 add(k, "region wants");
-            } else if let Some(why) = s.wants {
-                // Its own thread found no player left in it.
-                add(k, why);
             }
         }
         (!slots.is_empty()).then_some(Land::Slots(slots))
@@ -2319,8 +2388,12 @@ impl Game<'_> {
 
     /// One region game's phases of the tick: the level's entities and blocks in its chunks, around its players.
     pub(super) fn tick_region_phases(&mut self) -> Result<()> {
-        // The level's clock, weather, rules and border as the global tick last published them.
+        // The level's clock, weather, rules and border as the global tick last published them, and the server's
+        // scoreboard, boss bars and storage.
         self.read_global();
+        self.read_shared_scores();
+        // The ops, bans and whitelist, as changed anywhere since its last tick.
+        self.reconcile_server_lists();
         // What other regions asked of this one, before the tick's own work.
         self.run_region_tasks();
         self.level_pass = super::levels::Pass {
@@ -2396,8 +2469,13 @@ impl Game<'_> {
         // The light its block changes made is worked out by its own streamer at the start of the next tick
         // (`update_world`), as the server's is for the chunks it holds: small edits at once, a big batch (a
         // `/fill`) by the workers.
+        // ServerBossEvent broadcasts to its own players, after its entities have ticked: the custom bars of its copy
+        // of the global tick's, and its withers'.
+        self.publish_boss_bars();
         // What the global tick needs of this region: its living players and its mob counts.
         self.send_census();
+        // What its commands and players changed of the scoreboard, the boss bars and the storage.
+        self.send_score_changes();
         // A save the server asked for: the region writes its own chunks, entities and players (region_saves.rs).
         self.save_region_if_due();
         Ok(())
@@ -2434,8 +2512,12 @@ impl Game<'_> {
             .map(|g| g.chunk())
             .collect();
         if players.is_empty() {
-            // Nobody left in it (a leave, a death, a player sent away): the server's thread lets it go.
-            report.wants = Some("empty");
+            // Nobody left in it (a leave, a player sent away): its own streamer unloads and saves the chunks they
+            // kept loaded, and its entities with them. Once nothing is left the server's thread ends it, with nothing
+            // to bring home; one that keeps chunks loaded by itself (`/forceload`, a portal's ticket) ticks on.
+            if region_is_spent(self) {
+                report.wants = Some("empty");
+            }
             return report;
         }
         // Nothing to work out while no player has moved to another chunk and the chunks that tick are the

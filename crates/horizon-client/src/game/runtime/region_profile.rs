@@ -97,6 +97,10 @@ pub(super) struct TickProfile {
     lands: u32,
     splits: u32,
     started: Option<Instant>,
+    /// Regions that ended with nothing left in them, since the server started.
+    ended: u32,
+    /// Players who joined straight into a region, since the server started.
+    joined: u32,
 }
 
 impl TickProfile {
@@ -119,6 +123,28 @@ impl TickProfile {
                 None => list.push((why, 1)),
             }
         }
+    }
+
+    /// A region ended with nothing left in it: no landing.
+    pub fn ended_empty(&mut self) {
+        self.ended += 1;
+    }
+
+    /// A player who joined was given to the region that owns their place.
+    pub fn joined_into_region(&mut self) {
+        self.joined += 1;
+    }
+
+    /// How many players joined straight into a region since the server started.
+    #[cfg(test)]
+    pub fn joined(&self) -> u32 {
+        self.joined
+    }
+
+    /// How many regions ended with nothing left in them since the server started.
+    #[cfg(test)]
+    pub fn ended(&self) -> u32 {
+        self.ended
     }
 
     /// How many times regions came home for `why` since the server started.

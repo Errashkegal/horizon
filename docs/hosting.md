@@ -987,10 +987,10 @@ Region ticking trades some of vanilla's behaviour for speed, the way other regio
   and each line that works on the targets its selectors find (the list above) is also sent to the regions that
   hold them, like a console line, with its feedback dropped. A function a player runs (or `execute … run
   function`) runs in the region of the one who ran it, and its lines are sent to other regions the same way. Every
-  line is its own command: nothing joins what two lines did, and `return` or a score a line reads sees one game's
-  scoreboard (the scoreboard, boss bars and storage are not shared between regions yet: a tick function that
-  counts a score for every player in a region counts the ones its own game holds). A command block runs in the
-  region that owns its chunk, as any block entity does, with its selectors sent on in the same way; its output goes
+  line is its own command: nothing joins what two lines did, and `return` or a score a line reads sees its own game's
+  copy of the scoreboard, which is the global tick's as it stood at the start of that game's tick plus what the game
+  changed since (see "The scoreboard, teams, custom boss bars and command storage" below). A command block runs
+  in the region that owns its chunk, as any block entity does, with its selectors sent on in the same way; its output goes
   to the block. A command block in a chunk no region owns (nobody is near) does not tick, as in vanilla.
 
   **The console, RCON and the control socket** run a line that works on targets on the server thread's game, with
@@ -1011,7 +1011,25 @@ Region ticking trades some of vanilla's behaviour for speed, the way other regio
   server's thread carries it to the others (the server's own players and the other regions, which send it at
   their next tick). It brings no region home, unless a native mod has to see it first, or the chat filter refuses it
   (or someone is muted): the server's thread then handles it.
-- **Scores** a region's players change reach the clients when the region comes home.
+- **The scoreboard, teams, custom boss bars and command storage** are the server's, held by the global tick. A
+  region reads them at the start of its tick and changes its own copy freely (commands, criteria such as deaths
+  and health, functions); at the end of its tick it sends what changed, and the global tick takes it in at its next
+  pass. A score is sent as how far it moved, so two regions that change one score in the same tick both count; a
+  storage is merged one top-level key at a time and a bar one player at a time; for the rest (an objective's or a
+  team's settings, which team a player is on) the last change wins, and a removal wins over a change made
+  elsewhere in the same tick. Every player is sent the board by the server's thread, so a score changed in one
+  region reaches the players of the others a tick or two later; a team's prefix and colour show on its players'
+  names in every region.
+- **Ops, bans and the whitelist** are one set of lists. A change made anywhere (`/op`, `/ban`, `/whitelist`, the
+  console, the management API, the anticheat) is checked by every region at its next tick: its players get their
+  permission level and commands again, and a player a ban or the enforced whitelist now refuses is sent away by
+  their own region. A duplicate login of a player a region holds is kicked by that region.
+- **Players arrive where they were.** A player who logs in goes straight to the region that owns their saved place,
+  in whichever level it is (ground no region owns gets a region of its own). A player who respawns in another level
+  (a bed or anchor elsewhere, or the Overworld's spawn after dying in the End or the Nether) is handed on the same
+  way. A spectator who picks a player in another region or level goes to them. The difficulty and its lock, set by a
+  player in any region, reach every region at its next tick. A region whose last player left keeps ticking until it
+  has unloaded and saved its chunks, then ends; one with force-loaded chunks stays.
 - **Raids and the dragon fight** run on the server's thread: a level with a raid near a player, and the End until its
   dragon is killed, are not split. A raid a player starts in a region brings that region home.
 - **The level-wide spawners** (wandering trader, pillager patrols, cats, phantoms, zombie sieges) count down once,

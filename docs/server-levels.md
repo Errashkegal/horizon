@@ -170,11 +170,23 @@ never waits for a region: a message is an append, a snapshot a pointer read, and
 | The cat spawner's countdown | `Creatures::cat` | a region is granted an attempt |
 | The village siege's night and who runs it | `Raiding::siege` | one region claims the night |
 | Mob caps: the level's spawnable chunk count and its mobs per category | counted from the game's own chunks | regions report a census, and read the sum of the others' |
+| The scoreboard, teams, custom boss bars and command storage (the server's, not a level's) | `Game::score.board`, `score.storage`, `bosses.bars` | snapshot; a region sends a diff of its copy each tick (`global_scores.rs`) |
+| Ops, bans and the whitelist | `Game::server_lists` (one set every game shares) | a revision every game checks at its next tick (`region_players.rs`) |
 
 What stays with the regions, and why: the level's random (one stream per region), the chunks and everything in
 them, block ticks, `tick_thunder`'s per-chunk strikes, the world border's *effects* on the players of a region,
 and the `Hub` that sends each region's players their clock, weather and border packets from the snapshot. The
-player list, tab list, scoreboard, boss bars and chat are not in this step: another one moves them.
+player list and tab list are one roster every region's hub shares, and chat goes through the server's thread.
+
+**The scoreboard, boss bars and storage are diffed, not journalled.** A region's commands, criteria and functions
+change its copy as they would with regions off (`score.board`, `score.storage`, `bosses.bars`: that is the whole API
+for code that changes them). At the end of its tick the region diffs its copy against the snapshot it read plus what
+it sent since, and sends the operations (`BoardOp`, `StorageOp`, `BarOp`): a score as how far it moved, so changes
+from two regions add up; a storage key by key; a bar's players one by one; the rest last-writer-wins, with removals
+winning. The global tick applies them in arrival order and publishes a new snapshot, one `Arc` per part so an
+unchanged part is not copied. Until the snapshot says it took a region's message in, the region applies its own
+operations on top of what it reads, so its players never see a value go back. The scoreboard's packets to every
+player come from the global tick's board, through the shared roster; a region sends its own players its copy's bars.
 
 **A level-wide spawner counts once, on the global tick.** Vanilla's spawners count down once a level tick and then
 pick one player (the trader, the cats, the patrols) or each player (the phantoms) at random. With regions each

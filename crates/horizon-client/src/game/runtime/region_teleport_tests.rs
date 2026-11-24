@@ -43,6 +43,16 @@ struct Seen {
     respawns: u32,
     /// The private messages it was sent (`/msg`), as `ClientboundDisguisedChatPacket` text.
     whispers: Vec<String>,
+    /// The scores it was sent: holder, objective, value, in order.
+    scores: Vec<(String, String, i32)>,
+    /// The objectives it was told were made.
+    objectives: Vec<String>,
+    /// The team packets: the team, its method and the players named, in order.
+    teams: Vec<(String, i8, Vec<String>)>,
+    /// The boss bars it was shown.
+    bars: Vec<u128>,
+    /// The last difficulty it was sent.
+    difficulty: Option<i32>,
 }
 
 thread_local! {
@@ -155,6 +165,20 @@ impl Bot {
                         }
                     }
                     C::PlayerInfoRemove(r) => s.lock().unwrap().tab_removed.extend(r.uuids),
+                    C::SetScore(p) => {
+                        s.lock()
+                            .unwrap()
+                            .scores
+                            .push((p.owner, p.objective, p.score))
+                    }
+                    C::SetObjective(p) if p.method == 0 => s.lock().unwrap().objectives.push(p.name),
+                    C::SetPlayerTeam(p) => s.lock().unwrap().teams.push((p.name, p.method, p.players)),
+                    C::BossEvent(p) => {
+                        if matches!(p.action, play::BossAction::Add { .. }) {
+                            s.lock().unwrap().bars.push(p.id);
+                        }
+                    }
+                    C::ChangeDifficulty(p) => s.lock().unwrap().difficulty = Some(p.difficulty),
                     C::PlayerCombatKill(_) => s.lock().unwrap().deaths += 1,
                     C::PlayerPosition(p) => {
                         s.lock().unwrap().position = Some(p.position);
@@ -208,6 +232,11 @@ impl Bot {
         })
         .encode();
         self.writer.lock().unwrap().send(&body).unwrap();
+    }
+
+    /// Sends the packet `p`.
+    fn send(&self, p: S) {
+        self.writer.lock().unwrap().send(&p.encode()).unwrap();
     }
 
     /// Says `text` in chat.
@@ -329,7 +358,7 @@ fn until(game: &mut Game<'_>, what: &str, secs: u64, mut done: impl FnMut(&mut G
     let deadline = Instant::now() + Duration::from_secs(secs);
     while !done(game) {
         if Instant::now() >= deadline {
-            let held: Vec<_> = ["Alpha", "Bravo", "Charlie", "Delta", "Echo"]
+            let held: Vec<_> = ["Alpha", "Bravo", "Charlie", "Delta", "Echo", "Foxtrot"]
                 .iter()
                 .map(|n| (*n, find(game, n)))
                 .collect();
@@ -2049,3 +2078,6 @@ fn a_region_that_panics_or_hangs_is_let_go_alone_and_its_chunks_are_read_again_f
         "the saved block is there and the unsaved one is not"
     );
 }
+
+#[path = "incoming_tests/region_players_tests.rs"]
+mod region_players_tests;

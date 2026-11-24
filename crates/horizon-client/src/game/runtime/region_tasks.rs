@@ -92,6 +92,9 @@ pub(super) struct HandOff {
     /// The level the player left.
     pub from: Dim,
     pub arrival: Arrival,
+    /// A dead player whose respawn point is in another level: the server thread's game respawns them there, in
+    /// the level they died in (`arrival` is where they lie).
+    pub respawn: bool,
 }
 
 /// Where a handed-off player appears: a place in a level, with the rotation they keep (None: their own).
@@ -536,13 +539,14 @@ impl Game<'_> {
                 kit,
                 from: dim,
                 arrival,
+                respawn: false,
             }),
         }
     }
 
     /// A player another region handed to this one, put at `arrival`. Run by the region that owns the place at
     /// its next tick; when that region has gone home meanwhile, by the server thread's game.
-    fn adopt_player(&mut self, kit: super::lan::PlayerKit, arrival: Arrival) {
+    pub(super) fn adopt_player(&mut self, kit: super::lan::PlayerKit, arrival: Arrival) {
         let conn = kit.guest.conn;
         let dim = self.dim;
         let on_server = self.regions.link.is_none();
