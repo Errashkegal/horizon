@@ -369,9 +369,8 @@ impl Game<'_> {
         };
         // `BodyRotationControl.notCarryingMobPassengers`: the passengers that are a `Mob`, for
         // the vehicles whose first passenger (`SetPassengers`) is one of them.
-        let mob_passengers: std::collections::HashSet<u32> = self.remote.as_ref().map_or_else(
-            Default::default,
-            |r| {
+        let mob_passengers: std::collections::HashSet<u32> =
+            self.remote.as_ref().map_or_else(Default::default, |r| {
                 self.mobs
                     .iter()
                     .filter(|m| {
@@ -381,8 +380,7 @@ impl Game<'_> {
                     })
                     .map(|m| m.id)
                     .collect()
-            },
-        );
+            });
         let Some(r) = self.remote.as_mut() else {
             return;
         };

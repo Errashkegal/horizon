@@ -534,7 +534,10 @@ mod body_rotation_tests {
             free.body_yaw
         );
         let mut held = stand(true);
-        assert_eq!(held.body_yaw, 0.0, "the vehicle's body turned after its head");
+        assert_eq!(
+            held.body_yaw, 0.0,
+            "the vehicle's body turned after its head"
+        );
         // Moving: yBodyRot = getYRot whoever rides.
         held.yaw = 90.0;
         held.previous = held.position;
