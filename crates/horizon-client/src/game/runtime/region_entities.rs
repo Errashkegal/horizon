@@ -311,7 +311,7 @@ impl Game<'_> {
                 .find(|c| c.id == id)
                 .map(|c| (c.position.x, c.position.z))
         };
-        for (&id, _) in &index {
+        for &id in index.keys() {
             let mut at = None;
             let mut pinned = false;
             let mut cur = id;
