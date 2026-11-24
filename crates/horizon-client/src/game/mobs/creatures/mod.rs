@@ -8093,10 +8093,11 @@ impl Game<'_> {
             }
             let outline = self.mob_outline(mob).filter(|_| sight.camera);
             // Entity.DATA_SHARED_FLAGS_ID invisible (the flag the invisibility
-            // effect sets): only the name tag draws (and the outline of a
-            // glowing mob, LivingEntityRenderer.getRenderType). A player keeps
-            // its armour, elytra and held items (`LivingEntityRenderer.submit`
-            // skips only the body), and a sulfur cube keeps its contained block
+            // effect sets): `LivingEntityRenderer.submit` skips only the body (its
+            // outline still draws for a glowing mob, `getRenderType`) and runs every
+            // layer, so armour, held items, the head item, eyes, saddles and a carried
+            // block stay (`render::layers` leaves out the layers that check
+            // `isInvisible`), and a sulfur cube keeps its contained block
             // (`SulfurCubeInnerLayer.submit`).
             let invisible = mob.is_invisible();
             // Entity.isInvisibleTo(viewer): a spectator sees it anyway, the
@@ -8108,20 +8109,21 @@ impl Game<'_> {
                     self.spectator(),
                     true,
                 );
-            let layers_only = invisible && outline.is_none() && is_player && !seen_invisible;
-            // An invisible sulfur cube holding a renderable block stays in the loop so
-            // `sulfur_cube_body_geometry` draws its contained block. Like `layers_only`
-            // for invisible players, it also runs the mod render hooks and any registered
+            // An invisible sulfur cube holding a renderable block also runs any registered
             // mod living renderer (`mod_living_renderer_geometry`), which takes ownership
             // and suppresses `sulfur_cube_body_geometry` when present.
             let sulfur_cube_block = mob.species() == Species::SulfurCube
                 && self.sulfur_cube_contained_block(mob).is_some();
-            if invisible
-                && outline.is_none()
-                && !layers_only
+            // The body no one sees, its layers drawn. Not for an illusioner, whose
+            // renderer draws its mirror images instead (`IllusionerRenderer.submit`), nor
+            // for a type a mod draws itself (`register_entity_renderers`): its renderer
+            // is told nothing of invisibility, so it would draw the body.
+            let layers_only = invisible
                 && !seen_invisible
-                && !sulfur_cube_block
-            {
+                && mob.species() != Species::Illusioner
+                && (sulfur_cube_block
+                    || super::native_entity_renderers::living_renderer(mob).is_none());
+            if invisible && outline.is_none() && !layers_only && !seen_invisible {
                 continue;
             }
             let culling = if PRECHECK
@@ -8250,6 +8252,20 @@ impl Game<'_> {
                         out,
                     );
                 } else if layers_only {
+                    // `RenderTypes.outline(texture)`: a glowing body's outline, never its picture.
+                    if let Some(rgb) = outline {
+                        let mut silhouette = Vec::new();
+                        horizon_client::mobs::render::render_outline_body(
+                            mob,
+                            alpha as f32,
+                            camera,
+                            &lookup,
+                            packed,
+                            self.res.mob_data(),
+                            &mut silhouette,
+                        );
+                        self.mark_outline(&silhouette, rgb);
+                    }
                     horizon_client::mobs::render::render_layers(
                         mob,
                         alpha as f32,
@@ -8349,7 +8365,9 @@ impl Game<'_> {
                     let color = horizon_client::mobs::render::abgr(rgb);
                     self.skin_frame.borrow_mut().outline_since(first, color);
                 }
-                if invisible && !seen_invisible && !drew_sulfur_block {
+                // The outline of an invisible mob the loop draws whole (an illusioner, a
+                // mod's renderer), without its picture.
+                if invisible && !seen_invisible && !layers_only && !drew_sulfur_block {
                     out.truncate(entity_start);
                     continue;
                 }
