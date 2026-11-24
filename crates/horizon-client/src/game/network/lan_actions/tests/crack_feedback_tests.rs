@@ -35,7 +35,8 @@ fn observer(conn: u32, position: [f64; 3], dimension: &str) -> (Guest, mpsc::Rec
     (guest, rx)
 }
 
-fn cracks(rx: &mpsc::Receiver<Out>) -> Vec<(i32, [i32; 3], u8)> {
+/// The packets a guest was sent.
+fn received(rx: &mpsc::Receiver<Out>) -> Vec<C> {
     let mut result = Vec::new();
     for out in rx.try_iter() {
         let bodies = match out {
@@ -46,19 +47,43 @@ fn cracks(rx: &mpsc::Receiver<Out>) -> Vec<(i32, [i32; 3], u8)> {
         for body in bodies {
             let mut reader = horizon_protocol::buf::Reader::new(&body);
             let id = reader.varint().unwrap();
-            if let C::BlockDestruction(packet) = C::decode(id, reader.rest()).unwrap() {
-                result.push((packet.id, packet.pos, packet.progress));
+            if let Ok(packet) = C::decode(id, reader.rest()) {
+                result.push(packet);
             }
         }
     }
     result
 }
 
-/// Exercise actual packet handling, dig feedback, and encoded observer packets without
-/// starting a listener, a server loop, a window, or audio output.
-#[test]
-#[ignore = "daily"]
-fn crack_packets_follow_start_clock_and_strict_observer_radius() {
+/// The crack stages a guest was sent.
+fn cracks(rx: &mpsc::Receiver<Out>) -> Vec<(i32, [i32; 3], u8)> {
+    received(rx)
+        .into_iter()
+        .filter_map(|packet| match packet {
+            C::BlockDestruction(p) => Some((p.id, p.pos, p.progress)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The positions of the digging's level events (2019, 2020) the guests' ticks queued for the
+/// players around, taken from the queue.
+fn dig_events(game: &mut Game<'_>) -> Vec<[i32; 3]> {
+    std::mem::take(&mut game.lan_events)
+        .into_iter()
+        .filter(|e| matches!(e.kind, 2019 | 2020))
+        .map(|e| e.pos)
+        .collect()
+}
+
+/// A host whose world holds one empty chunk at 0, 0, with `guests` (placed, loaded, on the
+/// ground) at these positions and dimensions, as connections 1, 2, ...; `f` gets it, the
+/// guests' packets and stone. The scratch world folder goes afterwards.
+fn with_crack_host(
+    name: &str,
+    guests: &[([f64; 3], &str)],
+    f: impl FnOnce(&mut Game<'_>, &[mpsc::Receiver<Out>], BlockStateId),
+) {
     let root = std::path::PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
     let settings = Settings::default();
     let loaded = load_resources(
@@ -89,14 +114,12 @@ fn crack_packets_follow_start_clock_and_strict_observer_radius() {
         None,
     )
     .unwrap();
-    let scratch =
-        std::env::temp_dir().join(format!("horizon-crack-feedback-{}", std::process::id()));
+    let scratch = std::env::temp_dir().join(format!("horizon-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&scratch).unwrap();
     game.world_root = scratch.clone();
     game.world
         .chunks
         .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
-    let pos = [0, 100, 0];
     let stone = BlockStateId(
         game.res
             .facts()
@@ -105,7 +128,6 @@ fn crack_packets_follow_start_clock_and_strict_observer_radius() {
             .position(|f| &*f.name == "minecraft:stone")
             .unwrap() as u32,
     );
-    game.world.set(pos[0], pos[1], pos[2], stone).unwrap();
     game.lan_host(
         super::super::lan::LanSettings {
             port: 0,
@@ -135,138 +157,265 @@ fn crack_packets_follow_start_clock_and_strict_observer_radius() {
     )
     .unwrap();
     let mut receivers = Vec::new();
-    for (index, (position, dimension)) in [
-        ([0.5, 100.0, 0.5], "minecraft:overworld"),
-        ([31.999, 100.0, 0.0], "minecraft:overworld"),
-        ([32.0, 100.0, 0.0], "minecraft:overworld"),
-        ([40.0, 100.0, 0.0], "minecraft:overworld"),
-        ([0.0, 100.0, 0.0], "minecraft:the_nether"),
-    ]
-    .into_iter()
-    .enumerate()
-    {
+    for (index, &(position, dimension)) in guests.iter().enumerate() {
         let (guest, rx) = observer(index as u32 + 1, position, dimension);
         game.lan.as_mut().unwrap().hub.guests.push(guest);
         receivers.push(rx);
     }
-    let action = |action| {
-        S::PlayerAction(play::PlayerAction {
-            action,
-            pos,
-            direction: 1,
-            sequence: 1,
-        })
-    };
-    game.lan.as_mut().unwrap().hub.ticks = 100;
-    game.lan_guest_packet(1, action(0));
-    let mut trace = cracks(&receivers[1]);
-    assert_eq!(trace, [(1, pos, 0)], "START sends stage zero immediately");
-    for tick in 101..=103 {
-        game.lan.as_mut().unwrap().hub.ticks = tick;
-        game.lan.as_mut().unwrap().hub.guests.update(0, |g| {
-            g.inventory[0] = (tick != 102).then(|| ItemStack::new("minecraft:diamond_pickaxe", 1))
-        });
-        game.as_guest(1, |g| {
-            g.forced_hit = Some(Hit {
-                inside: false,
-                pos,
-                face: [0, 1, 0],
-                point: [0.5, 100.5, 0.5],
-            });
-            g.tick_mining().unwrap();
-            g.forced_hit = None;
-        });
-        game.guest_dig_feedback(1);
-        game.guest_dig_feedback(1);
-    }
-    // Stone: hand 1/1.5/100; diamond pickaxe 8/1.5/30. Each tick
-    // recomputes current speed against elapsed START time, rather than summing it.
-    let ticks = cracks(&receivers[1]);
-    assert_eq!(ticks, [(1, pos, 3), (1, pos, 0), (1, pos, 7)]);
-    trace.extend(ticks);
-    game.lan_guest_packet(1, action(3));
-    let stop = cracks(&receivers[1]);
-    assert_eq!(stop, [(1, pos, 255)], "accepted STOP clears the crack");
-    trace.extend(stop);
-    game.world.set(pos[0], pos[1], pos[2], stone).unwrap();
-    game.lan
-        .as_mut()
-        .unwrap()
-        .hub
-        .guests
-        .update(0, |g| g.inventory[0] = None);
-    game.lan_guest_packet(1, action(0));
-    game.lan_guest_packet(1, action(2));
-    let abort = cracks(&receivers[1]);
-    assert_eq!(
-        abort,
-        [(1, pos, 0), (1, pos, 255)],
-        "ABORT clears the crack"
-    );
-    trace.extend(abort);
-    // A restricted START must not publish the previous dig's mining state for
-    // a different target, nor replace its START clock.
-    game.lan_guest_packet(1, action(0));
-    assert_eq!(cracks(&receivers[1]), [(1, pos, 0)]);
-    let start = game.lan.as_ref().unwrap().play[&1].dig_start;
-    game.lan.as_mut().unwrap().hub.guests.update(0, |g| {
-        g.game_mode = 2;
-        g.abilities.update_for_mode(2);
-    });
-    let other = [1, 100, 0];
-    game.world.set(other[0], other[1], other[2], stone).unwrap();
-    game.lan_guest_packet(
-        1,
-        S::PlayerAction(play::PlayerAction {
-            action: 0,
-            pos: other,
-            direction: 1,
-            sequence: 2,
-        }),
-    );
-    assert!(cracks(&receivers[1]).is_empty());
-    assert_eq!(
-        game.lan.as_ref().unwrap().play[&1]
-            .digging
-            .map(|(pos, _)| pos),
-        Some(pos)
-    );
-    assert_eq!(game.lan.as_ref().unwrap().play[&1].dig_start, start);
-    game.lan_guest_packet(1, action(2));
-    assert_eq!(cracks(&receivers[1]), [(1, pos, 255)]);
-    game.lan_guest_packet(1, action(0));
-    assert!(cracks(&receivers[1]).is_empty(), "fresh restricted START");
-    game.lan.as_mut().unwrap().hub.guests.update(0, |g| {
-        g.game_mode = 1;
-        g.abilities.update_for_mode(1);
-    });
-    game.lan_guest_packet(1, action(0));
-    assert!(cracks(&receivers[1]).is_empty(), "creative START");
-    game.lan.as_mut().unwrap().hub.guests.update(0, |g| {
-        g.game_mode = 0;
-        g.abilities.update_for_mode(0);
-    });
-    let torch = BlockStateId(
-        game.res
-            .facts()
-            .states
-            .iter()
-            .position(|f| &*f.name == "minecraft:torch")
-            .unwrap() as u32,
-    );
-    game.world.set(pos[0], pos[1], pos[2], torch).unwrap();
-    game.lan_guest_packet(1, action(0));
-    assert!(cracks(&receivers[1]).is_empty(), "instant START");
-    for (index, rx) in receivers.iter().enumerate() {
-        assert!(
-            cracks(rx).is_empty(),
-            "unexpected crack for observer {index}"
-        );
-    }
-    if let Some(path) = std::env::var_os("HORIZON_CRACK_TRACE") {
-        let stages: Vec<_> = trace.iter().map(|(_, _, stage)| *stage).collect();
-        std::fs::write(path, serde_json::to_vec(&stages).unwrap()).unwrap();
-    }
+    f(&mut game, &receivers, stone);
     drop(game);
     std::fs::remove_dir_all(scratch).unwrap();
+}
+
+/// Exercise actual packet handling, dig feedback, and encoded observer packets without
+/// starting a listener, a server loop, a window, or audio output.
+#[test]
+#[ignore = "daily"]
+fn crack_packets_follow_start_clock_and_strict_observer_radius() {
+    with_crack_host(
+        "crack-feedback",
+        &[
+            ([0.5, 100.0, 0.5], "minecraft:overworld"),
+            ([31.999, 100.0, 0.0], "minecraft:overworld"),
+            ([32.0, 100.0, 0.0], "minecraft:overworld"),
+            ([40.0, 100.0, 0.0], "minecraft:overworld"),
+            ([0.0, 100.0, 0.0], "minecraft:the_nether"),
+        ],
+        |game, receivers, stone| {
+            let pos = [0, 100, 0];
+            game.world.set(pos[0], pos[1], pos[2], stone).unwrap();
+            let action = |action| {
+                S::PlayerAction(play::PlayerAction {
+                    action,
+                    pos,
+                    direction: 1,
+                    sequence: 1,
+                })
+            };
+            game.lan
+                .as_mut()
+                .unwrap()
+                .play
+                .entry(1)
+                .or_default()
+                .game_ticks = 100;
+            game.lan_guest_packet(1, action(0));
+            let mut trace = cracks(&receivers[1]);
+            assert_eq!(trace, [(1, pos, 0)], "START sends stage zero immediately");
+            for tick in 101..=103 {
+                game.lan
+                    .as_mut()
+                    .unwrap()
+                    .play
+                    .entry(1)
+                    .or_default()
+                    .game_ticks = tick;
+                game.lan.as_mut().unwrap().hub.guests.update(0, |g| {
+                    g.inventory[0] =
+                        (tick != 102).then(|| ItemStack::new("minecraft:diamond_pickaxe", 1))
+                });
+                game.as_guest(1, |g| {
+                    g.forced_hit = Some(Hit {
+                        inside: false,
+                        pos,
+                        face: [0, 1, 0],
+                        point: [0.5, 100.5, 0.5],
+                    });
+                    g.tick_mining().unwrap();
+                    g.forced_hit = None;
+                });
+                game.guest_dig_feedback(1);
+                game.guest_dig_feedback(1);
+            }
+            // Stone: hand 1/1.5/100; diamond pickaxe 8/1.5/30. Each tick
+            // recomputes current speed against elapsed START time, rather than summing it.
+            let ticks = cracks(&receivers[1]);
+            assert_eq!(ticks, [(1, pos, 3), (1, pos, 0), (1, pos, 7)]);
+            trace.extend(ticks);
+            game.lan_guest_packet(1, action(3));
+            let stop = cracks(&receivers[1]);
+            assert_eq!(stop, [(1, pos, 255)], "accepted STOP clears the crack");
+            trace.extend(stop);
+            game.world.set(pos[0], pos[1], pos[2], stone).unwrap();
+            game.lan
+                .as_mut()
+                .unwrap()
+                .hub
+                .guests
+                .update(0, |g| g.inventory[0] = None);
+            game.lan_guest_packet(1, action(0));
+            game.lan_guest_packet(1, action(2));
+            let abort = cracks(&receivers[1]);
+            assert_eq!(
+                abort,
+                [(1, pos, 0), (1, pos, 255)],
+                "ABORT clears the crack"
+            );
+            trace.extend(abort);
+            // A restricted START must not publish the previous dig's mining state for
+            // a different target, nor replace its START clock.
+            game.lan_guest_packet(1, action(0));
+            assert_eq!(cracks(&receivers[1]), [(1, pos, 0)]);
+            let start = game.lan.as_ref().unwrap().play[&1].dig_start;
+            game.lan.as_mut().unwrap().hub.guests.update(0, |g| {
+                g.game_mode = 2;
+                g.abilities.update_for_mode(2);
+            });
+            let other = [1, 100, 0];
+            game.world.set(other[0], other[1], other[2], stone).unwrap();
+            game.lan_guest_packet(
+                1,
+                S::PlayerAction(play::PlayerAction {
+                    action: 0,
+                    pos: other,
+                    direction: 1,
+                    sequence: 2,
+                }),
+            );
+            assert!(cracks(&receivers[1]).is_empty());
+            assert_eq!(
+                game.lan.as_ref().unwrap().play[&1]
+                    .digging
+                    .map(|(pos, _)| pos),
+                Some(pos)
+            );
+            assert_eq!(game.lan.as_ref().unwrap().play[&1].dig_start, start);
+            game.lan_guest_packet(1, action(2));
+            assert_eq!(cracks(&receivers[1]), [(1, pos, 255)]);
+            game.lan_guest_packet(1, action(0));
+            assert!(cracks(&receivers[1]).is_empty(), "fresh restricted START");
+            game.lan.as_mut().unwrap().hub.guests.update(0, |g| {
+                g.game_mode = 1;
+                g.abilities.update_for_mode(1);
+            });
+            game.lan_guest_packet(1, action(0));
+            assert!(cracks(&receivers[1]).is_empty(), "creative START");
+            game.lan.as_mut().unwrap().hub.guests.update(0, |g| {
+                g.game_mode = 0;
+                g.abilities.update_for_mode(0);
+            });
+            let torch = BlockStateId(
+                game.res
+                    .facts()
+                    .states
+                    .iter()
+                    .position(|f| &*f.name == "minecraft:torch")
+                    .unwrap() as u32,
+            );
+            game.world.set(pos[0], pos[1], pos[2], torch).unwrap();
+            game.lan_guest_packet(1, action(0));
+            assert!(cracks(&receivers[1]).is_empty(), "instant START");
+            for (index, rx) in receivers.iter().enumerate() {
+                assert!(
+                    cracks(rx).is_empty(),
+                    "unexpected crack for observer {index}"
+                );
+            }
+            if let Some(path) = std::env::var_os("HORIZON_CRACK_TRACE") {
+                let stages: Vec<_> = trace.iter().map(|(_, _, stage)| *stage).collect();
+                std::fs::write(path, serde_json::to_vec(&stages).unwrap()).unwrap();
+            }
+        },
+    );
+}
+
+/// horizon-rust/horizon#20790: 26.3's delayed destroy (`ServerPlayerGameMode.tick`) measures its
+/// progress from the dig's start tick itself, `getDestroyProgress × (delayedTickStart + 1)`, not
+/// from the ticks since. Stone by hand is 1/150 a tick, so a dig started on the player's game
+/// tick 99 stands at stage 6 for good, while one started on tick 1000 breaks the next tick, its
+/// stage (66) the last crack sent. While a delay stands, the tick runs it in place of the dig's
+/// branch: another dig sends no level event 2019 or 2020 and no stage until the block is gone.
+#[test]
+#[ignore = "daily"]
+fn a_delayed_destroy_counts_from_its_start_tick_and_holds_the_digs_events() {
+    with_crack_host(
+        "delayed-destroy",
+        &[
+            ([4.5, 100.0, 4.5], "minecraft:overworld"),
+            ([8.5, 100.0, 4.5], "minecraft:overworld"),
+        ],
+        |game, receivers, stone| {
+            for x in 0..=10 {
+                for z in 0..=10 {
+                    game.world.set(x, 99, z, stone).unwrap();
+                }
+            }
+            let (standing, other, quick) = ([6, 100, 4], [2, 100, 4], [4, 100, 6]);
+            for pos in [standing, other, quick] {
+                game.world.set(pos[0], pos[1], pos[2], stone).unwrap();
+            }
+            let action = |action, pos| {
+                S::PlayerAction(play::PlayerAction {
+                    action,
+                    pos,
+                    direction: 1,
+                    sequence: 1,
+                })
+            };
+            let set_game_ticks = |game: &mut Game<'_>, ticks| {
+                game.lan
+                    .as_mut()
+                    .unwrap()
+                    .play
+                    .entry(1)
+                    .or_default()
+                    .game_ticks = ticks;
+            };
+            let air = |game: &Game<'_>, pos: [i32; 3]| {
+                game.res
+                    .facts()
+                    .is_air(game.world.block(pos[0], pos[1], pos[2]))
+            };
+            // A START and its STOP on the same tick: 1/150 of the dig, short of 70 %.
+            set_game_ticks(game, 99);
+            game.lan_guest_packet(1, action(0, standing));
+            game.lan_guest_packet(1, action(3, standing));
+            assert_eq!(cracks(&receivers[1]), [(1, standing, 0)]);
+            // Tick 100: 100/150 is stage 6, under 1: the block stays, then and later.
+            game.tick_guests();
+            assert_eq!(cracks(&receivers[1]), [(1, standing, 6)]);
+            for _ in 0..3 {
+                game.tick_guests();
+            }
+            assert!(!air(game, standing), "a product under 1 never breaks");
+            assert!(cracks(&receivers[1]).is_empty());
+            // Another dig while the delay stands: its START's stage goes, its ticks send nothing.
+            // The START's stage is `lastSentState` now, which both share, so the delay's stage 6
+            // goes once more.
+            let _ = dig_events(game);
+            game.lan_guest_packet(1, action(0, other));
+            for _ in 0..4 {
+                game.tick_guests();
+            }
+            assert_eq!(cracks(&receivers[1]), [(1, other, 0), (1, standing, 6)]);
+            assert!(dig_events(game).is_empty());
+            // The delayed block gone, its tick ends the delay; the dig's events come back after.
+            let air_state = BlockStateId(
+                game.res
+                    .facts()
+                    .states
+                    .iter()
+                    .position(|f| &*f.name == "minecraft:air")
+                    .unwrap() as u32,
+            );
+            game.world
+                .set(standing[0], standing[1], standing[2], air_state)
+                .unwrap();
+            game.tick_guests();
+            assert!(dig_events(game).is_empty());
+            game.tick_guests();
+            assert_eq!(dig_events(game), [other]);
+            game.lan_guest_packet(1, action(2, other));
+            let _ = cracks(&receivers[1]);
+            // Started on tick 1000: 1001/150 is past 1, the next tick breaks the block.
+            set_game_ticks(game, 1000);
+            game.lan_guest_packet(1, action(0, quick));
+            game.lan_guest_packet(1, action(3, quick));
+            assert_eq!(cracks(&receivers[1]), [(1, quick, 0)]);
+            assert!(!air(game, quick));
+            game.tick_guests();
+            assert!(air(game, quick), "the first delayed tick breaks it");
+            assert_eq!(cracks(&receivers[1]), [(1, quick, 66)]);
+        },
+    );
 }
