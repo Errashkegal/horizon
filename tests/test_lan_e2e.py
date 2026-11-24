@@ -25,15 +25,27 @@ def _load_lan_e2e():
 
 
 class _FakeGame:
-    def __init__(self, name, joined_at):
+    def __init__(self, name, joined_at, joined_dimension="minecraft:overworld"):
         self.name = name
         self.joined_at = joined_at
+        self.joined_dimension = joined_dimension
+        self.dimension = joined_dimension
         self.pos = list(joined_at)
+        self.screen = "playing"
+        self.health = 20.0
+        self.respawn_failures_remaining = 0
+        self.failed_cls = RuntimeError
         self.commands = []
         self.raw_calls = []
 
     def raw(self, *args):
         self.raw_calls.append(args)
+        if args == ("respawn",):
+            if self.respawn_failures_remaining > 0:
+                self.respawn_failures_remaining -= 1
+                raise self.failed_cls("respawn button not active yet")
+            self.screen = "playing"
+            self.health = 20.0
         return {}
 
     def wait(self, _ticks):
@@ -44,11 +56,19 @@ class _FakeGame:
 
     def __call__(self, action, **kwargs):
         if action == "state":
-            return {"screen": "playing", "player": {"health": 20.0, "position": list(self.pos)}}
+            return {
+                "screen": self.screen,
+                "dimension": self.dimension,
+                "player": {"health": self.health, "position": list(self.pos)},
+            }
         if action == "command":
             cmd = kwargs["command"]
             self.commands.append(cmd)
-            if cmd.startswith("tp @s "):
+            if cmd.startswith("execute in ") and " run tp @s " in cmd:
+                parts = cmd.split()
+                self.dimension = parts[2]
+                self.pos = [float(v) for v in parts[6:9]]
+            elif cmd.startswith("tp @s "):
                 self.pos = [float(v) for v in cmd.split()[2:5]]
             return {}
         return {}
@@ -85,6 +105,39 @@ class LanE2eRunChecksTests(unittest.TestCase):
         self.assertTrue(results["third"]["pass"])
         # Before the third case, host was reset to host.joined_at and face_each_other placed guest 3 blocks east.
         self.assertEqual(observed_before_third, [([10.5, 64.0, -4.5], [13.5, 64.0, -4.5])])
+
+    def test_restores_dimension_and_retries_delayed_respawn_between_cases(self):
+        lan_e2e = _load_lan_e2e()
+        host = _FakeGame("host", (10.5, 64.0, -4.5), "minecraft:overworld")
+        guest = _FakeGame("guest", (12.5, 64.0, -4.5), "minecraft:overworld")
+        guest.failed_cls = lan_e2e.Failed
+        observed = []
+
+        def failing_case(h, g, _out):
+            # Host stranded in The End, guest freshly dead with Respawn not active yet.
+            h.dimension = "minecraft:the_end"
+            h.pos = [100.0, 49.0, 0.0]
+            g.screen = "dead"
+            g.health = 0.0
+            g.respawn_failures_remaining = 2
+            raise RuntimeError("boom")
+
+        def next_case(h, g, _out):
+            observed.append((h.dimension, list(h.pos), g.dimension, g.screen, g.health))
+            return {"ok": True}
+
+        fns = {"failing": failing_case, "next": next_case}
+        with mock.patch.object(lan_e2e, "back_to_game"):
+            results = lan_e2e.run_checks(host, guest, Path("/tmp"), ["failing", "next"], check_fns=fns)
+
+        self.assertFalse(results["failing"]["pass"])
+        self.assertTrue(results["next"]["pass"])
+        self.assertEqual(
+            observed,
+            [("minecraft:overworld", [10.5, 64.0, -4.5], "minecraft:overworld", "playing", 20.0)],
+        )
+        self.assertIn("execute in minecraft:overworld run tp @s 10.5 64.0 -4.5", host.commands)
+        self.assertEqual(guest.raw_calls.count(("respawn",)), 3)
 
 
 if __name__ == "__main__":

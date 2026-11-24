@@ -7475,19 +7475,27 @@ def check_raid_captain_fields(host, guest, out):
 def reset_for_case(host, guest, name):
     """Restore both players to a clean, live state at their join spots facing each other."""
     # Cases assert their own deaths, menus and held actions before returning.
-    # Do not let those states or position drift turn later independent cases into false failures.
+    # Do not let those states, dimension changes or position drift turn later independent cases into false failures.
     for game in (host, guest):
         game.raw('release')
         back_to_game(game)
         state = game('state')
         assert state.get('player') is not None, f'{game.name} lost its session before {name}: {state}'
         if state.get('screen') == 'dead' or state['player']['health'] <= 0:
-            game.raw('respawn')
-            game.until(lambda: game('state'),
-                       lambda s: s.get('screen') == 'playing' and s['player']['health'] > 0,
-                       ticks=40)
+            respawn_when_ready(game)
+            state = game.until(lambda: game('state'),
+                               lambda s: s.get('screen') == 'playing' and s['player']['health'] > 0,
+                               ticks=40)
         x, y, z = game.joined_at
-        game('command', command=f'tp @s {x} {y} {z}')
+        dim = getattr(game, 'joined_dimension', None) or 'minecraft:overworld'
+        if state.get('dimension') and state.get('dimension') != dim:
+            game('command', command=f'execute in {dim} run tp @s {x} {y} {z}')
+            landed = wait_dimension(game, dim, 200)
+            assert landed.get('dimension') == dim, (
+                f'{game.name} stayed in {landed.get("dimension")} instead of {dim} before {name}'
+            )
+        else:
+            game('command', command=f'tp @s {x} {y} {z}')
     guest.wait(5)
     face_each_other(host, guest)
 
@@ -7548,6 +7556,8 @@ def run(ctl, out, resources, checks):
         guest.wait(40)
         # Where each joined, before anything moves them (check_spawned).
         host.joined_at, guest.joined_at = pos_of(host), pos_of(guest)
+        host.joined_dimension = host('state').get('dimension') or 'minecraft:overworld'
+        guest.joined_dimension = guest('state').get('dimension') or 'minecraft:overworld'
         face_each_other(host, guest)
         host.shot(out, 'joined')
         guest.shot(out, 'joined')
