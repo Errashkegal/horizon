@@ -3692,8 +3692,14 @@ mod can_take_tests {
         assert!(takes(vanilla, &bucket, 1, Direction::Down));
         assert!(takes(vanilla, &water, 1, Direction::Down));
         assert!(!takes(vanilla, &coal, 1, Direction::Down));
-        assert!(takes(vanilla, &coal, 1, Direction::North), "a side takes anything");
-        assert!(takes(vanilla, &coal, 0, Direction::Down), "the input is not the fuel slot");
+        assert!(
+            takes(vanilla, &coal, 1, Direction::North),
+            "a side takes anything"
+        );
+        assert!(
+            takes(vanilla, &coal, 0, Direction::Down),
+            "the input is not the fuel slot"
+        );
         // A data pack that swaps the buckets for coal.
         let mut edited = vanilla.clone();
         edited.item_tags.insert(
