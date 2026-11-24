@@ -383,7 +383,11 @@ pub fn changes_level_state(line: &str) -> bool {
 /// Whether `line` is `/locate`: a structure or a biome is found from the shared generator, a point of interest in the
 /// chunks the sender's region holds (docs/hosting.md, "Shared level data"), so the sender's region answers it.
 pub fn looks_up_the_level(line: &str) -> bool {
-    let first = line.trim().trim_start_matches('/').split_whitespace().next();
+    let first = line
+        .trim()
+        .trim_start_matches('/')
+        .split_whitespace()
+        .next();
     matches!(first, Some("locate" | "minecraft:locate"))
 }
 
