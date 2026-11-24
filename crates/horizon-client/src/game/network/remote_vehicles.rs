@@ -333,13 +333,7 @@ impl Game<'_> {
         // client has: the window's player and the tracked ones.
         let listed: Vec<u32> = passengers
             .iter()
-            .filter(|&&p| {
-                p == me
-                    || self
-                        .remote
-                        .as_ref()
-                        .is_some_and(|r| r.tracked(p).is_some())
-            })
+            .filter(|&&p| p == me || self.remote.as_ref().is_some_and(|r| r.tracked(p).is_some()))
             .map(|&p| p as u32)
             .collect();
         if let Some(i) = self.boats.iter().position(|b| b.id == vehicle_id) {
@@ -386,9 +380,7 @@ impl Game<'_> {
             }
         }
         let aboard = riders.contains(&me);
-        if aboard
-            && let Some(r) = self.remote.as_mut()
-        {
+        if aboard && let Some(r) = self.remote.as_mut() {
             r.first_passenger = passengers.first() == Some(&me);
             r.passenger_index = passengers.iter().position(|&p| p == me).unwrap_or(0);
         }
@@ -706,14 +698,22 @@ impl Game<'_> {
     /// snap of a longer move answers with the mount's place (`fromEntity`).
     pub(super) fn remote_teleport_driven_mount(&mut self, p: &play::TeleportEntity) {
         use play::relative::{X, X_ROT, Y, Y_ROT, Z};
-        let Some(id) = self.driven_mount().map(|m| m.id).filter(|&id| id as i32 == p.id) else {
+        let Some(id) = self
+            .driven_mount()
+            .map(|m| m.id)
+            .filter(|&id| id as i32 == p.id)
+        else {
             return;
         };
         let Some(m) = self.mob_index.get_mut(&mut self.mobs, id) else {
             return;
         };
         let rel = |bit: i32, base: f64, change: f64| {
-            if p.relatives & bit != 0 { base + change } else { change }
+            if p.relatives & bit != 0 {
+                base + change
+            } else {
+                change
+            }
         };
         let at = Vec3::new(
             rel(X, m.position.x, p.position[0]),
