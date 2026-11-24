@@ -126,7 +126,7 @@ pub(super) struct CombatTracker {
     pub(super) melee_mob: Option<u32>,
     /// The attack event handled last hurt its target (`doHurtTarget` returned
     /// true). The events of one blow read it: `Zombie.doHurtTarget` burns only
-    /// once `super.doHurtTarget` did (`MobEvent::ZombieIgnite` follows the
+    /// once `super.doHurtTarget` did (`MobEvent::IgniteIfHit` follows the
     /// attack it rides).
     pub(super) hit_landed: bool,
     /// A firework rocket's burst is hurting the player now: the rocket is
@@ -1286,3 +1286,7 @@ mod zombie_ignite_tests;
 #[cfg(test)]
 #[path = "combat/bee_sting_tests.rs"]
 mod bee_sting_tests;
+
+#[cfg(test)]
+#[path = "combat/mob_weapon_hit_tests.rs"]
+mod mob_weapon_hit_tests;
