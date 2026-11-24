@@ -395,6 +395,9 @@ pub(super) struct RegionState {
         std::sync::mpsc::Receiver<super::region_tasks::Outcome>,
         usize,
     )>,
+    /// The command now running here gave its work to another game whole (`route_out`): what it did here is not
+    /// what it did, and the sender is told what that game answers.
+    pub(super) routed_away: bool,
     /// The console's command that also ran in other regions: their channels and the console's own outcome, until
     /// the code that ran it holds the command for them ([`Game::hold_console_scatter`]).
     pub(super) console_scattered: Option<(
@@ -474,7 +477,7 @@ pub(super) struct RegionLink {
 
 /// What one level's resident regions share.
 #[derive(Default)]
-pub(super) struct SetShared {
+pub(in crate::game) struct SetShared {
     /// Who owns each section.
     pub(super) map: SectionMap,
     /// Pairs of regions within the merge radius of each other (the smaller id first), found by their own threads:
@@ -945,6 +948,8 @@ impl Game<'_> {
     /// `/give Bob minecraft:diamond` must find the item there. Built once by the server and copied when a
     /// table it holds has a different size (a datapack reload), not at every lend.
     fn copy_command_tables_from(&mut self, from: &Game<'_>) {
+        // The functions a command runs (`/function`, a command block's), loaded by the server's game.
+        self.fns.share_from(&from.fns);
         let (a, b) = (&self.ui.registries, &from.ui.registries);
         let same = a.items.len() == b.items.len()
             && a.functions.len() == b.functions.len()
@@ -1418,6 +1423,10 @@ impl Game<'_> {
             .into_iter();
         let split = self.split_level(&regions, false);
         let shared = Arc::new(SetShared::default());
+        // A command on a place of this level runs in the region that owns it (region_scatter.rs).
+        self.regions
+            .tasks
+            .set_level_map(dim, Some(Arc::clone(&shared)));
         let mut set = ResidentSet {
             games: Vec::with_capacity(regions.count),
             lent: Default::default(),
@@ -1890,9 +1899,6 @@ impl Game<'_> {
                 }
             }
         }
-        if !self.level_teleports.is_empty() {
-            return Some(Land::All("teleport"));
-        }
         for (k, s) in set.games.iter().enumerate() {
             if s.landed {
                 continue;
@@ -2033,6 +2039,8 @@ impl Game<'_> {
 
     /// The resident regions of the level in place back: their parts of the level and their players.
     fn land_resident_set(&mut self, mut set: ResidentSet) {
+        // The level's ground is the server's game's again.
+        self.regions.tasks.forget_level_map(&set.shared);
         self.route_region_chat(Some(&mut set));
         self.streaming.lent = None;
         // Everything is home: the server's streamer owns the level again, once the regions' chunks are in.
@@ -2716,6 +2724,10 @@ impl Game<'_> {
             *have = (*have).max(kind);
         }
         self.regions.topology_seen = None;
+        // The commands it ran for other games are this one's: one queued for both runs once.
+        for id in std::mem::take(&mut b.regions.ran_scatters) {
+            self.note_ran_scatter(id);
+        }
         self.bind_lan_residents();
     }
 
@@ -2747,6 +2759,11 @@ impl Game<'_> {
                 forget(set);
                 continue;
             };
+            // A command one of them has run and the other has still queued would run twice for the entities of
+            // the first: the merge waits for the other's next tick.
+            if self.regions.tasks.merge_would_repeat(a, b) {
+                continue;
+            }
             let now = std::time::Instant::now();
             for i in [ia, ib] {
                 let _ = set.games[i].home(Some(now));
@@ -3276,13 +3293,10 @@ pub(super) mod tests {
             };
             assert!(hub.region_handles(&typed("tps")));
             assert!(hub.region_handles(&typed("mspt")));
-            // What reaches other players or chunks still brings every region home.
-            assert!(!hub.region_handles(&typed("tps extra")));
-            assert!(!hub.region_handles(&typed("fill 0 0 0 1 1 1 stone")));
-            assert!(!hub.region_handles(&typed("scoreboard players add @a points 1")));
-            // What works on the targets a name or selector finds is the region's: it looks in the others.
+            // Every command is the region's: what it works on elsewhere is sent to the game that holds it.
+            assert!(hub.region_handles(&typed("fill 0 0 0 1 1 1 stone")));
+            assert!(hub.region_handles(&typed("scoreboard players add @a points 1")));
             assert!(hub.region_handles(&typed("kill @a")));
-            assert!(hub.region_handles(&typed("tp Bob")));
             // Chat, respawning and settings are the region's own.
             assert!(hub.region_handles(&Serverbound::ClientCommand(
                 horizon_protocol::packets::play::ClientCommand { action: 0 }

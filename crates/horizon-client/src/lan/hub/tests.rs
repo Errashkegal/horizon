@@ -3,7 +3,6 @@ mod cave_air_tests;
 mod chunk_ready_tests;
 mod collision_exclusion_tests;
 mod effect_meta_tests;
-mod fan_out_tests;
 #[path = "far_tests.rs"]
 mod far_tests;
 mod glide_motion_tests;

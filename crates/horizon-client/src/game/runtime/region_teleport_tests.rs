@@ -2049,3 +2049,6 @@ fn a_region_that_panics_or_hangs_is_let_go_alone_and_its_chunks_are_read_again_f
         "the saved block is there and the unsaved one is not"
     );
 }
+
+#[path = "region_teleport_tests/commands.rs"]
+mod commands;

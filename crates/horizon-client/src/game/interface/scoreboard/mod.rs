@@ -278,7 +278,7 @@ impl Game<'_> {
             Target::Knot(id) => self.persist.uuids.get(&id).map(|&u| uuid_text(u)),
         }
     }
-    fn holder_for(&mut self, t: Target) -> Option<Holder> {
+    pub(in crate::game) fn holder_for(&mut self, t: Target) -> Option<Holder> {
         let name = self.holder_name(t)?;
         let shown = feedback_name(self.target_name(t), &name);
         Some(Holder {
@@ -1180,6 +1180,10 @@ impl Env for GameEnv<'_, '_> {
         &mut self.g.score.board
     }
     fn select(&mut self, selector: &Selector) -> Vec<Holder> {
+        // Found where the command was typed, in another region (region_scatter.rs, `holder_pins`).
+        if let Some(found) = self.g.pinned_holders(selector) {
+            return found;
+        }
         let found = self.g.select(selector);
         found
             .into_iter()

@@ -37,6 +37,14 @@ pub(in crate::game) struct Source {
     pub cart: Option<u32>,
 }
 
+/// Whether the server thread's game keeps what a `store` writes: the scoreboard, bossbars and storage.
+fn server_keeps(t: &StoreTarget) -> bool {
+    matches!(
+        t,
+        StoreTarget::Score(..) | StoreTarget::Bossbar(..) | StoreTarget::Data(DataRef::Storage(_), ..)
+    )
+}
+
 /// Where `execute store` writes.
 #[derive(Clone, Debug)]
 pub(in crate::game) enum StoreTarget {
@@ -74,6 +82,18 @@ pub(in crate::game) struct ExecState {
     /// The command running was also sent to other regions (`region_scatter.rs`): the lines inside it are the
     /// command's own and are not sent on.
     pub in_scatter: bool,
+    /// The players a selector that picks a few (`@p`, `@r`, `limit=`, `sort=`) picked among every region's
+    /// (region_scatter.rs, `pin_picks`): each game the command runs in finds those it holds, not its own pick.
+    pub pins: Vec<(super::Selector, Vec<u128>)>,
+    /// The score holders the selectors of a command given to the server thread's game found where it was typed
+    /// (region_scatter.rs, `holder_pins`): `@s` is the player who typed it, though that game does not hold them.
+    pub holder_pins: Vec<(super::Selector, Vec<horizon_client::scoreboard_cmd::Holder>)>,
+    /// The `store` results of a command sent to other regions as well, held until they answer: each delivery's
+    /// callbacks, success and value. The total is stored once all have (`store_across`).
+    pub held_stores: Option<Vec<(Vec<StoreEntry>, bool, i32)>>,
+    /// This game runs another game's command for the targets it holds, and that game adds up the results: its
+    /// `store` callbacks are that game's to call.
+    pub stores_elsewhere: bool,
 }
 
 /// A modifier that brings the sources to `max_command_forks` ends the chain
@@ -289,15 +309,34 @@ impl Game<'_> {
     /// Run a parsed command (`root` is the first context; `ctx` the one with
     /// the executable node): `execute` and `return` walk their own chains.
     pub(in crate::game) fn run_chain(&mut self, root: &Context, ctx: &Context) -> R<i32> {
+        // A command on blocks another region owns, or on what only the server thread's game keeps, runs there
+        // alone (region_scatter.rs).
+        if let Some(home) = self.command_home(root, ctx)? {
+            self.route_out(home, root, ctx);
+            return Ok(0);
+        }
         // A command that works on targets other regions hold is sent to them as well, and runs here for
         // what this game holds (region_scatter.rs).
-        let Some(plan) = self.scatter_plan(root, ctx) else {
-            return self.run_chain_here(root, ctx);
+        let pinned = self.exec.pins.len();
+        self.pin_picks(root, ctx);
+        let result = match self.scatter_plan(root, ctx) {
+            None => self.run_chain_here(root, ctx),
+            Some(plan) => {
+                let sums = self.scatter_sums(root);
+                let sent = self.regions.scatter_rx.len();
+                self.scatter_out(plan, root, ctx);
+                self.exec.in_scatter = true;
+                let outer = sums.then(|| self.exec.held_stores.replace(Vec::new()));
+                let result = self.run_chain_here(root, ctx);
+                if let Some(outer) = outer {
+                    let held = std::mem::replace(&mut self.exec.held_stores, outer).unwrap_or_default();
+                    self.store_across(held, sent);
+                }
+                self.exec.in_scatter = false;
+                result
+            }
         };
-        self.scatter_out(plan, root, ctx);
-        self.exec.in_scatter = true;
-        let result = self.run_chain_here(root, ctx);
-        self.exec.in_scatter = false;
+        self.exec.pins.truncate(pinned);
         result
     }
     fn run_chain_here(&mut self, root: &Context, ctx: &Context) -> R<i32> {
@@ -355,14 +394,107 @@ impl Game<'_> {
             chain.push(e.clone());
             at = e.parent;
         }
-        for e in chain.into_iter().rev() {
+        if chain.is_empty() || self.exec.stores_elsewhere {
+            return;
+        }
+        chain.reverse();
+        if let Some(held) = self.exec.held_stores.as_mut() {
+            held.push((chain, success, value));
+            return;
+        }
+        self.store_chain(&chain, success, value);
+    }
+    /// Calls the `store` callbacks `chain`, oldest first. A region writes what the server thread's game keeps
+    /// (scores, bossbars, storage) there too, which every region reads.
+    pub(in crate::game) fn store_chain(&mut self, chain: &[StoreEntry], success: bool, value: i32) {
+        for e in chain {
             let v = if e.result { value } else { i32::from(success) };
+            if self.regions.link.is_some() && server_keeps(&e.target) {
+                let target = e.target.clone();
+                self.regions
+                    .tasks
+                    .region(crate::game::region_tasks::SERVER, move |server| {
+                        if let StoreTarget::Score(_, objective) = &target
+                            && server.score.board.objective(objective).is_none()
+                        {
+                            return;
+                        }
+                        server.store_value(&target, v);
+                    });
+            }
             self.store_value(&e.target, v);
         }
+    }
+    /// The `store` results `held` of a command this game also sent to other regions (the answers it is owed are
+    /// `scatter_rx` from `sent` on), stored with every region's results added: what is kept on the server
+    /// thread's game once all have answered, there; anything else (an entity's or a block's data, which another
+    /// game cannot reach) at once, with this game's own result.
+    fn store_across(&mut self, held: Vec<(Vec<StoreEntry>, bool, i32)>, sent: usize) {
+        if held.is_empty() {
+            return;
+        }
+        let parts: Vec<_> = self.regions.scatter_rx.drain(sent..).collect();
+        let origin = self.queue_id();
+        let mut later = Vec::new();
+        for (chain, success, value) in held {
+            let (server, here): (Vec<_>, Vec<_>) = chain
+                .into_iter()
+                .partition(|e| origin == crate::game::region_tasks::SERVER || server_keeps(&e.target));
+            self.store_chain(&here, success, value);
+            if !server.is_empty() {
+                later.push((server, success, value));
+            }
+        }
+        // The answers are passed on to whoever waits for the command's lines, once the stores have them.
+        let (tx, rx) = std::sync::mpsc::channel();
+        let owed: usize = parts.iter().map(|(_, n)| n).sum();
+        if owed > 0 {
+            self.regions.scatter_rx.push((rx, owed));
+        }
+        let local = crate::game::region_tasks::Outcome::default();
+        self.regions.tasks.gather(
+            parts,
+            local,
+            Box::new(move |server, _, got| {
+                let more: i32 = got.iter().filter(|o| o.ok).map(|o| o.result).sum();
+                let any = got.iter().any(|o| o.ok);
+                for (chain, success, value) in later {
+                    server.store_chain(&chain, success || any, value.saturating_add(more));
+                }
+                for o in got {
+                    let _ = tx.send(o);
+                }
+            }),
+        );
+    }
+    /// Whether the command `root` sent to other regions adds up their results for its `store` callbacks: one
+    /// with no fork on entities before its command (`execute store ... run kill @e`, or a command alone). One that
+    /// forks (`execute as @a store ...`) stores each executor's result in the region that runs it.
+    pub(in crate::game) fn scatter_sums(&self, root: &Context) -> bool {
+        if root.literals.first().map(String::as_str) != Some("execute") {
+            return true;
+        }
+        let mut c = Some(root);
+        while let Some(n) = c {
+            let word = n
+                .literals
+                .iter()
+                .map(String::as_str)
+                .find(|w| *w != "execute")
+                .unwrap_or("");
+            if matches!(word, "as" | "at") {
+                return false;
+            }
+            c = n.child.as_deref();
+        }
+        true
     }
     fn store_value(&mut self, target: &StoreTarget, value: i32) {
         match target {
             StoreTarget::Score(holders, objective) => {
+                if self.score.board.objective(objective).is_none() {
+                    return;
+                }
                 for h in holders {
                     self.score.board.set(h, objective, value);
                 }
@@ -471,6 +603,15 @@ impl Game<'_> {
                 "if" | "unless" => {
                     function_batch_path = false;
                     let want = word == "if";
+                    // A test on what another game holds (another region's blocks, the server's scores): the
+                    // rest of the chain runs there, from this test, with the one source it has now
+                    // (region_scatter.rs).
+                    if let [s] = sources[..]
+                        && let Some(home) = self.with_source(s, |g| g.test_home(c))?
+                    {
+                        self.with_source(s, |g| g.route_test_out(home, c));
+                        return Ok(0);
+                    }
                     if c.child.is_none() {
                         return self.run_conditional_terminal(c, sources, want, forked);
                     }
@@ -1049,7 +1190,9 @@ impl Game<'_> {
             let Some(Arg::Str(objective)) = c.get("objective") else {
                 return Err(err("command.failed", &[]));
             };
-            if self.score.board.objective(objective).is_none() {
+            // A region's copy of the scoreboard may not have an objective made since it split: the server
+            // thread's game, which keeps the scoreboard, checks it when it writes the score (`store_chain`).
+            if self.score.board.objective(objective).is_none() && self.regions.link.is_none() {
                 return Err(err("arguments.objective.notFound", &[objective]));
             }
             StoreTarget::Score(holders, objective.clone())

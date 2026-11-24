@@ -28,3 +28,5 @@ horizon-client game::region_teleport_tests::an_autosave_brings_no_region_home_an
 # Each region on its own schedule: a slow region falls behind alone; one that panics or hangs is let go alone.
 horizon-client game::region_teleport_tests::a_slow_region_falls_behind_alone_and_the_others_tick_twenty_times_a_second lib daily resources
 horizon-client game::region_teleport_tests::a_region_that_panics_or_hangs_is_let_go_alone_and_its_chunks_are_read_again_from_disk lib daily resources
+# Commands on blocks run in the region that owns them, the scoreboard and storage on the server's game, a function's teleport finds a player in another region: none lands a region.
+horizon-client game::region_teleport_tests::commands::commands_on_blocks_scores_and_functions_run_where_they_belong_with_no_landing lib daily resources

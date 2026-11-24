@@ -151,6 +151,7 @@ impl Game<'_> {
     ) -> Option<(bool, Vec<horizon_client::text::Text>)> {
         let swap = self.enter_guest(c.conn)?;
         self.chat_capture = Some(Vec::new());
+        self.regions.routed_away = false;
         let level = std::mem::replace(&mut self.ui.registries.permission, c.permission);
         self.regions.deferrable =
             !c.quiet && crate::game::region_tasks::is_teleport_command(&c.command);
@@ -166,6 +167,7 @@ impl Game<'_> {
         let mut lines = self.chat_capture.take().unwrap_or_default();
         // What the command sent to other regions (region_scatter.rs): their answers come in a tick or two.
         let scattered = self.take_scattered();
+        let routed = std::mem::take(&mut self.regions.routed_away);
         self.leave_guest(swap);
         // The command asked another region something: it is held, and run again from the start once the answer
         // is in. What its failed run said is not told.
@@ -186,9 +188,11 @@ impl Game<'_> {
         // What the command earned is announced before its feedback.
         self.announce_guest_advancements();
         if !scattered.is_empty() {
+            // A command given whole to another game did nothing here: what that game says is what is told.
             let local = crate::game::region_tasks::Outcome {
-                ok,
+                ok: ok && !routed,
                 lines: lines.clone(),
+                ..Default::default()
             };
             self.hold_for_regions(c.conn, scattered, local);
             self.send_admin_feedback(Some(c.conn));
