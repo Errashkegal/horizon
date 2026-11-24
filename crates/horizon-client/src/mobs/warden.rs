@@ -3,7 +3,7 @@
 //! tendril animations, the model and its emissive layers. Its brain
 //! (`WardenAi`) is in `warden_brain`.
 use super::{
-    Damage, DamageKind, Mob, MobEvent, MobWorld, Species, TargetChange, Who,
+    Damage, Mob, MobEvent, MobWorld, Species, TargetChange, Who,
     anim::{Poses, State},
     keyframes::Animation,
     path::PathType,
@@ -517,14 +517,12 @@ pub fn hurt(m: &mut Mob, source: &Damage) {
     if m.no_ai || digging_or_emerging(m) {
         return;
     }
-    let direct = !matches!(
-        source.kind,
-        DamageKind::Arrow
-            | DamageKind::Thrown
-            | DamageKind::Fireball
-            | DamageKind::WitherSkull
-            | DamageKind::WindCharge
-    );
+    // `DamageSource.isDirect`: the causing entity is the direct one. A source
+    // whose factory names a projectile (an arrow, a firework rocket, a thrown
+    // potion, a llama's spit) is not, and neither is a blast of something else
+    // than its causing entity (a primed TNT, an end crystal).
+    let direct = !m.indirect_blast
+        && !crate::health::names_its_projectile(crate::health::damage_type(source.kind, false));
     if let Some(st) = m.extra.warden.as_mut() {
         st.hurt_by.push((source.attacker, direct));
     }
@@ -1170,6 +1168,69 @@ mod tests {
         };
         assert_eq!(sounds(false), 1);
         assert_eq!(sounds(true), 0);
+    }
+
+    /// `Warden.hurtServer` targets its attacker at once from any range only
+    /// for `DamageSource.isDirect`: a firework, a thrown potion, a llama's
+    /// spit and a blast of a TNT someone lit come through another entity, so
+    /// a far attacker is roared at first (#20736).
+    #[test]
+    fn only_a_direct_hit_is_recorded_as_direct() {
+        use crate::mobs::DamageKind;
+        let at = [0.0, 0.0, 10.0];
+        let blast = Damage {
+            kind: DamageKind::Explosion,
+            attacker: Some(Who::Player),
+            from: Some(at),
+            attacker_species: None,
+        };
+        let spit = Damage {
+            kind: DamageKind::Spit,
+            ..Damage::mob(2, at)
+        };
+        let cases = [
+            ("melee", Damage::player(at), false, true),
+            (
+                "arrow",
+                Damage {
+                    kind: DamageKind::Arrow,
+                    ..Damage::player(at)
+                },
+                false,
+                false,
+            ),
+            (
+                "firework",
+                Damage::fireworks(Some(Who::Player), at),
+                false,
+                false,
+            ),
+            (
+                "splash potion",
+                Damage::indirect_magic(Some(Who::Player), at),
+                false,
+                false,
+            ),
+            ("spit", spit, false, false),
+            (
+                "creeper's own blast",
+                Damage {
+                    attacker: Some(Who::Mob(2)),
+                    ..blast
+                },
+                false,
+                true,
+            ),
+            ("lit TNT's blast", blast, true, false),
+        ];
+        for (what, source, indirect_blast, direct) in cases {
+            let mut m = Mob::new(1, crate::mobs::sensor_scan_tests::kind(), Vec3::ZERO, 0.0);
+            register(&mut m);
+            m.indirect_blast = indirect_blast;
+            hurt(&mut m, &source);
+            let st = m.extra.warden.as_ref().unwrap();
+            assert_eq!(st.hurt_by, [(source.attacker, direct)], "{what}");
+        }
     }
 
     #[test]
