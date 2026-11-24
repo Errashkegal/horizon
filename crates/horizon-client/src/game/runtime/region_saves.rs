@@ -71,9 +71,10 @@ impl Game<'_> {
     }
 
     /// A region's own save: its chunks and entities (`save_level_pass`, which leaves the level's data to the
-    /// server) and the players it holds.
+    /// server), the raids and the dragon fight it owns, and the players it holds.
     fn save_region(&mut self, flush: bool) -> Result<()> {
         self.save_level_pass(false, flush)?;
+        self.save_region_level_data();
         self.save_region_players();
         Ok(())
     }

@@ -958,7 +958,7 @@ impl Game<'_> {
             return false;
         }
         self.map(id)
-            .and_then(|map| map.paint(colors))
+            .and_then(|mut map| map.paint(colors))
             .unwrap_or(false)
     }
     /// Queue the level to be saved at the start of the next server tick. False for a stale

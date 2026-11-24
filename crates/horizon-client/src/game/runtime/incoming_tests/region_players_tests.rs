@@ -241,10 +241,10 @@ fn the_scoreboard_teams_storage_and_bars_are_the_global_ticks_and_every_region_c
             .unwrap_or(false)
         }) && [alpha, bravo]
             .iter()
-            .all(|b| b.seen.lock().unwrap().bars.contains(&bar))
+            .all(|b| b.seen.lock().unwrap().bars.iter().any(|x| x.0 == bar))
     });
     assert!(
-        !charlie.seen.lock().unwrap().bars.contains(&bar),
+        !charlie.seen.lock().unwrap().bars.iter().any(|x| x.0 == bar),
         "Charlie was not told of the bar"
     );
     assert_eq!(base, landings(&game), "no region came home");

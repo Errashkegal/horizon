@@ -194,6 +194,12 @@ pub(super) struct GlobalTick {
     pub(super) scores: super::global_scores::GlobalScores,
     /// Counts the changes to the ops, bans and whitelist (region_players.rs).
     pub(super) lists: AtomicU64,
+    /// The raids, the dragon fight and the raid ids the level's games hand each other
+    /// (game/runtime/region_level_data.rs).
+    pub(super) data: super::region_level_data::SharedLevelData,
+    /// Every grant a region claimed, in order: the attempts the level's spawners made.
+    #[cfg(test)]
+    claimed: Mutex<Vec<(SpawnerKind, RegionId)>>,
 }
 
 impl GlobalTick {
@@ -240,7 +246,18 @@ impl GlobalTick {
 
     /// The region takes its grant: exactly one caller gets it, and none once it was given to another region.
     pub(super) fn claim(&self, ticket: u64) -> Option<Ticket> {
-        lock(&self.tickets).remove(&ticket)
+        let t = lock(&self.tickets).remove(&ticket);
+        #[cfg(test)]
+        if let Some(t) = t {
+            lock(&self.claimed).push((t.kind, t.region));
+        }
+        t
+    }
+
+    /// The grants regions claimed so far, in order.
+    #[cfg(test)]
+    pub(super) fn claimed(&self) -> Vec<(SpawnerKind, RegionId)> {
+        lock(&self.claimed).clone()
     }
 
     /// The grants no region claimed in [`GRANT_TICKS`], taken back.

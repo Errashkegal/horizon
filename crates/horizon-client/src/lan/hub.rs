@@ -380,6 +380,17 @@ pub fn changes_level_state(line: &str) -> bool {
     )
 }
 
+/// Whether `line` is `/locate`: a structure or a biome is found from the shared generator, a point of interest in the
+/// chunks the sender's region holds (docs/hosting.md, "Shared level data"), so the sender's region answers it.
+pub fn looks_up_the_level(line: &str) -> bool {
+    let first = line
+        .trim()
+        .trim_start_matches('/')
+        .split_whitespace()
+        .next();
+    matches!(first, Some("locate" | "minecraft:locate"))
+}
+
 /// Whether `line` is a command whose effects are on the entities its selectors and names find, so it runs in the
 /// region of whoever typed it (or on the global tick, for the console) without bringing a region home: a name, `@a`
 /// or `@e` that is not in that region is looked for in every other region and the effect runs in the region that
@@ -3635,6 +3646,7 @@ impl Hub {
             S::ChatCommand(c) => {
                 reads_tick_reports(&c.command)
                     || changes_level_state(&c.command)
+                    || looks_up_the_level(&c.command)
                     || fans_out(&c.command)
             }
             S::ChatCommandSigned(c) => fans_out(&c.command),
