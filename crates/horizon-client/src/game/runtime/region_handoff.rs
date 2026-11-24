@@ -18,10 +18,10 @@ use horizon_core::fast_hash::FxHashSet;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-/// Region `k`'s game is at rest between two ticks: home, not landed, not still running.
+/// Region `k`'s game is at rest between two ticks: held by the server's thread, not landed. One in its tick is asked
+/// to park after it.
 fn at_rest(slot: &mut Slot) -> bool {
-    let _ = slot.home(Some(std::time::Instant::now()));
-    slot.running.is_none() && !slot.landed && slot.game.is_some()
+    slot.at_rest()
 }
 
 impl Game<'_> {

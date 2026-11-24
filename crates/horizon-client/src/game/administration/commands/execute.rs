@@ -998,6 +998,11 @@ impl Game<'_> {
             }
             return Some(Target::Player);
         }
+        if let Some(index) = self.save_index()
+            && let Some(id) = index.only_with_uuid(self, uuid)
+        {
+            return self.level_entity(i32::try_from(id).ok()?);
+        }
         self.persist.uuids.iter().find_map(|(&id, found)| {
             if *found != uuid {
                 return None;

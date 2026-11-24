@@ -6,7 +6,7 @@
 //! level's save folder, so their writes to one `.mca` file go through that file's lock and the folder's one
 //! writer, and no region waits for another.
 //!
-//! A region that is still ticking when the server asks (one past the deadline) is asked when it is next started.
+//! The ask reaches a region at the start of its next tick, wherever it is in its own schedule.
 //! A region's save that fails (an entity pass of its own outstanding) is tried again at the end of its next tick.
 //! A stop and closing the world still bring every region home first: the server's thread no longer ticks then,
 //! and the players' leave and save run on its own hub.
@@ -35,18 +35,26 @@ impl Game<'_> {
         }
     }
 
-    /// What region game `w` is asked to save, given to it as it starts its tick.
-    pub(super) fn give_save_ask(&self, w: &mut Game<'_>) {
-        let asked = &self.regions.saves;
-        let mine = &mut w.regions.saves;
-        if asked.asked > mine.saved {
-            let flush = asked.flush > mine.saved || mine.due.is_some_and(|(_, f)| f);
-            mine.due = Some((asked.asked, flush));
+    /// The last save the server asked of its regions, and the last that waits for the disk.
+    pub(super) fn save_ask(&self) -> (u64, u64) {
+        (self.regions.saves.asked, self.regions.saves.flush)
+    }
+
+    /// A region's game: the server's [`Game::save_ask`] taken in, run at the end of its next tick.
+    pub(super) fn take_save_ask(&mut self, (asked, flush): (u64, u64)) {
+        let mine = &mut self.regions.saves;
+        if asked > mine.saved {
+            let flush = flush > mine.saved || mine.due.is_some_and(|(_, f)| f);
+            mine.due = Some((asked, flush));
         }
     }
 
-    /// A region's game, at the end of its tick on its own thread: the save it was asked for, if any.
+    /// A region's game, at the end of its tick on its own thread: the save it was asked for, if any. A region the
+    /// watchdog let go writes nothing: its chunks are read again from disk.
     pub(super) fn save_region_if_due(&mut self) {
+        if self.region_abandoned() {
+            return;
+        }
         let Some((round, flush)) = self.regions.saves.due else {
             return;
         };

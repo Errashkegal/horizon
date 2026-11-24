@@ -26,6 +26,8 @@ mod hurt_by_refs;
 mod lookup_order_tests;
 #[path = "persist/passenger_graph.rs"]
 mod passenger_graph;
+#[path = "persist/save_index.rs"]
+mod save_index;
 
 use super::{FallingBlock, Game};
 use horizon_client::{
@@ -198,6 +200,8 @@ pub struct EntityMemory {
     /// (`passenger_graph.rs`; mob riders also keep `extra.mount`, which stays authoritative
     /// for the mob objects above.)
     pub(super) passenger_slots: HashMap<u32, Vec<PassengerSlot>>,
+    /// The level's entities indexed for the save that runs now (`save_index.rs`).
+    pub(super) save_index: Option<Box<save_index::SaveIndex>>,
     /// Removed boat/cart objects are never part of level residency.
     pub(super) removed_vehicles: HashMap<u32, RemovedVehicle>,
     /// Destruction callbacks already consumed for geometry retained after removal.
@@ -1506,6 +1510,24 @@ impl Game<'_> {
     }
     /// The vehicle with this UUID, among the ones in the world.
     pub(super) fn vehicle_by_uuid(&self, uuid: [i32; 4]) -> Option<u32> {
+        if let Some(index) = self.save_index()
+            && let Some(id) = index.only_with_uuid(self, uuid)
+        {
+            let vehicle = index.has_unremoved_mob(id)
+                || (index.has_boat(id)
+                    && self.resident_source_target_visible(
+                        self.dim.key(),
+                        super::commands::Target::Boat(id),
+                    ))
+                || (index.has_cart(id)
+                    && self.resident_source_target_visible(
+                        self.dim.key(),
+                        super::commands::Target::Cart(id),
+                    ))
+                || (!(index.mob_first(id).is_some() || index.has_boat(id) || index.has_cart(id))
+                    && self.passenger_present(id));
+            return vehicle.then_some(id);
+        }
         self.persist.uuids.iter().find_map(|(&id, &found)| {
             (found == uuid
                 && (self.mobs.iter().any(|mob| mob.id == id && !mob.removed)
@@ -1779,6 +1801,9 @@ impl Game<'_> {
             _ => keys,
         };
         use horizon_client::join_seq::{JoinSeq, Joined};
+        // Nothing leaves the level until the trees of the vehicles leaving are found: what rides what, and who has
+        // which UUID, is read from one index meanwhile.
+        let indexed = self.begin_save_index();
         // Each root with its id and join number, ordered once all are in.
         let mut roots: HashMap<(i32, i32), Vec<(u32, JoinSeq, Tag)>> = HashMap::new();
         // Every kind in `entity_lists!` saves itself (`Entity::save_nbt`).
@@ -2026,9 +2051,12 @@ impl Game<'_> {
                 .filter(|id| Some(*id) != self.riding)
                 .flat_map(|id| self.passenger_tree(id))
                 .collect();
+            // Entities leave the level from here: the index no longer describes it.
+            self.end_save_index(indexed);
             self.unload_removed_entities(keys);
             self.discard_passenger_entities(&tree_ids);
         }
+        self.end_save_index(indexed);
         out.into_iter().collect()
     }
     /// Write the entities of every resident chunk (an autosave or quit).

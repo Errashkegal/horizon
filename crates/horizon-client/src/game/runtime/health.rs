@@ -34,8 +34,10 @@ pub(super) struct RegionStat {
     pub chunks: usize,
     pub players: usize,
     pub ms: f32,
-    /// Still ticking past the server's tick (lag isolation).
+    /// In a tick longer than its last one took (lag isolation: the others tick on).
     pub late: bool,
+    /// Its own ticks a second over the last five seconds.
+    pub tps: f32,
 }
 
 static REGIONS: Mutex<Vec<RegionStat>> = Mutex::new(Vec::new());
@@ -178,11 +180,7 @@ impl Game<'_> {
         let mut busiest = regions;
         busiest.sort_by(|a, b| b.ms.total_cmp(&a.ms));
         for r in busiest.iter().take(5) {
-            let ms_tps = if r.ms <= 50.0 {
-                20.0
-            } else {
-                1000.0 / f64::from(r.ms)
-            };
+            let ms_tps = f64::from(r.tps);
             let late = if r.late {
                 tr("horizon.health.region.late", &[]).plain()
             } else {

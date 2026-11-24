@@ -295,7 +295,8 @@ fn find(game: &mut Game<'_>, name: &str) -> Option<Held> {
     }
     for set in game.regions.resident.values_mut() {
         for slot in &mut set.games {
-            let _ = slot.home(Some(Instant::now()));
+            // A region in its tick (each ticks on its own schedule) is waited for a moment.
+            let _ = slot.home(Some(Instant::now() + Duration::from_secs(5)));
             let Some(w) = slot.game.as_deref() else {
                 continue;
             };
@@ -342,7 +343,7 @@ fn until(game: &mut Game<'_>, what: &str, secs: u64, mut done: impl FnMut(&mut G
                         d.id(),
                         s.games
                             .iter()
-                            .map(|x| (x.uid, x.conns.clone(), x.landed, x.running.is_some()))
+                            .map(|x| (x.uid, x.conns.clone(), x.landed, x.game.is_none()))
                             .collect::<Vec<_>>(),
                     )
                 })
@@ -681,7 +682,8 @@ fn lent_players_are_bound_to_their_region_and_no_tick_ends_unbalanced_or_with_a_
     let mut lent = 0;
     for set in game.regions.resident.values_mut() {
         for slot in &mut set.games {
-            let _ = slot.home(Some(Instant::now()));
+            // A region in its tick (each ticks on its own schedule) is waited for a moment.
+            let _ = slot.home(Some(Instant::now() + Duration::from_secs(5)));
             let Some(w) = slot.game.as_deref() else {
                 continue;
             };
@@ -1149,7 +1151,8 @@ fn connection_landings(game: &Game<'_>) -> Vec<(&'static str, u32)> {
 fn in_region<R>(game: &mut Game<'_>, name: &str, f: impl FnOnce(&mut Game<'_>) -> R) -> Option<R> {
     for set in game.regions.resident.values_mut() {
         for slot in &mut set.games {
-            let _ = slot.home(Some(Instant::now()));
+            // A region in its tick (each ticks on its own schedule) is waited for a moment.
+            let _ = slot.home(Some(Instant::now() + Duration::from_secs(5)));
             let Some(w) = slot.game.as_deref_mut() else {
                 continue;
             };
@@ -1456,7 +1459,8 @@ fn holding<R>(
     }
     for set in game.regions.resident.values_mut() {
         for slot in &mut set.games {
-            let _ = slot.home(Some(Instant::now()));
+            // A region in its tick (each ticks on its own schedule) is waited for a moment.
+            let _ = slot.home(Some(Instant::now() + Duration::from_secs(5)));
             let Some(w) = slot.game.as_deref() else {
                 continue;
             };
@@ -1828,4 +1832,188 @@ fn an_autosave_brings_no_region_home_and_each_region_writes_its_own_chunks_and_e
         readable(&format!("{chunk:?}")).contains("minecraft:gold_block"),
         "the region's block is in its saved chunk"
     );
+}
+
+/// The cell of the region that holds the player `name` (its game home a moment, then left for the next turn).
+fn cell_of(game: &mut Game<'_>, name: &str) -> Arc<super::region_cell::RegionCell> {
+    let uid = region_of_player(game, name).expect("the player is in a region");
+    game.regions
+        .resident
+        .values()
+        .flat_map(|s| s.games.iter())
+        .find(|s| s.uid == uid)
+        .map(|s| Arc::clone(&s.cell))
+        .expect("the region's slot")
+}
+
+/// A level served by regions, with the players `names` joined: the first at the world spawn, each other one 4800
+/// blocks further along x, each in a region of their own. The game, the bots and the players' y.
+fn regions_apart<'a>(
+    resources: &'a mut Option<Arc<Resources>>,
+    folder: &str,
+    names: &[&'static str],
+) -> (Game<'a>, Vec<Bot>, f64) {
+    let (mut game, port) = serve_by_regions(resources, folder, 2);
+    let bots: Vec<Bot> = names.iter().map(|n| join_bot(&mut game, port, n)).collect();
+    until(&mut game, "the bots in the world", 120, |g| {
+        bots.iter()
+            .all(|b| find(g, b.name).is_some() && b.position().is_some())
+    });
+    let y = find(&mut game, names[0]).unwrap().position[1];
+    // All moved before the next tick: the level is split once, with each player in place.
+    for (k, name) in names.iter().enumerate().skip(1) {
+        let conn = guest_conn(&game, name);
+        game.teleport_to(
+            Target::Guest(conn),
+            [4800.5 * k as f64, y, 5.5],
+            None,
+            true,
+        );
+    }
+    until(&mut game, "a region for each player", 240, |g| {
+        regions_of(g, Dim::Overworld) == names.len()
+            && names.iter().all(|n| region_of_player(g, n).is_some())
+    });
+    (game, bots, y)
+}
+
+/// The server ticks (as fast as it can, as `until` does) for `secs` seconds; the ticks each cell made meanwhile.
+fn ticks_over(game: &mut Game<'_>, cells: &[&Arc<super::region_cell::RegionCell>], secs: f64) -> Vec<u64> {
+    let before: Vec<u64> = cells.iter().map(|c| c.lock().ticks).collect();
+    let end = Instant::now() + Duration::from_secs_f64(secs);
+    until(game, "the measured window", secs as u64 + 30, |_| Instant::now() >= end);
+    cells
+        .iter()
+        .zip(before)
+        .map(|(c, b)| c.lock().ticks - b)
+        .collect()
+}
+
+/// Each region ticks on its own schedule: one whose ticks take four times their budget falls behind alone. The
+/// other region keeps its 20 ticks a second, and the server's thread never waits for the slow one.
+#[test]
+#[ignore = "daily"]
+fn a_slow_region_falls_behind_alone_and_the_others_tick_twenty_times_a_second() {
+    let mut resources = None;
+    let (mut game, bots, _) = regions_apart(&mut resources, "region-slow", &["Alpha", "Bravo"]);
+    let alpha = cell_of(&mut game, "Alpha");
+    let bravo = cell_of(&mut game, "Bravo");
+    bravo.lock().fault = Some(super::region_cell::Fault::Slow(Duration::from_millis(200)));
+    let started = Instant::now();
+    let mut slowest = Duration::ZERO;
+    let end = started + Duration::from_secs(4);
+    let before = (alpha.lock().ticks, bravo.lock().ticks);
+    // The server's own ticks, timed one by one.
+    while Instant::now() < end {
+        let at = Instant::now();
+        game.tick_server(false).unwrap();
+        slowest = slowest.max(at.elapsed());
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    let secs = started.elapsed().as_secs_f64();
+    let (a, b) = (
+        (alpha.lock().ticks - before.0) as f64 / secs,
+        (bravo.lock().ticks - before.1) as f64 / secs,
+    );
+    bravo.lock().fault = None;
+    assert!(a >= 17.0, "the other region ticked {a:.1} times a second");
+    assert!(b <= 6.0, "the slow region ticked {b:.1} times a second");
+    assert!(
+        slowest < Duration::from_millis(200),
+        "a server tick waited for the slow region: {slowest:?}"
+    );
+    for b in &bots {
+        assert!(b.seen.lock().unwrap().left.is_none(), "{} was kicked", b.name);
+    }
+    // Its own TPS, as /tps shows it, is the slow one's own.
+    let rate = bravo.health(20.0).0;
+    assert!(rate < 10.0, "the slow region's own TPS: {rate}");
+}
+
+/// The watchdog: a region whose tick panics and one whose tick hangs are each let go alone. Their players are
+/// disconnected, their chunks are read again from disk by the next game that needs them (what was changed since
+/// the last save is gone), and the region left ticks 20 times a second throughout.
+#[test]
+#[ignore = "daily"]
+fn a_region_that_panics_or_hangs_is_let_go_alone_and_its_chunks_are_read_again_from_disk() {
+    let mut resources = None;
+    let (mut game, bots, y) =
+        regions_apart(&mut resources, "region-watchdog", &["Alpha", "Bravo", "Charlie"]);
+    // In Bravo's region: a block saved, then one that is not.
+    let (bx, bz) = (4800 + 20, 5);
+    let (cx, cz) = (bx >> 4, bz >> 4);
+    let yi = y.floor() as i32;
+    until(&mut game, "the chunk loaded in Bravo's region", 120, |g| {
+        in_region(g, "Bravo", |w| w.world.chunks.contains_key(&(cx, cz))) == Some(true)
+    });
+    let placed = in_region(&mut game, "Bravo", |w| {
+        w.native_run_command_with_output(&format!("setblock {bx} {yi} {bz} minecraft:gold_block"))
+            .success
+    });
+    assert_eq!(placed, Some(true));
+    game.save_game().expect("save-all");
+    until(&mut game, "Bravo's region's save", 60, |g| {
+        in_region(g, "Bravo", |w| w.regions.saves.due.is_none() && w.regions.saves.saved >= 1)
+            .unwrap_or(false)
+    });
+    game.save.flush().unwrap();
+    let saved = game.save.raw_chunk(cx, cz).expect("the region's chunk is saved");
+    assert!(readable(&format!("{saved:?}")).contains("minecraft:gold_block"));
+    let unsaved = in_region(&mut game, "Bravo", |w| {
+        w.native_run_command_with_output(&format!(
+            "setblock {} {yi} {bz} minecraft:diamond_block",
+            bx + 1
+        ))
+        .success
+    });
+    assert_eq!(unsaved, Some(true));
+
+    let alpha = cell_of(&mut game, "Alpha");
+    let bravo = cell_of(&mut game, "Bravo");
+    let charlie = cell_of(&mut game, "Charlie");
+    super::region_cell::HANG_LIMIT.with(|l| l.set(Some(Duration::from_secs(2))));
+    bravo.lock().fault = Some(super::region_cell::Fault::Panic);
+    charlie.lock().fault = Some(super::region_cell::Fault::Hang(Duration::from_secs(8)));
+    let started = Instant::now();
+    let before = alpha.lock().ticks;
+    until(&mut game, "both regions let go", 60, |g| {
+        regions_of(g, Dim::Overworld) == 1
+            && bots[1].seen.lock().unwrap().left.is_some()
+            && bots[2].seen.lock().unwrap().left.is_some()
+    });
+    // A few seconds more: the hung thread wakes meanwhile and must change nothing.
+    let after = ticks_over(&mut game, &[&alpha], 9.0)[0];
+    let secs = started.elapsed().as_secs_f64();
+    let rate = (alpha.lock().ticks - before) as f64 / secs;
+    super::region_cell::HANG_LIMIT.with(|l| l.set(None));
+    assert!(after > 0);
+    assert!(rate >= 17.0, "the region left ticked {rate:.1} times a second");
+    assert!(
+        bots[0].seen.lock().unwrap().left.is_none(),
+        "Alpha was kicked"
+    );
+    assert!(region_of_player(&mut game, "Alpha").is_some());
+    // Alpha goes where Bravo was: the chunk comes from disk, with the saved block and without the other.
+    let moved = in_region(&mut game, "Alpha", |w| {
+        let conn = guest_conn(w, "Alpha");
+        w.teleport_to(
+            Target::Guest(conn),
+            [f64::from(bx) + 0.5, y, f64::from(bz) + 0.5],
+            None,
+            true,
+        );
+    });
+    assert!(moved.is_some(), "Alpha sent where Bravo was");
+    until(&mut game, "Alpha by the chunk", 120, |g| {
+        in_region(g, "Alpha", |w| w.world.chunks.get(&(cx, cz)).is_some_and(|c| c.lit)) == Some(true)
+    });
+    let blocks = in_region(&mut game, "Alpha", |w| {
+        [
+            format!("execute if block {bx} {yi} {bz} minecraft:gold_block"),
+            format!("execute if block {} {yi} {bz} minecraft:diamond_block", bx + 1),
+        ]
+        .map(|line| w.native_run_command_with_output(&line).success)
+    })
+    .expect("Alpha's region");
+    assert_eq!(blocks, [true, false], "the saved block is there and the unsaved one is not");
 }

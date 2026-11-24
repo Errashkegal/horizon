@@ -25,3 +25,6 @@ horizon-client game::region_teleport_tests::commands_reach_players_in_other_regi
 # Saves while regions tick: an autosave that fails is tried again and never ends the server's tick.
 horizon-client game::autosave::autosave_retry_tests::an_autosave_that_finds_a_pass_lifted_is_tried_again_and_ends_no_tick lib daily resources
 horizon-client game::region_teleport_tests::an_autosave_brings_no_region_home_and_each_region_writes_its_own_chunks_and_entities lib daily resources
+# Each region on its own schedule: a slow region falls behind alone; one that panics or hangs is let go alone.
+horizon-client game::region_teleport_tests::a_slow_region_falls_behind_alone_and_the_others_tick_twenty_times_a_second lib daily resources
+horizon-client game::region_teleport_tests::a_region_that_panics_or_hangs_is_let_go_alone_and_its_chunks_are_read_again_from_disk lib daily resources

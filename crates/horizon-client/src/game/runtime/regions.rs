@@ -21,9 +21,14 @@
 //! leave, a death, a native mod's hook); one region may come home alone. Terrain is not a reason: a region has a
 //! streamer of its own ([`Streaming::fork`]) that loads, generates, lights and unloads the chunks of the
 //! sections it owns on its own thread, with its jobs on the pool every streamer shares, and the server's streamer
-//! keeps to the chunks no region owns ([`SetShared::server_owns`]). The server's thread waits for them to the region deadline, runs
-//! the serial phases on what it still holds, and sums what they report (the night skip's sleep counts, `/tps`'
-//! numbers).
+//! keeps to the chunks no region owns ([`SetShared::server_owns`]).
+//!
+//! Each region ticks on its own schedule (`region_cell.rs`): its own tick count, a 50 ms budget, and a slow region
+//! falls behind alone. The server's thread never waits for one: at each of its ticks it reads what the regions
+//! reported (the night skip's sleep counts, `/tps`' numbers, the players they hold), leaves work for their next
+//! ticks, and takes home only the games that are between two ticks. A region whose tick panics or hangs is let go
+//! alone by the watchdog ([`Game::let_region_go`]).
+use super::region_cell::{RegionCell, Watch};
 use super::region_map::{Area, Claim, Kind, RegionId, SectionMap};
 use super::region_profile::Step;
 use super::{Dim, Game, Mob, Resources};
@@ -347,10 +352,9 @@ pub(super) struct RegionState {
     factory: Vec<std::sync::mpsc::Receiver<std::result::Result<Box<Game<'static>>, String>>>,
     /// Each level's resident regions: their games keep their parts of the level and their players.
     pub resident: std::collections::HashMap<Dim, ResidentSet>,
-    /// A level's resident regions started before its server-side work, waited for by its world tick.
-    flight: Option<(Dim, Flight)>,
-    /// Ticks left before the level may be split again after a region failed.
-    paused: u32,
+    /// A region game's: set when the watchdog lets its region go, after which it writes nothing
+    /// ([`Game::region_abandoned`]).
+    pub(super) abandoned: Option<Arc<std::sync::atomic::AtomicBool>>,
     /// How many entities the level held (here and in resident regions) when the save began, before the regions
     /// landed: [`Game::save_entities`] warns when it then writes none.
     pub(super) entities_before_save: Option<usize>,
@@ -520,54 +524,75 @@ pub(super) struct ResidentSet {
     pub(super) shared: Arc<SetShared>,
 }
 
-/// Resident regions started on their threads this tick, not yet waited for.
-struct Flight {
-    set: ResidentSet,
-    /// The regions started this tick.
-    launched: Vec<usize>,
-    failed: Option<String>,
-    /// When they started: the deadline counts from here.
-    started: std::time::Instant,
-}
-
-/// What a region's tick sends back with its game.
-pub(super) struct Done {
-    game: Box<Game<'static>>,
-    result: std::result::Result<(), String>,
-    took: f32,
-    report: Report,
-}
-
-/// What a region found at the end of its tick, for the server's thread.
+/// What a region's ticks found for the server's thread, since it last read them.
 #[derive(Default)]
-struct Report {
+pub(super) struct Report {
     /// Regions it split off.
-    born: Vec<Born>,
-    /// The connections of its players after that, when it split.
-    conns: Option<Vec<u32>>,
+    pub(super) born: Vec<Born>,
+    /// The connections of its players after that, when it split or a player came or left.
+    pub(super) conns: Option<Vec<u32>>,
     /// Why it has to come home alone: it has no player left. (An area that grew or shrank is no reason: the
     /// region loads the chunks of its new sections itself and unloads those of the sections it gave up.)
-    wants: Option<&'static str>,
+    pub(super) wants: Option<&'static str>,
+    /// It has something for the server's thread ([`wants_land`]).
+    pub(super) wants_land: bool,
+    /// The chat lines its players said, for the players elsewhere.
+    pub(super) chat: Vec<horizon_client::lan::hub::chat::RegionChat>,
+    /// What it holds and who is in it, as of its last tick.
+    pub(super) seen: Option<Seen>,
+}
+
+/// A region as its last tick left it, for the server's thread: `/tps`, the night skip, native mods and
+/// `server-status` read it between the region's ticks.
+pub(super) struct Seen {
+    pub(super) chunks: usize,
+    pub(super) entities: usize,
+    pub(super) places: Vec<(i32, i32)>,
+    pub(super) sleep: (i64, i64, i64),
+    pub(super) players: Vec<AwayPlayer>,
+    pub(super) status: Vec<AwayStatus>,
+}
+
+impl Report {
+    /// The report of a later tick added to this one.
+    pub(super) fn absorb(&mut self, later: Report) {
+        self.born.extend(later.born);
+        if later.conns.is_some() {
+            self.conns = later.conns;
+        }
+        if later.wants.is_some() {
+            self.wants = later.wants;
+        }
+        self.wants_land = later.wants_land;
+        self.chat.extend(later.chat);
+        if later.seen.is_some() {
+            self.seen = later.seen;
+        }
+    }
 }
 
 /// A region a region split off: its game with its players, and its id in the map.
 pub(super) struct Born {
-    game: Box<Game<'static>>,
-    id: RegionId,
-    conns: Vec<u32>,
+    pub(super) game: Box<Game<'static>>,
+    pub(super) id: RegionId,
+    pub(super) conns: Vec<u32>,
 }
 
-/// One resident region: its game when it is home, or the channel its thread sends it back on while it ticks.
+/// One resident region: its game when the server's thread holds it, or the cell its own thread ticks it in.
 pub(super) struct Slot {
+    /// Its game while the server's thread holds it (between two of the region's ticks): the region does not tick
+    /// until it is given back ([`Slot::release`]).
     pub(super) game: Option<Box<Game<'static>>>,
-    pub(super) running: Option<std::sync::mpsc::Receiver<Done>>,
-    /// Where its players stood when it was last home: the areas the server keeps loaded for them.
+    /// Where its game lives while it is the region's own (region_cell.rs).
+    pub(super) cell: Arc<RegionCell>,
+    /// Server ticks in a row the region was in its tick when the server's thread looked: past
+    /// [`MISSED_LOOKS`] it is asked to park after its tick, so the server's settings reach it.
+    pub(super) missed: u32,
+    /// Where its players stood, as it last reported: the areas the server keeps loaded for them.
     pub(super) places: Vec<(i32, i32)>,
-    /// When its tick started, and when the watchdog last told of it.
-    pub(super) since: std::time::Instant,
+    /// When the watchdog last told of a long tick.
     pub(super) told: Option<std::time::Instant>,
-    /// How long its last tick took (ms) and how many chunks it held then.
-    pub(super) took: f32,
+    /// How many chunks it held, as it last reported.
     pub(super) chunks: usize,
     /// Its part of the level and its players are home, ticking with the server's thread this tick; it is lent
     /// again at the start of the next.
@@ -576,21 +601,27 @@ pub(super) struct Slot {
     pub(super) fresh: bool,
     /// The connections of its players.
     pub(super) conns: Vec<u32>,
-    /// Its players as native mods see them (`native_server_players`), as of the last time the region was home.
+    /// Its players as native mods see them (`native_server_players`), as it last reported them.
     pub(super) players: Vec<AwayPlayer>,
     /// Its players' sleep counts as it last reported them.
     pub(super) sleep: (i64, i64, i64),
     /// Its id in the level's [`SectionMap`], and the name it has among the regions ([`Game::route_region_chat`]).
     pub(super) uid: RegionId,
-    /// Chat lines said elsewhere for its players, sent when it is next lent or lands.
-    pub(super) mail: Vec<horizon_client::lan::hub::chat::RegionChat>,
     /// Why its own thread asked for it to come home ([`Report::wants`]).
     pub(super) wants: Option<&'static str>,
+    /// It has something for the server's thread ([`wants_land`]), as its last tick found.
+    pub(super) wants_land: bool,
     /// The regions it split off, until the set takes them in.
     pub(super) born: Vec<Born>,
-    /// Its players as `server-status` tells of them, and what it held, as of the last time the region was home.
+    /// The chat lines its players said, until the server's thread carries them to the others.
+    pub(super) chat: Vec<horizon_client::lan::hub::chat::RegionChat>,
+    /// Its players as `server-status` tells of them, and what it held, as it last reported.
     pub(super) status: Vec<AwayStatus>,
     pub(super) entities: usize,
+    /// The last save request posted to it ([`Game::save_ask`]).
+    pub(super) save_sent: u64,
+    /// Held by the server's thread for a merge at its next turn.
+    pub(super) keep: bool,
 }
 
 /// A player away in a region, as `server-status` reports them: the supervisor asks every second, and a region
@@ -611,17 +642,20 @@ pub(super) struct AwayPlayer {
     pub sender: horizon_client::lan::PlayerSender,
 }
 
+/// Server ticks a region may be found in its tick before it is asked to park for the server's thread.
+const MISSED_LOOKS: u32 = 10;
+
 impl Slot {
-    pub(super) fn new(game: Box<Game<'static>>, uid: RegionId) -> Self {
+    pub(super) fn new(mut game: Box<Game<'static>>, uid: RegionId) -> Self {
+        let cell = Arc::new(RegionCell::default());
+        game.regions.abandoned = Some(Arc::clone(&cell.abandoned));
         Self {
             uid,
-            mail: Vec::new(),
             game: Some(game),
-            running: None,
+            cell,
+            missed: 0,
             places: Vec::new(),
-            since: std::time::Instant::now(),
             told: None,
-            took: 0.0,
             chunks: 0,
             landed: false,
             fresh: false,
@@ -629,65 +663,118 @@ impl Slot {
             players: Vec::new(),
             sleep: (0, 0, 0),
             wants: None,
+            wants_land: false,
             born: Vec::new(),
+            chat: Vec::new(),
             status: Vec::new(),
             entities: 0,
+            save_sent: 0,
+            keep: false,
         }
     }
-    /// Takes the game in if its thread finished (waiting until `until`, or for good when None); false while it
-    /// still runs.
+
+    /// What the region's ticks found, taken in.
+    fn take_in(&mut self, report: Report) {
+        let Report {
+            born,
+            conns,
+            wants,
+            wants_land,
+            chat,
+            seen,
+        } = report;
+        if let Some(conns) = conns {
+            self.conns = conns;
+        }
+        if wants.is_some() {
+            self.wants = wants;
+        }
+        self.wants_land = wants_land;
+        self.born.extend(born);
+        self.chat.extend(chat);
+        if let Some(seen) = seen {
+            self.chunks = seen.chunks;
+            self.entities = seen.entities;
+            self.places = seen.places;
+            self.sleep = seen.sleep;
+            self.players = seen.players;
+            self.status = seen.status;
+        }
+    }
+
+    /// Reads what the region's ticks found since, without its game.
+    pub(super) fn look(&mut self) {
+        if self.game.is_none() {
+            let report = self.cell.take_report();
+            self.take_in(report);
+        }
+    }
+
+    /// Takes the region's game in (`slot.game`) if it is between two ticks, waiting for the tick it is in until
+    /// `until` (or for good when None); false while it still ticks. Err when its last tick failed.
     pub(super) fn home(
         &mut self,
         until: Option<std::time::Instant>,
     ) -> std::result::Result<bool, String> {
-        let Some(rx) = self.running.as_ref() else {
+        if self.game.is_some() {
             return Ok(true);
+        }
+        let wait = match until {
+            Some(t) if t <= std::time::Instant::now() => None,
+            other => Some(other),
         };
-        let got = match until {
-            None => rx
-                .recv()
-                .map_err(|_| std::sync::mpsc::TryRecvError::Disconnected),
-            Some(t) => {
-                match rx.recv_timeout(t.saturating_duration_since(std::time::Instant::now())) {
-                    Ok(b) => Ok(b),
-                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                        Err(std::sync::mpsc::TryRecvError::Empty)
-                    }
-                    Err(_) => Err(std::sync::mpsc::TryRecvError::Disconnected),
-                }
-            }
-        };
-        match got {
-            Ok(Done {
-                game,
-                result,
-                took,
-                report,
-            }) => {
-                self.running = None;
-                self.took = took;
-                self.chunks = game.world.chunks.len();
-                self.places = game
-                    .lan
-                    .as_ref()
-                    .map(|h| h.hub.guests.iter().map(|g| g.chunk()).collect())
-                    .unwrap_or_default();
-                if let Some(conns) = report.conns {
-                    self.conns = conns;
-                }
-                if report.wants.is_some() {
-                    self.wants = report.wants;
-                }
-                self.born.extend(report.born);
+        match self.cell.take(wait)? {
+            Some((game, report)) => {
+                self.take_in(report);
+                self.missed = 0;
+                // What was left for its next tick runs now, before the server's thread does anything with it.
+                let mut game = game;
+                self.cell.run_inbox(&mut game);
                 self.game = Some(game);
-                result.map(|()| true)
+                Ok(true)
             }
-            Err(std::sync::mpsc::TryRecvError::Empty) => Ok(false),
-            Err(_) => {
-                self.running = None;
-                Err("a region thread stopped".to_owned())
+            None => {
+                self.look();
+                Ok(false)
             }
         }
+    }
+
+    /// Takes the game now if it is between two ticks; asks the region to park after the tick it is in otherwise.
+    pub(super) fn at_rest(&mut self) -> bool {
+        let rest = self.home(Some(std::time::Instant::now())).unwrap_or(false);
+        if !rest {
+            self.cell.want();
+        }
+        rest && !self.landed
+    }
+
+    /// Gives the game the server's thread holds back to the region, which ticks it when its next tick is due.
+    /// Err when no thread could start for it.
+    pub(super) fn release(&mut self) -> std::result::Result<(), String> {
+        let Some(game) = self.game.take() else {
+            return Ok(());
+        };
+        if let Err(game) = self.cell.put(game) {
+            self.game = Some(game);
+            return Err("a region thread could not start".to_owned());
+        }
+        Ok(())
+    }
+
+    /// Posts `work` for the region's next tick (or runs it now when the server's thread holds the game).
+    pub(super) fn post(&mut self, work: impl for<'a, 'b> FnOnce(&'a mut Game<'b>) + Send + 'static) {
+        match self.game.as_deref_mut() {
+            Some(w) => work(w),
+            None => self.cell.post(work),
+        }
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        // The region is gone (landed, merged, let go): its thread ends.
+        self.cell.retire();
     }
 }
 
@@ -713,8 +800,6 @@ impl ResidentSet {
 /// `ID_REFILL` of a block.
 const ID_BLOCK: u32 = 1 << 16;
 const ID_REFILL: u32 = 1 << 14;
-/// Ticks a level stays unsplit after one of its regions failed.
-const FAILED_PAUSE: u32 = 200;
 
 /// Sections a region may hold that its players and ticking chunks no longer need before it gives them up: the
 /// area follows the players in steps, not at every section they cross.
@@ -722,18 +807,6 @@ const SHRINK_SLACK: usize = 24;
 
 /// Region games kept ready for a region to split off into.
 const SPARE_GAMES: usize = 1;
-
-/// How long a tick waits for its regions (`HORIZON_REGION_DEADLINE_MS`, 50): one that runs longer keeps going
-/// on its own thread and its players are ticked again once it is home, so a slow region does not hold the others.
-fn region_deadline() -> std::time::Duration {
-    static MS: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
-    std::time::Duration::from_millis(*MS.get_or_init(|| {
-        std::env::var("HORIZON_REGION_DEADLINE_MS")
-            .ok()
-            .and_then(|v| v.trim().parse().ok())
-            .unwrap_or(50)
-    }))
-}
 
 /// Which resident regions have to come home: all of them, or those named (with the reason).
 enum Land {
@@ -1233,16 +1306,11 @@ impl Game<'_> {
         }
         let dim = self.dim;
         let entered = std::time::Instant::now();
-        if self.regions.flight.as_ref().is_some_and(|f| f.0 == dim) {
-            // Started early and still out: the tick's phases on what no region owns run meanwhile, and
-            // `finish_flight_here` waits for the regions before the server's hub ticks.
-            return Ok(());
-        }
         if let Some(set) = self.regions.resident.remove(&dim) {
             self.regions.prof.note_resident();
-            if let Some(flight) = self.resident_launch(set, false) {
-                // Out on their threads: the phases that follow overlap them (`finish_flight_here`).
-                self.regions.flight = Some((dim, flight));
+            if let Some(set) = self.resident_turn(set, false) {
+                // They tick on their own threads, on their own schedules: nothing here waits for them.
+                self.regions.resident.insert(dim, set);
             }
             // Landed whole (something needs the server's thread): the level ticks on this thread, and is split
             // again at the start of the next tick.
@@ -1252,10 +1320,6 @@ impl Game<'_> {
         // (`run_level_teleports`, later in this tick): lent to a region now, they would not be found and the
         // teleport would be lost. The level is split again once it has run.
         if !self.level_teleports.is_empty() {
-            return Ok(());
-        }
-        if self.regions.paused > 0 {
-            self.regions.paused -= 1;
             return Ok(());
         }
         let Some(host) = self.lan.as_ref() else {
@@ -1412,15 +1476,24 @@ impl Game<'_> {
         self.lan = Some(host);
         self.regions.prof.note_resident();
         self.regions.prof.add(Step::Split, entered);
-        if let Some(flight) = self.resident_launch(set, true) {
-            self.regions.flight = Some((dim, flight));
+        if let Some(set) = self.resident_turn(set, true) {
+            self.regions.resident.insert(dim, set);
         }
         Ok(())
     }
 
-    /// Starts the tick of the resident regions `set` on their threads, without waiting for them: `None` once
-    /// they are back (the tick ran by landing them).
-    fn resident_launch(&mut self, mut set: ResidentSet, first: bool) -> Option<Flight> {
+    /// The server's turn with the resident regions `set` of the level in place, once a server tick: what their
+    /// ticks reported, the watchdog, the regions that came home alone lent again, merges, players handed between
+    /// them, what is for each region's next tick, and the server's settings for each region between two ticks.
+    /// Each region then goes on with its own schedule on its own thread: nothing here starts a region's tick or
+    /// waits for one. `None` once they are back (the tick ran by landing them).
+    fn resident_turn(&mut self, mut set: ResidentSet, first: bool) -> Option<ResidentSet> {
+        // What their ticks found since the last turn, and the regions that failed or hang, each let go alone.
+        for slot in &mut set.games {
+            slot.look();
+        }
+        self.watch_regions(&mut set);
+        set.take_in_born();
         if !first {
             // The regions that came home alone last tick are lent again, or let go when no player is left in them.
             let relending = std::time::Instant::now();
@@ -1478,6 +1551,11 @@ impl Game<'_> {
                 Some(Land::Slots(list)) => {
                     let landing = std::time::Instant::now();
                     for (k, why) in list {
+                        // A region in its tick is asked to park after it and lands at a later turn: the server's
+                        // thread does not wait for its tick.
+                        if !set.games[k].at_rest() {
+                            continue;
+                        }
                         self.regions.prof.landed_because(why);
                         self.land_slot(&mut set, k);
                     }
@@ -1489,7 +1567,7 @@ impl Game<'_> {
                 }
                 None => {}
             }
-            // Regions within the merge radius of each other pause at this tick boundary, and one absorbs the other.
+            // Regions within the merge radius of each other, both between two ticks: one absorbs the other.
             let merging = std::time::Instant::now();
             if self.merge_regions(&mut set) {
                 self.regions.prof.add(Step::Split, merging);
@@ -1517,52 +1595,60 @@ impl Game<'_> {
             self.regions.entity_id_end = self.next_entity;
         }
         self.refill_entity_ids(&pool);
-        let started = std::time::Instant::now();
-        // A region still ticking from an earlier tick is left to finish; the others start.
-        let mut failed: Option<String> = None;
-        let mut launched = Vec::new();
-        for (k, slot) in set.games.iter_mut().enumerate() {
-            match slot.home(Some(started)) {
-                Err(e) => {
-                    failed.get_or_insert(e);
-                    continue;
-                }
-                Ok(false) => {
-                    // The region watchdog: a region tick past 5 s is told of every 5 s.
-                    if slot.since.elapsed() >= std::time::Duration::from_secs(5)
-                        && slot
-                            .told
-                            .is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(5))
-                    {
-                        slot.told = Some(started);
-                        let at = slot.places.first().copied().unwrap_or_default();
-                        log::warn!(
-                            "region {k} near chunk {},{} has ticked for {:.1} s ({} players)",
-                            at.0,
-                            at.1,
-                            slot.since.elapsed().as_secs_f32(),
-                            slot.places.len()
-                        );
-                    }
-                    continue;
-                }
-                Ok(true) => {}
-            }
+        let copying = std::time::Instant::now();
+        let now = std::time::Instant::now();
+        let save = self.save_ask();
+        let wake = self.lan.as_ref().is_some_and(|h| h.hub.wake_request);
+        let mut away_out = std::mem::take(&mut self.regions.away_out);
+        for slot in &mut set.games {
             if slot.landed {
                 continue;
             }
-            let Some(mut w) = slot.game.take() else {
+            // What is for its next tick, whether or not it is in a tick now: the night skip's wake-up, a save the
+            // server ran since, a native mod's packets for its players.
+            if wake {
+                slot.post(|w| {
+                    if let Some(shell) = w.lan.as_mut() {
+                        shell.hub.wake_request = true;
+                    }
+                });
+            }
+            if save.0 > slot.save_sent {
+                slot.save_sent = save.0;
+                slot.post(move |w| w.take_save_ask(save));
+            }
+            let (mine, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut away_out)
+                .into_iter()
+                .partition(|(uuid, ..)| slot.players.iter().any(|p| p.uuid == *uuid));
+            away_out = rest;
+            if !mine.is_empty() {
+                slot.post(move |w| w.send_away_out(mine));
+            }
+            // Its game, if it is between two ticks: the server's settings and its streamer's forced chunks.
+            let held = slot.home(Some(now)).unwrap_or(false);
+            if !held {
+                slot.missed += 1;
+                if slot.missed >= MISSED_LOOKS {
+                    // Always found in its tick: it parks after the one it is in, for the next turn.
+                    slot.cell.want();
+                }
+                continue;
+            }
+            if std::mem::take(&mut slot.keep) {
+                // Held for a merge at the next turn.
+                continue;
+            }
+            let Some(w) = slot.game.as_deref_mut() else {
                 continue;
             };
-            let copying = std::time::Instant::now();
             // The clock, the weather, the rules and the border are the global tick's: the region reads its
             // snapshot at the start of its own tick (`Game::read_global`). A game just lent is given the
-            // tick's other settings (its ticket levels) here, while it is still home.
+            // tick's other settings (its ticket levels) here.
             if first || std::mem::take(&mut slot.fresh) {
                 w.copy_tick_settings_from(self);
             }
-            // A save the server ran since: the region saves its own part at the end of this tick.
-            self.give_save_ask(&mut w);
+            w.take_save_ask(save);
+            slot.save_sent = save.0;
             w.refill_entity_ids(&pool);
             // The chunks kept loaded whatever the distance (`/forceload`, a mod's ticket) in the sections this
             // region owns are its streamer's to keep.
@@ -1583,203 +1669,59 @@ impl Game<'_> {
                     w.streaming.forced = mine;
                 }
             }
-            if let (Some(shell), Some(host)) = (w.lan.as_mut(), self.lan.as_mut()) {
+            if let (Some(shell), Some(host)) = (w.lan.as_mut(), self.lan.as_ref()) {
                 shell.hub.copy_region_settings(&host.hub);
-                host.hub.give_away(&mut shell.hub);
-                for line in slot.mail.drain(..) {
-                    shell.hub.deliver_chat(&line);
-                }
-                shell.hub.wake_request |= host.hub.wake_request;
-                self.regions.away_out.retain(|(uuid, packet, horizon)| {
-                    let Some(g) = shell
-                        .hub
-                        .guests
-                        .iter()
-                        .find(|g| g.placed && g.uuid == *uuid)
-                    else {
-                        return true;
-                    };
-                    if !*horizon || g.brand == "horizon" {
-                        shell.hub.send_to(g.conn, packet);
-                    }
-                    false
-                });
             }
-            self.regions.prof.add(Step::Copy, copying);
-            let spawning = std::time::Instant::now();
-            let (tx, rx) = std::sync::mpsc::sync_channel(1);
-            slot.running = Some(rx);
-            slot.since = started;
-            slot.told = None;
-            // A thread that cannot start leaves the game here: it holds the region's chunks and entities.
-            let cell = Arc::new(std::sync::Mutex::new(Some(w)));
-            let job = Arc::clone(&cell);
-            let spawned = super::region_pool::run(move || {
-                let Some(mut w) = job
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .take()
-                else {
-                    return;
-                };
-                let began = std::time::Instant::now();
-                let mut report = Report::default();
-                // The passes its tick takes are its own: its save waits for them, not for another region's.
-                let scope = w.regions.pass_owner.scope();
-                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    w.tick_region_phases().map_err(|e| e.to_string())?;
-                    // The end of its own tick: the sections it needs, a split, a merge to ask for.
-                    report = w.region_topology();
-                    if std::mem::take(&mut w.regions.conns_dirty) && report.conns.is_none() {
-                        report.conns = w
-                            .lan
-                            .as_ref()
-                            .map(|h| h.hub.guests.iter().map(|g| g.conn).collect());
-                    }
-                    Ok(())
-                }))
-                .unwrap_or_else(|_| Err("a region thread panicked".to_owned()));
-                drop(scope);
-                let _ = tx.send(Done {
-                    game: w,
-                    result,
-                    took: began.elapsed().as_secs_f32() * 1000.0,
-                    report,
-                });
-            });
-            self.regions.prof.add(Step::Spawn, spawning);
-            if !spawned {
-                slot.game = cell
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .take();
-                slot.running = None;
-                failed.get_or_insert("a region thread could not start".to_owned());
-            } else {
-                launched.push(k);
+            slot.wants_land = wants_land(w);
+            if let Err(e) = slot.release() {
+                log::error!("a region of {} could not start: {e}", self.dim.id());
             }
         }
-        // The regions a late region split off before it came home.
-        set.take_in_born();
-        // A night skip's wake-up request went into every region that started; one set after this point (by the
-        // sleep tick that follows an early launch) stays for the next launch. A region still running keeps it
-        // for its next start too.
-        if failed.is_none()
-            && set
-                .games
-                .iter()
-                .enumerate()
-                .all(|(k, s)| s.landed || launched.contains(&k))
-            && let Some(host) = self.lan.as_mut()
-        {
+        // A packet for a player no region reported yet waits for the next turn.
+        self.regions.away_out.extend(away_out);
+        if wake && let Some(host) = self.lan.as_mut() {
             host.hub.wake_request = false;
         }
-        Some(Flight {
-            set,
-            launched,
-            failed,
-            started,
-        })
-    }
-
-    /// Starts the resident regions of the level being ticked before the rest of its server-side work (streaming,
-    /// the tick's prelude, the network of the connections no region owns), so that work overlaps their tick;
-    /// [`Game::finish_flight`] waits for them. Only for a set that stays out this tick: one that must land, or
-    /// has a region back alone, is left to [`Game::tick_world_regions`].
-    pub(super) fn launch_residents_early(&mut self) {
-        let dim = self.dim;
-        if !region_threads_on() || self.regions.worker || self.regions.flight.is_some() {
-            return;
-        }
-        let Some(set) = self.regions.resident.get(&dim) else {
-            return;
-        };
-        if set.games.iter().any(|s| s.landed) || self.residents_must_land(set).is_some() {
-            return;
-        }
-        let Some(set) = self.regions.resident.remove(&dim) else {
-            return;
-        };
-        self.regions.prof.note_resident();
-        if let Some(flight) = self.resident_launch(set, false) {
-            self.regions.flight = Some((dim, flight));
-        }
-    }
-
-    /// [`Game::finish_flight`] for the level in place: the one whose regions the tick's phases overlapped, so the
-    /// wait is only for the part of their tick those phases did not cover. A flight of another level (a phase
-    /// that entered it and has not come back) is left for the level's own tick.
-    pub(super) fn finish_flight_here(&mut self) -> Result<()> {
-        if self
-            .regions
-            .flight
-            .as_ref()
-            .is_some_and(|f| f.0 == self.dim)
-        {
-            self.finish_flight()?;
-        }
-        Ok(())
-    }
-
-    /// Waits for the regions [`Game::launch_residents_early`] started (until the regions' deadline) and keeps
-    /// the set resident: the second half of their tick.
-    pub(super) fn finish_flight(&mut self) -> Result<()> {
-        let Some((dim, flight)) = self.regions.flight.take() else {
-            return Ok(());
-        };
-        if let Some(set) = self.resident_finish(flight)? {
-            self.regions.resident.insert(dim, set);
-        }
-        Ok(())
-    }
-
-    /// Waits for the regions of `flight` until the deadline: what runs past it carries on by itself.
-    fn resident_finish(&mut self, flight: Flight) -> Result<Option<ResidentSet>> {
-        let Flight {
-            mut set,
-            launched,
-            mut failed,
-            started,
-        } = flight;
-        let waiting = std::time::Instant::now();
-        // Waited for until the deadline: what runs past it carries on by itself.
-        let deadline = started + region_deadline();
-        horizon_client::spans::time("regions_wait", || {
-            for k in launched {
-                if let Err(e) = set.games[k].home(Some(deadline)) {
-                    failed.get_or_insert(e);
-                }
-            }
-        });
-        self.regions.prof.add(Step::Wait, waiting);
+        self.regions.prof.add(Step::Copy, copying);
+        // The regions a region split off before this turn read it.
         set.take_in_born();
-        self.route_region_chat(Some(&mut set));
+        for slot in set.games.iter_mut().filter(|s| s.fresh && s.game.is_some()) {
+            if let Some(w) = slot.game.as_deref_mut() {
+                w.copy_tick_settings_from(self);
+                w.take_save_ask(save);
+            }
+            slot.fresh = false;
+            slot.save_sent = save.0;
+            if let Err(e) = slot.release() {
+                log::error!("a region of {} could not start: {e}", self.dim.id());
+            }
+        }
+        self.record_region_health(&set);
+        Some(set)
+    }
+
+    /// `/tps`' regions and the night skip's sleep counts, from what the regions last reported.
+    fn record_region_health(&mut self, set: &ResidentSet) {
+        let rate = self.clock.rate();
         super::health::record_regions(
             self.dim.id(),
             set.games
                 .iter()
-                .map(|s| super::health::RegionStat {
-                    level: self.dim.id().to_owned(),
-                    at: s.places.first().map_or((0, 0), |c| (c.0 << 4, c.1 << 4)),
-                    chunks: s.chunks,
-                    players: s.places.len(),
-                    ms: if s.running.is_some() {
-                        s.since.elapsed().as_secs_f32() * 1000.0
-                    } else {
-                        s.took
-                    },
-                    late: s.running.is_some(),
+                .filter(|s| !s.landed)
+                .map(|s| {
+                    let (tps, _, ms, late) = s.cell.health(rate);
+                    super::health::RegionStat {
+                        level: self.dim.id().to_owned(),
+                        at: s.places.first().map_or((0, 0), |c| (c.0 << 4, c.1 << 4)),
+                        chunks: s.chunks,
+                        players: s.places.len(),
+                        ms,
+                        late,
+                        tps,
+                    }
                 })
                 .collect(),
         );
-        // The sleep counts the regions reported, for the server's night skip; the wake-up went out with them.
-        for slot in set.games.iter_mut().filter(|s| !s.landed) {
-            if let Some(w) = slot.game.as_ref()
-                && let Some(shell) = w.lan.as_ref()
-            {
-                slot.sleep = shell.hub.away_sleep;
-            }
-        }
         let (mut a, mut s, mut d) = (0, 0, 0);
         for slot in set.games.iter().filter(|s| !s.landed) {
             a += slot.sleep.0;
@@ -1789,56 +1731,131 @@ impl Game<'_> {
         if let Some(host) = self.lan.as_mut() {
             host.hub.away_sleep = (a, s, d);
         }
-        // Native mods read the players away in a region from what it last reported.
-        if self.lan.is_some() {
-            for slot in set.games.iter_mut().filter(|s| !s.landed) {
-                if let Some(w) = slot.game.as_ref() {
-                    slot.entities = w.entity_count();
+    }
+
+    /// The watchdog: a region whose last tick failed, or whose tick has run past the limit, is let go alone
+    /// ([`Game::let_region_go`]); one past five seconds is told of every five seconds.
+    fn watch_regions(&mut self, set: &mut ResidentSet) {
+        let mut k = 0;
+        while k < set.games.len() {
+            if set.games[k].game.is_some() {
+                k += 1;
+                continue;
+            }
+            match set.games[k].cell.watch() {
+                Watch::Fine => {
+                    let slot = &mut set.games[k];
+                    let (_, _, ms, late) = slot.cell.health(20.0);
+                    if late
+                        && ms >= 5000.0
+                        && slot
+                            .told
+                            .is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(5))
+                    {
+                        slot.told = Some(std::time::Instant::now());
+                        let at = slot.places.first().copied().unwrap_or_default();
+                        log::warn!(
+                            "region {} near chunk {},{} has ticked for {:.1} s ({} players)",
+                            slot.uid,
+                            at.0,
+                            at.1,
+                            ms / 1000.0,
+                            slot.places.len()
+                        );
+                    }
+                    k += 1;
                 }
-                if let Some(shell) = slot.game.as_ref().and_then(|w| w.lan.as_ref()) {
-                    slot.players = shell
-                        .hub
-                        .guests
-                        .iter()
-                        .filter(|g| g.placed && g.participates_online())
-                        .map(|g| AwayPlayer {
-                            conn: g.conn,
-                            id: g.entity_id as u32,
-                            uuid: g.uuid,
-                            sender: g.sender.clone(),
-                        })
-                        .collect();
-                    slot.status = shell
-                        .hub
-                        .guests
-                        .iter()
-                        .filter(|g| g.participates_online())
-                        .map(|g| AwayStatus {
-                            name: g.name.clone(),
-                            uuid: g.uuid,
-                            address: g.address,
-                            latency: Arc::clone(&g.latency),
-                            dimension: g.dimension.clone(),
-                            position: g.position,
-                        })
-                        .collect();
+                Watch::Failed(e, game) => {
+                    self.let_region_go(set, k, game, &format!("its tick failed ({e})"));
+                }
+                Watch::Hung(t) => {
+                    let why = format!("its tick has run for {:.1} s", t.as_secs_f32());
+                    self.let_region_go(set, k, None, &why);
                 }
             }
         }
-        if let Some(e) = failed {
-            // A region that panicked or could not start does not fail the server's tick: the regions come home,
-            // the level ticks on this thread, and splitting waits a while before it is tried again.
-            log::error!(
-                "a region of {} failed ({e}): the level ticks whole on the server thread for {FAILED_PAUSE} ticks",
-                self.dim.id()
-            );
-            let landing = std::time::Instant::now();
-            self.land_resident_set(set);
-            self.regions.prof.add(Step::Land, landing);
-            self.regions.paused = FAILED_PAUSE;
-            return Ok(None);
+    }
+
+    /// Region `k` of `set`, let go by the watchdog, alone: its players are disconnected (not saved: their files
+    /// are as the last save left them) and the others told they left; its sections are freed, so its chunks and
+    /// entities are read again from disk by whichever game needs them next. `game` is its game as its failed tick
+    /// left it, or `None` while its thread still holds it (a hang): nothing of it is ever saved, and it is never
+    /// used again. The other regions tick on.
+    pub(super) fn let_region_go(
+        &mut self,
+        set: &mut ResidentSet,
+        k: usize,
+        game: Option<Box<Game<'static>>>,
+        why: &str,
+    ) {
+        let mut slot = set.games.remove(k);
+        slot.cell
+            .abandoned
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        slot.cell.retire();
+        let uid = slot.uid;
+        // The regions it split off before it failed are whole: they stay.
+        for b in std::mem::take(&mut slot.born) {
+            let mut born = Slot::new(b.game, b.id);
+            born.conns = b.conns;
+            born.fresh = true;
+            set.games.push(born);
         }
-        Ok(Some(set))
+        let reason = horizon_protocol::text::translatable("multiplayer.disconnect.generic", &[]);
+        let mut kicked = 0;
+        match game.or_else(|| slot.game.take()) {
+            Some(mut w) => {
+                if let Some(shell) = w.lan.as_mut() {
+                    kicked = shell.hub.drop_all_unsaved(&reason);
+                }
+                // It may hold anything half done: it is not dropped (a drop may write), only forgotten.
+                std::mem::forget(w);
+            }
+            None => {
+                if let Some(host) = self.lan.as_mut() {
+                    let gone: Vec<(u32, u128, i32, String, horizon_client::lan::PlayerSender)> = slot
+                        .players
+                        .iter()
+                        .map(|p| {
+                            let name = slot
+                                .status
+                                .iter()
+                                .find(|s| s.uuid == p.uuid)
+                                .map(|s| s.name.clone())
+                                .unwrap_or_default();
+                            (p.conn, p.uuid, p.id as i32, name, p.sender.clone())
+                        })
+                        .collect();
+                    kicked = gone.len();
+                    host.hub.drop_away_players(gone, &reason);
+                }
+            }
+        }
+        // Their connections' events are the server's again: it holds no player for them, so they go nowhere.
+        let conns = std::mem::take(&mut slot.conns);
+        if let Some(host) = self.lan.as_mut() {
+            host.hub.release_away_conns(&conns);
+        }
+        for &c in &conns {
+            self.forget_away_conn(c);
+        }
+        // Its chunks are nobody's: the server's streamer, or the region that grows over them, reads them from
+        // disk.
+        self.streaming.lent = None;
+        let shared = Arc::clone(&set.shared);
+        Arc::make_mut(&mut set.lent)
+            .retain(|&c| shared.map.owner_of_chunk(c).is_none_or(|o| o.id != uid));
+        self.streaming.lent = Some(Arc::clone(&set.lent));
+        set.shared.map.release_all(uid);
+        self.regions
+            .tasks
+            .merge_region(uid, super::region_tasks::SERVER);
+        log::error!(
+            "regions: region {uid} of {} was let go: {why}; its {kicked} players were disconnected and its \
+             chunks will be read again from disk; the other regions tick on",
+            self.dim.id()
+        );
+        drop(slot);
     }
 
     /// Whether resident regions have to come back before the next tick: all of them, or only some. No timer is
@@ -1893,19 +1910,12 @@ impl Game<'_> {
     /// Region `k` alone back in the server's level: it ticks there with the server's thread this tick, and is
     /// lent again at the start of the next ([`Game::relend_slot`]). The other regions stay out.
     fn land_slot(&mut self, set: &mut ResidentSet, k: usize) {
-        let slot = &mut set.games[k];
-        let _ = slot.home(None);
         set.take_in_born();
         let slot = &mut set.games[k];
         let Some(mut w) = slot.game.take() else {
             return;
         };
         let mut host = self.lan.take();
-        if let Some(shell) = w.lan.as_mut() {
-            for line in slot.mail.drain(..) {
-                shell.hub.deliver_chat(&line);
-            }
-        }
         let chunks = chunks_of(&w);
         let drawn = self.take_region_back(&mut w, &chunks);
         self.rand_sequences.absorb(drawn);
@@ -2024,9 +2034,22 @@ impl Game<'_> {
         self.streaming.lent = None;
         // Everything is home: the server's streamer owns the level again, once the regions' chunks are in.
         self.streaming.own = None;
-        // One still ticking is waited for, and the regions it split off are among the set.
-        for slot in &mut set.games {
-            let _ = slot.home(None);
+        // One still ticking is waited for (the watchdog's limit at most: one that hangs or failed is let go alone),
+        // and the regions it split off are among the set.
+        let until = std::time::Instant::now() + super::region_cell::hang_limit();
+        let mut k = 0;
+        while k < set.games.len() {
+            match set.games[k].home(Some(until)) {
+                Ok(true) => k += 1,
+                Ok(false) => self.let_region_go(&mut set, k, None, "it did not end its tick to come home"),
+                Err(e) => {
+                    let game = match set.games[k].cell.watch() {
+                        Watch::Failed(_, game) => game,
+                        _ => None,
+                    };
+                    self.let_region_go(&mut set, k, game, &format!("its tick failed ({e})"));
+                }
+            }
         }
         set.take_in_born();
         let mut host = self.lan.take();
@@ -2047,11 +2070,6 @@ impl Game<'_> {
                 // Home already, alone.
                 back.push(w);
                 continue;
-            }
-            if let Some(shell) = w.lan.as_mut() {
-                for line in slot.mail.drain(..) {
-                    shell.hub.deliver_chat(&line);
-                }
             }
             let chunks = chunks_of(&w);
             let drawn = self.take_region_back(&mut w, &chunks);
@@ -2099,7 +2117,6 @@ impl Game<'_> {
         self.regions
             .resident
             .values()
-            .chain(self.regions.flight.iter().map(|(_, f)| &f.set))
             .flat_map(|set| set.games.iter().filter(|s| !s.landed))
             .flat_map(|s| s.players.iter())
     }
@@ -2109,7 +2126,6 @@ impl Game<'_> {
         self.regions
             .resident
             .values()
-            .chain(self.regions.flight.iter().map(|(_, f)| &f.set))
             .flat_map(|set| set.games.iter().filter(|s| !s.landed))
             .flat_map(|s| s.status.iter())
     }
@@ -2121,13 +2137,6 @@ impl Game<'_> {
             .resident
             .get(&dim)
             .into_iter()
-            .chain(
-                self.regions
-                    .flight
-                    .iter()
-                    .filter(move |(d, _)| *d == dim)
-                    .map(|(_, f)| &f.set),
-            )
             .flat_map(|set| set.games.iter().filter(|s| !s.landed))
             .fold((0, 0), |(c, e), s| (c + s.chunks, e + s.entities))
     }
@@ -2149,9 +2158,9 @@ impl Game<'_> {
     }
 
     /// Carries the chat lines players said to the players who were not there: a line a region's hub relayed to its
-    /// own players goes to the server's own players and into the mail of every other resident region (sent when
-    /// the region is next lent); a line the server's hub relayed while regions were out goes into every region's
-    /// mail. `mine` is the resident set being ticked, which is not among `self.regions.resident`.
+    /// own players goes to the server's own players and to every other resident region, for its next tick; a line
+    /// the server's hub relayed while regions were out goes to every region. `mine` is the resident set being
+    /// ticked, which is not among `self.regions.resident`.
     fn route_region_chat(&mut self, mine: Option<&mut ResidentSet>) {
         // (the region it was said in, 0 for the server's hub; the line)
         let mut lines: Vec<(u64, horizon_client::lan::hub::chat::RegionChat)> = Vec::new();
@@ -2161,28 +2170,41 @@ impl Game<'_> {
         let mut sets: Vec<&mut ResidentSet> = Vec::new();
         sets.extend(mine);
         sets.extend(self.regions.resident.values_mut());
-        sets.extend(self.regions.flight.as_mut().map(|(_, f)| &mut f.set));
         for set in &mut sets {
             for slot in set.games.iter_mut().filter(|s| !s.landed) {
+                let uid = slot.uid;
+                lines.extend(slot.chat.drain(..).map(|l| (uid, l)));
                 if let Some(shell) = slot.game.as_mut().and_then(|w| w.lan.as_mut()) {
-                    lines.extend(shell.hub.region_chat_out.drain(..).map(|l| (slot.uid, l)));
+                    lines.extend(shell.hub.region_chat_out.drain(..).map(|l| (uid, l)));
                 }
             }
         }
-        for (origin, line) in lines {
-            if origin != 0
+        if lines.is_empty() {
+            return;
+        }
+        for (origin, line) in &lines {
+            if *origin != 0
                 && let Some(host) = self.lan.as_mut()
             {
-                host.hub.deliver_chat(&line);
+                host.hub.deliver_chat(line);
             }
-            // A region that came home alone has its players in the server's hub, which has them already.
-            for slot in sets
-                .iter_mut()
-                .flat_map(|set| set.games.iter_mut())
-                .filter(|s| !s.landed && s.uid != origin)
-            {
-                slot.mail.push(line.clone());
-            }
+        }
+        let lines = Arc::new(lines);
+        // A region that came home alone has its players in the server's hub, which has them already.
+        for slot in sets
+            .iter_mut()
+            .flat_map(|set| set.games.iter_mut())
+            .filter(|s| !s.landed)
+        {
+            let uid = slot.uid;
+            let lines = Arc::clone(&lines);
+            slot.post(move |w| {
+                if let Some(shell) = w.lan.as_mut() {
+                    for (_, line) in lines.iter().filter(|(o, _)| *o != uid) {
+                        shell.hub.deliver_chat(line);
+                    }
+                }
+            });
         }
     }
 
@@ -2202,32 +2224,21 @@ impl Game<'_> {
         });
     }
 
-    /// How many entities the level in place holds now, with those lent to its resident regions that are home to be
-    /// counted (a region still ticking past its deadline is not). Only this level's: another level's regions hold
-    /// entities this level's save never writes. `None` while none of its regions is out.
+    /// How many entities the level in place holds now, with those lent to its resident regions (as a region holds
+    /// them when the server's thread holds its game, as it last reported them otherwise). Only this level's:
+    /// another level's regions hold entities this level's save never writes. `None` while none of its regions is
+    /// out.
     pub(super) fn entities_with_residents(&self) -> Option<usize> {
-        let dim = self.dim;
-        let sets = || {
-            self.regions
-                .resident
-                .get(&dim)
-                .into_iter()
-                .chain(
-                    self.regions
-                        .flight
-                        .iter()
-                        .filter(move |(d, _)| *d == dim)
-                        .map(|(_, f)| &f.set),
-                )
-                .filter(|set| !set.games.is_empty())
-        };
-        // Nothing is lent: nothing a save could miss.
-        sets().next()?;
-        let lent: usize = sets()
-            .flat_map(|set| set.games.iter())
+        let set = self
+            .regions
+            .resident
+            .get(&self.dim)
+            .filter(|set| !set.games.is_empty())?;
+        let lent: usize = set
+            .games
+            .iter()
             .filter(|s| !s.landed)
-            .filter_map(|s| s.game.as_ref())
-            .map(|w| w.live_entity_ids().len())
+            .map(|s| s.game.as_ref().map_or(s.entities, |w| w.live_entity_ids().len()))
             .sum();
         Some(self.live_entity_ids().len() + lent)
     }
@@ -2236,9 +2247,7 @@ impl Game<'_> {
     /// and teleports find players and chunks in the server's own game only, and a player away in a region is
     /// not there, so the command would fail ("no entity was found"). A no-op where nothing is away.
     pub(super) fn land_residents_for_native_command(&mut self) {
-        if self.regions.worker
-            || (self.regions.resident.is_empty() && self.regions.flight.is_none())
-        {
+        if self.regions.worker || self.regions.resident.is_empty() {
             return;
         }
         self.land_residents();
@@ -2250,7 +2259,6 @@ impl Game<'_> {
         self.regions
             .resident
             .values()
-            .chain(self.regions.flight.iter().map(|(_, f)| &f.set))
             .flat_map(|set| set.games.iter())
             .filter(|s| !s.landed)
             .map(|s| s.uid)
@@ -2259,28 +2267,20 @@ impl Game<'_> {
 
     /// Whether resident regions hold part of a level now (on their threads or home between ticks).
     pub(super) fn regions_hold_levels(&self) -> bool {
-        !self.regions.worker
-            && (self.regions.flight.is_some()
-                || self.regions.resident.values().any(|set| !set.games.is_empty()))
+        !self.regions.worker && self.regions.resident.values().any(|set| !set.games.is_empty())
     }
 
-    /// Whether `dim` has resident regions (lent players, entities and chunks), those just started early included.
+    /// Whether `dim` has resident regions (lent players, entities and chunks).
     pub(super) fn level_has_residents(&self, dim: Dim) -> bool {
         self.regions
             .resident
             .get(&dim)
             .is_some_and(|set| !set.games.is_empty())
-            || self.regions.flight.as_ref().is_some_and(|f| f.0 == dim)
     }
 
-    /// The resident regions of the level being ticked back, those just started early included.
+    /// The resident regions of the level being ticked back.
     fn land_level_residents(&mut self) {
         let dim = self.dim;
-        if self.regions.flight.as_ref().is_some_and(|f| f.0 == dim)
-            && let Some((dim, flight)) = self.regions.flight.take()
-        {
-            self.regions.resident.insert(dim, flight.set);
-        }
         if let Some(set) = self.regions.resident.remove(&dim) {
             self.land_resident_set(set);
         }
@@ -2289,12 +2289,6 @@ impl Game<'_> {
     /// Every resident region of every level back (before a save or a stop).
     pub(super) fn land_residents(&mut self) {
         let home = self.dim;
-        // Regions started early this tick (`launch_residents_early`) are in `flight`, not resident: an autosave
-        // in the tick's prelude, a command's save or a stop found nothing to land and wrote the level without
-        // them. Landing waits for their threads.
-        if let Some((dim, flight)) = self.regions.flight.take() {
-            self.regions.resident.insert(dim, flight.set);
-        }
         let dims: Vec<Dim> = self.regions.resident.keys().copied().collect();
         for dim in dims {
             if dim != self.dim && self.enter_level(dim).is_err() {
@@ -2409,7 +2403,7 @@ impl Game<'_> {
     /// - Sections it no longer needs are given up once enough pile up ([`SHRINK_SLACK`]).
     ///
     /// The chunks of an area that grew are loaded by the region's own streamer; no landing is needed for them.
-    fn region_topology(&mut self) -> Report {
+    pub(super) fn region_topology(&mut self) -> Report {
         let mut report = Report::default();
         let Some(link) = self.regions.link.clone() else {
             return report;
@@ -2548,6 +2542,82 @@ impl Game<'_> {
         report
     }
 
+    /// What the end of a region game's own tick tells the server's thread besides its topology: its players' chat
+    /// lines, whether it has something for the server's thread, and what it holds (for `/tps`, `server-status`,
+    /// native mods and the night skip).
+    pub(super) fn fill_region_report(&mut self, report: &mut Report) {
+        report.wants_land = wants_land(self);
+        let chunks = self.world.chunks.len();
+        let entities = self.entity_count();
+        let Some(shell) = self.lan.as_mut() else {
+            return;
+        };
+        report.chat.extend(shell.hub.region_chat_out.drain(..));
+        let hub = &shell.hub;
+        report.conns = Some(hub.guests.iter().map(|g| g.conn).collect());
+        report.seen = Some(Seen {
+            chunks,
+            entities,
+            places: hub.guests.iter().map(|g| g.chunk()).collect(),
+            sleep: hub.away_sleep,
+            players: hub
+                .guests
+                .iter()
+                .filter(|g| g.placed && g.participates_online())
+                .map(|g| AwayPlayer {
+                    conn: g.conn,
+                    id: g.entity_id as u32,
+                    uuid: g.uuid,
+                    sender: g.sender.clone(),
+                })
+                .collect(),
+            status: hub
+                .guests
+                .iter()
+                .filter(|g| g.participates_online())
+                .map(|g| AwayStatus {
+                    name: g.name.clone(),
+                    uuid: g.uuid,
+                    address: g.address,
+                    latency: Arc::clone(&g.latency),
+                    dimension: g.dimension.clone(),
+                    position: g.position,
+                })
+                .collect(),
+        });
+    }
+
+    /// Packets a native mod queued for this region's players ([`Game::queue_for_away`]); one for a player who is
+    /// no longer here goes back to the server's thread, which finds where they are now.
+    pub(super) fn send_away_out(
+        &mut self,
+        packets: Vec<(u128, horizon_protocol::packets::play::Clientbound, bool)>,
+    ) {
+        let mut back = Vec::new();
+        for (uuid, packet, horizon) in packets {
+            let Some(g) = self.lan.as_ref().and_then(|h| {
+                h.hub
+                    .guests
+                    .iter()
+                    .find(|g| g.placed && g.uuid == uuid)
+            }) else {
+                back.push((uuid, packet, horizon));
+                continue;
+            };
+            if !horizon || g.brand == "horizon" {
+                let conn = g.conn;
+                if let Some(h) = self.lan.as_ref() {
+                    h.hub.send_to(conn, &packet);
+                }
+            }
+        }
+        if !back.is_empty() {
+            self.regions
+                .tasks
+                .region(super::region_tasks::SERVER, move |w| w.regions.away_out.extend(back));
+        }
+    }
+
     /// Splits region `area` off this region game into `dest`, a spare game: the area's chunks, entities, block
     /// ticks and players, with the sections handed over in the map. The existing lend primitives do it, with this
     /// game as the one that lends. The game back, when nobody can be lent to it.
@@ -2667,8 +2737,17 @@ impl Game<'_> {
                 let _ = set.games[i].home(Some(now));
             }
             set.take_in_born();
-            let ready = |s: &Slot| s.running.is_none() && !s.landed && s.game.is_some();
+            let ready = |s: &Slot| !s.landed && s.game.is_some();
             if !(ready(&set.games[ia]) && ready(&set.games[ib])) {
+                // The one between two ticks is held for the next turn, the other parks after the tick it is in.
+                for i in [ia, ib] {
+                    let s = &mut set.games[i];
+                    if ready(s) {
+                        s.keep = true;
+                    } else {
+                        s.cell.want();
+                    }
+                }
                 continue;
             }
             forget(set);
@@ -2692,7 +2771,11 @@ impl Game<'_> {
             set.shared.map.reassign(gone_slot.uid, slot.uid);
             self.regions.tasks.merge_region(gone_slot.uid, slot.uid);
             slot.conns.append(&mut gone_slot.conns);
-            slot.mail.append(&mut gone_slot.mail);
+            slot.chat.append(&mut gone_slot.chat);
+            slot.born.append(&mut gone_slot.born);
+            slot.status.append(&mut gone_slot.status);
+            slot.entities += gone_slot.entities;
+            slot.keep = false;
             slot.players.append(&mut gone_slot.players);
             slot.places.append(&mut gone_slot.places);
             slot.sleep = (
@@ -2702,6 +2785,7 @@ impl Game<'_> {
             );
             slot.chunks += gone_slot.chunks;
             slot.wants = slot.wants.or(gone_slot.wants);
+            slot.wants_land |= gone_slot.wants_land;
             slot.game = Some(big);
             self.regions.spares.give(small);
             merged = true;

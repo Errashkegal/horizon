@@ -630,9 +630,14 @@ pub struct Hub {
     item_ids: std::collections::HashMap<Arc<str>, i32>,
     entity_types: std::collections::HashMap<String, i32>,
     /// The players whose region keeps them on its thread between ticks: their packets and leaves wait in
-    /// `away_events` for it (a resident region, `regions.rs`).
+    /// `away_inbox` for it (a resident region, `regions.rs`).
     pub away: std::collections::HashSet<u32>,
+    /// What belongs to no connection and came while players were away (a duplicate login): the server's thread
+    /// handles it once they are home.
     away_events: Vec<(NetEvent, crate::net::ingress::ReceiveLease<NetEvent>)>,
+    /// The events of away players, by connection, shared by the server's hub and every region's
+    /// ([`AwayInbox`]).
+    pub(crate) away_inbox: Arc<AwayInbox>,
     /// This is a region's hub (`region_shell`): the chat lines its players said are kept in `region_chat_out`.
     pub region_shell: bool,
     /// Chat lines said by players of this hub that players away in resident regions have to be sent too: the
@@ -959,6 +964,81 @@ impl Default for LevelSync {
     }
 }
 
+type HeldEvent = (NetEvent, crate::net::ingress::ReceiveLease<NetEvent>);
+
+/// The connection an event belongs to, if any (a duplicate login and a join belong to none).
+fn event_conn(event: &NetEvent) -> Option<u32> {
+    match event {
+        NetEvent::Packet(conn, ..) | NetEvent::Left(conn, _) => Some(*conn),
+        NetEvent::RawPayload(delivery) => delivery.conn,
+        NetEvent::Duplicate(_) | NetEvent::Joined(_) => None,
+    }
+}
+
+/// The network events of players away in resident regions, one queue per connection. The server's hub reads the
+/// network and puts each away player's events in their queue; the hub that holds the player (a region's, on its
+/// own thread and its own schedule) takes them at its tick. A queue is the connection's, not a region's, so a
+/// player handed from one region to another keeps their events in order, whoever holds them in between.
+#[derive(Default)]
+pub struct AwayInbox {
+    conns: Mutex<crate::fast_hash::FxHashMap<u32, std::collections::VecDeque<HeldEvent>>>,
+}
+
+impl AwayInbox {
+    fn lock(
+        &self,
+    ) -> std::sync::MutexGuard<'_, crate::fast_hash::FxHashMap<u32, std::collections::VecDeque<HeldEvent>>>
+    {
+        self.conns
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+    fn push(&self, conn: u32, event: HeldEvent) {
+        self.lock().entry(conn).or_default().push_back(event);
+    }
+    /// The events of `conns` from the front of each queue while `handles` takes them: the first it does not take
+    /// stops its connection's, which waits with every later event for the server's thread.
+    fn take_for(&self, conns: &[u32], handles: impl Fn(&NetEvent) -> bool) -> Vec<HeldEvent> {
+        let mut out = Vec::new();
+        let mut inbox = self.lock();
+        for conn in conns {
+            let Some(queue) = inbox.get_mut(conn) else {
+                continue;
+            };
+            while queue.front().is_some_and(|(e, _)| handles(e)) {
+                out.extend(queue.pop_front());
+            }
+            if queue.is_empty() {
+                inbox.remove(conn);
+            }
+        }
+        out
+    }
+    /// Every event of `conns`, in order.
+    fn take_all(&self, conns: &[u32]) -> Vec<HeldEvent> {
+        let mut inbox = self.lock();
+        conns
+            .iter()
+            .filter_map(|c| inbox.remove(c))
+            .flatten()
+            .collect()
+    }
+    /// How many events wait for connection `conn`.
+    pub fn held(&self, conn: u32) -> usize {
+        self.lock().get(&conn).map_or(0, std::collections::VecDeque::len)
+    }
+    /// What `f` makes of the events waiting for connection `conn`, in order.
+    #[cfg(test)]
+    pub(crate) fn peek<R>(&self, conn: u32, f: impl FnOnce(&[&NetEvent]) -> R) -> R {
+        let inbox = self.lock();
+        let events: Vec<&NetEvent> = inbox
+            .get(&conn)
+            .map(|q| q.iter().map(|(e, _)| e).collect())
+            .unwrap_or_default();
+        f(&events)
+    }
+}
+
 impl Hub {
     /// A hub for one region's players on a region thread, made once per region game and given the players for each
     /// tick ([`Hub::lend_guests`]). It shares this hub's connections and registries; the server's hub still reads
@@ -973,6 +1053,7 @@ impl Hub {
         );
         hub.copy_region_settings(self);
         hub.region_shell = true;
+        hub.away_inbox = Arc::clone(&self.away_inbox);
         hub
     }
 
@@ -1186,6 +1267,7 @@ impl Hub {
             away_sleep: (0, 0, 0),
             wake_request: false,
             away_events: Vec::new(),
+            away_inbox: Arc::default(),
             region_shell: false,
             region_chat_out: Vec::new(),
             replay: Vec::new(),
@@ -2876,7 +2958,10 @@ impl Hub {
                 NetEvent::Joined(_) => false,
             };
             if for_away {
-                self.away_events.push((event, credit));
+                match event_conn(&event) {
+                    Some(conn) => self.away_inbox.push(conn, (event, credit)),
+                    None => self.away_events.push((event, credit)),
+                }
                 continue;
             }
             self.handle_net_event(event, credit, ctx, &mut events, &mut credits);
@@ -3281,6 +3366,59 @@ impl Hub {
         g
     }
 
+    /// The watchdog let this region hub's region go: every player is disconnected with `reason` and taken out
+    /// without a leave event, so nothing of theirs is saved (their files stay as the last save left them). The
+    /// other hubs' players see them go. How many there were.
+    pub fn drop_all_unsaved(&mut self, reason: &Tag) -> usize {
+        let n = self.guests.len();
+        while !self.guests.is_empty() {
+            let i = self.guests.len() - 1;
+            self.guests.update(i, |g| g.sender.disconnect(reason.clone()));
+            let _ = self.remove_guest(i, "its region was let go");
+        }
+        n
+    }
+
+    /// The players of a region the watchdog let go while its thread still held them (a hang): `(connection,
+    /// uuid, entity id, name, sender)`. Each is disconnected with `reason`, and every other player sees them go;
+    /// nothing of theirs is saved.
+    pub fn drop_away_players(
+        &mut self,
+        gone: Vec<(u32, u128, i32, String, super::PlayerSender)>,
+        reason: &Tag,
+    ) {
+        for (conn, uuid, entity_id, name, sender) in gone {
+            sender.disconnect(reason.clone());
+            self.lan.shared.roster_remove(conn);
+            let info = C::PlayerInfoRemove(play::PlayerInfoRemove { uuids: vec![uuid] });
+            let entity = C::RemoveEntities(play::RemoveEntities {
+                ids: vec![entity_id],
+            });
+            self.broadcast_watching(&info);
+            self.broadcast_watching(&entity);
+            self.send_to_roster_others(&info.encode());
+            self.send_to_roster_others(&entity.encode());
+            let left = C::SystemChat(play::SystemChat {
+                content: yellow_names(
+                    "multiplayer.player.left",
+                    vec![self.player_display_name(uuid, &name)],
+                ),
+                overlay: false,
+            })
+            .encode();
+            self.guests.update_all(|o| {
+                if o.placed && !o.tab_hidden.remove(&uuid) {
+                    o.sender.send(left.clone());
+                }
+            });
+            for e in self.lan.shared.roster_others(|c| self.guest(c).is_some()) {
+                if self.sees(e.permission, uuid) {
+                    e.sender.send(left.clone());
+                }
+            }
+        }
+    }
+
     /// Takes the frozen player `uuid` out of the world because a proxy moved it to another
     /// server, for the hand-over `id`: the others see it go (its entity and its player-list
     /// entry), but nothing is saved (the other server has the player now) and, unless
@@ -3498,7 +3636,12 @@ impl Hub {
             }
         };
         let mut commands = false;
-        for (event, _) in &self.away_events {
+        let inbox = self.away_inbox.lock();
+        for (event, _) in self
+            .away_events
+            .iter()
+            .chain(inbox.values().flat_map(|q| q.iter()))
+        {
             if self.region_handles_event(event) {
                 continue;
             }
@@ -3531,48 +3674,17 @@ impl Hub {
         }
     }
 
-    /// The packets and events held for `region`'s players, in order, for its tick to handle: its connections
-    /// belong to it (`poll_region`). What the server's thread has to see first (a command) stays with every later
-    /// event of its connection, so the order of one player's packets keeps.
-    pub fn give_away(&mut self, region: &mut Hub) {
-        if self.away_events.is_empty() {
-            return;
-        }
-        let mine: crate::fast_hash::FxHashSet<u32> = region.guests.iter().map(|g| g.conn).collect();
-        let events = std::mem::take(&mut self.away_events);
-        let mut blocked: crate::fast_hash::FxHashSet<u32> = Default::default();
-        let (mut given, mut kept) = (Vec::new(), Vec::new());
-        for e in events {
-            let conn = match &e.0 {
-                NetEvent::Packet(conn, ..) | NetEvent::Left(conn, _) => Some(*conn),
-                NetEvent::RawPayload(delivery) => delivery.conn,
-                NetEvent::Duplicate(_) | NetEvent::Joined(_) => None,
-            };
-            match conn {
-                Some(conn) if !mine.contains(&conn) => kept.push(e),
-                Some(conn) if blocked.contains(&conn) => kept.push(e),
-                Some(_) if self.region_handles_event(&e.0) => given.push(e),
-                Some(conn) => {
-                    blocked.insert(conn);
-                    kept.push(e);
-                }
-                None => {
-                    if matches!(e.0, NetEvent::Duplicate(_)) {
-                        blocked.extend(mine.iter().copied());
-                    }
-                    kept.push(e);
-                }
-            }
-        }
-        self.away_events = kept;
-        region.replay.extend(given);
-    }
-
-    /// The region's own network: the events [`Hub::give_away`] gave it, for its players. A join never comes this
-    /// way (the server's thread admits a player, and hands them to the region that owns where they stand); a
-    /// leave does, and is the region's: it saves the player and tells the others (the list, the entity, the line).
+    /// The region's own network: the events the server's hub held for its players ([`AwayInbox`]), taken at the
+    /// region's own tick, in order for each player, up to the first one the server's thread has to see (a
+    /// command): that one and every later event of its connection wait for it. A join never comes this way (the
+    /// server's thread admits a player, and hands them to the region that owns where they stand); a leave does,
+    /// and is the region's: it saves the player and tells the others (the list, the entity, the line).
     pub fn poll_region(&mut self, ctx: &mut TickCtx) -> Vec<HostEvent> {
         self.end_refreshes();
+        let mine: Vec<u32> = self.guests.iter().map(|g| g.conn).collect();
+        let inbox = Arc::clone(&self.away_inbox);
+        let taken = inbox.take_for(&mine, |e| self.region_handles_event(e));
+        self.replay.extend(taken);
         let mut events = Vec::new();
         let mut credits = Vec::new();
         for (event, credit) in std::mem::take(&mut self.replay) {
@@ -3601,16 +3713,7 @@ impl Hub {
         for c in conns {
             self.away.remove(c);
         }
-        let (mine, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.away_events)
-            .into_iter()
-            .partition(|(event, _)| match event {
-                NetEvent::Packet(conn, ..) | NetEvent::Left(conn, _) => conns.contains(conn),
-                NetEvent::RawPayload(delivery) => {
-                    delivery.conn.is_some_and(|conn| conns.contains(&conn))
-                }
-                _ => false,
-            });
-        self.away_events = kept;
+        let mine = self.away_inbox.take_all(conns);
         self.replay.extend(mine);
         // A duplicate login belongs to no connection: it waits for the last region to be home.
         if self.away.is_empty() {
@@ -3620,7 +3723,9 @@ impl Hub {
 
     /// The players are back: what waited for them is for the next poll.
     pub fn release_away(&mut self) {
-        self.away.clear();
+        let conns: Vec<u32> = self.away.drain().collect();
+        let mine = self.away_inbox.take_all(&conns);
+        self.replay.extend(mine);
         self.replay.append(&mut self.away_events);
     }
 

@@ -1,7 +1,38 @@
 //! Where the server thread's time goes when regions are resident: a cheap per-step clock for each tick, summed
 //! over 200 ticks and logged. Always on (a handful of `Instant`s a tick); the steps also carry spans of their
 //! own for `horizon-report`.
-use std::time::Instant;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+/// How long each region tick took (ms) since the last window, every region's: the regions' own side of the log line.
+static REGION_TICKS: Mutex<Vec<f32>> = Mutex::new(Vec::new());
+
+/// A region's own tick, on its thread (region_cell.rs).
+pub(super) fn record_region_tick(took: Duration) {
+    let mut t = REGION_TICKS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    // A window that never logs (no region resident) keeps a bounded list.
+    if t.len() < 1 << 20 {
+        t.push(took.as_secs_f32() * 1000.0);
+    }
+}
+
+/// The region ticks since the last window: how many, average, p95, p99 and max (ms).
+fn region_tick_stats() -> (usize, f32, f32, f32, f32) {
+    let mut t = std::mem::take(
+        &mut *REGION_TICKS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    );
+    if t.is_empty() {
+        return (0, 0.0, 0.0, 0.0, 0.0);
+    }
+    t.sort_by(f32::total_cmp);
+    let at = |p: f32| t[((t.len() as f32 * p) as usize).min(t.len() - 1)];
+    let avg = t.iter().sum::<f32>() / t.len() as f32;
+    (t.len(), avg, at(0.95), at(0.99), t[t.len() - 1])
+}
 
 /// The steps of a server tick, in the order they run.
 #[derive(Clone, Copy)]
@@ -20,12 +51,8 @@ pub(super) enum Step {
     Net,
     /// Working out the regions, and splitting the level into them (the tick after a landing).
     Split,
-    /// Starting the region threads, first part: clocks, settings and packets copied or handed to each region.
+    /// The regions' turn: what they reported read, settings and work for their next ticks given to them.
     Copy,
-    /// Starting the region threads, second part: the threads started.
-    Spawn,
-    /// Waiting for the regions, up to the deadline.
-    Wait,
     /// The regions coming home: the level and the players put back.
     Land,
     /// What no region owns, ticked serially: with no regions, the whole level.
@@ -35,7 +62,7 @@ pub(super) enum Step {
     /// The world tick's later phases: sculk, sleep, the End, particles, bossbars.
     Late,
 }
-const STEPS: usize = 14;
+const STEPS: usize = 12;
 const NAMES: [&str; STEPS] = [
     "prelude",
     "stream",
@@ -45,8 +72,6 @@ const NAMES: [&str; STEPS] = [
     "net",
     "split",
     "copy",
-    "spawn",
-    "wait",
     "land",
     "leftover",
     "lan",
@@ -80,12 +105,6 @@ impl TickProfile {
         let now = Instant::now();
         self.cur[step as usize] += now.duration_since(since).as_secs_f32() * 1000.0;
         now
-    }
-
-    /// Takes `spent` back out of `step`: time another step counted inside it.
-    pub fn exclude(&mut self, step: Step, spent: std::time::Duration) {
-        let c = &mut self.cur[step as usize];
-        *c = (*c - spent.as_secs_f32() * 1000.0).max(0.0);
     }
 
     pub fn begin(&mut self) {
@@ -147,6 +166,7 @@ impl TickProfile {
         let (lands, splits) = (self.lands, self.splits);
         (self.lands, self.splits) = (0, 0);
         self.ticks = 0;
+        let (rn, ravg, rp95, rp99, rmax) = region_tick_stats();
         if !resident {
             return;
         }
@@ -169,14 +189,9 @@ impl TickProfile {
         let global =
             (sum[Step::Leftover as usize] + sum[Step::Lan as usize] + sum[Step::Late as usize]) / n;
         log::info!(
-            "regions: wait {:.1} ms, global {global:.1} ms, landing {:.1} ms (avg), landing ticks {} (avg {landing_avg:.1} ms, {landing_max:.1} ms max); \
+            "regions: region ticks {rn} (avg {ravg:.1} p95 {rp95:.1} p99 {rp99:.1} max {rmax:.1} ms), global {global:.1} ms, landing {:.1} ms (avg), landing ticks {} (avg {landing_avg:.1} ms, {landing_max:.1} ms max); \
              tick avg {:.1} p50 {:.1} p95 {:.1} p99 {:.1} max {:.1} ms; per tick: {}, other {:.1}; {lands} landings, {splits} splits, landed for: {}",
-            sum[Step::Wait as usize] / n,
-            (sum[Step::Land as usize]
-                + sum[Step::Split as usize]
-                + sum[Step::Copy as usize]
-                + sum[Step::Spawn as usize])
-                / n,
+            (sum[Step::Land as usize] + sum[Step::Split as usize] + sum[Step::Copy as usize]) / n,
             landing.len(),
             tick_total / n,
             at(0.5),

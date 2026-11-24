@@ -358,7 +358,9 @@ def tick_query(server):
 
 
 # The server's own profile of region ticking (one line every 200 ticks), and what a problem looks like in its log.
-REGION_WINDOW = re.compile(r'regions: wait .*?landing ticks (\d+) \(.*?; (\d+) landings, (\d+) splits, landed for: ?(.*)$')
+REGION_WINDOW = re.compile(r'regions: (?:wait|region ticks) .*?landing ticks (\d+) \(.*?; (\d+) landings, (\d+) splits, landed for: ?(.*)$')
+# The regions' own ticks in a window, on their threads (each region on its own schedule).
+REGION_OWN_TICKS = re.compile(r'regions: region ticks (\d+) \(avg ([\d.]+) p95 ([\d.]+) p99 ([\d.]+) max ([\d.]+) ms\)')
 REGION_REASON = re.compile(r'\s*(.+?) (\d+)\s*(?:,|$)')
 REGION_TICKS_PER_WINDOW = 200
 PROBLEMS = {
@@ -372,13 +374,15 @@ PROBLEMS = {
 
 
 def region_landings(lines):
-    """What the server's region profile lines (`regions: wait ...`, one every 200 ticks) say about landings: the
-    ticks they cover, the ticks that landed or split a region, the landings and splits, and why regions came home.
-    None when there is no such line (regions off, or a window too short to log one)."""
+    """What the server's region profile lines (`regions: ...`, one every 200 ticks) say about landings: the
+    ticks they cover, the ticks that landed or split a region, the landings and splits, and why regions came home;
+    with the regions' own ticks (how many, their average, and the worst window's P99 and max, in ms) when the lines
+    have them. None when there is no such line (regions off, or a window too short to log one)."""
     windows = ticks = landing_ticks = lands = splits = 0
     reasons = {}
+    own = {'ticks': 0, 'sum': 0.0, 'p95': 0.0, 'p99': 0.0, 'max': 0.0}
     for line in lines:
-        if 'regions: wait' not in line:
+        if 'regions: ' not in line:
             continue
         m = REGION_WINDOW.search(line)
         if not m:
@@ -390,11 +394,22 @@ def region_landings(lines):
         splits += int(m.group(3))
         for why, n in REGION_REASON.findall(m.group(4)):
             reasons[why] = reasons.get(why, 0) + int(n)
+        o = REGION_OWN_TICKS.search(line)
+        if o:
+            n = int(o.group(1))
+            own['ticks'] += n
+            own['sum'] += n * float(o.group(2))
+            for k, g in (('p95', 3), ('p99', 4), ('max', 5)):
+                own[k] = max(own[k], float(o.group(g)))
     if not windows:
         return None
-    return {'windows': windows, 'ticks': ticks, 'landing_ticks': landing_ticks,
-            'landing_share': round(landing_ticks / ticks, 3), 'landings': lands, 'splits': splits,
-            'reasons': dict(sorted(reasons.items(), key=lambda kv: -kv[1]))}
+    out = {'windows': windows, 'ticks': ticks, 'landing_ticks': landing_ticks,
+           'landing_share': round(landing_ticks / ticks, 3), 'landings': lands, 'splits': splits,
+           'reasons': dict(sorted(reasons.items(), key=lambda kv: -kv[1]))}
+    if own['ticks']:
+        out['region_ticks'] = {'ticks': own['ticks'], 'average': round(own['sum'] / own['ticks'], 2),
+                               'p95': own['p95'], 'p99': own['p99'], 'max': own['max']}
+    return out
 
 
 def problems(lines):
@@ -773,7 +788,7 @@ def run_once(kind, bots, behaviour, args, out, regions=None):
             'tick_queries': len(ticks),
             # With --regions: the server's own profile of its region ticking, one line a 200 ticks (landing
             # ticks, why regions came home, where the tick time goes).
-            **({'regions_profile': [l for l in server.since(0) if 'regions: wait' in l][-6:]} if args.regions_on else {}),
+            **({'regions_profile': [l for l in server.since(0) if REGION_WINDOW.search(l)][-6:]} if args.regions_on else {}),
         })
         if args.regions_on:
             # Landing ticks and the reasons, over the measure window only.
@@ -850,6 +865,10 @@ def regions_summary(runs):
             why = ', '.join(f'{k} {v}' for k, v in landings['reasons'].items()) or 'none'
             parts.append(f'landing ticks {landings["landing_ticks"]}/{landings["ticks"]} ({landings["landing_share"]:.0%}), '
                          f'{landings["landings"]} landings, {landings["splits"]} splits; reasons: {why}')
+            own = landings.get('region_ticks')
+            if own:
+                parts.append(f'region ticks {own["ticks"]}: avg {own["average"]} p95 {own["p95"]} p99 {own["p99"]} '
+                             f'max {own["max"]} ms (worst window)')
         if r.get('problems'):
             parts.append('PROBLEMS ' + json.dumps(r['problems']))
         lines.append(' '.join(parts))
