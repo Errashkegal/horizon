@@ -4017,7 +4017,7 @@ impl Mob {
         if !self.alive() {
             return false;
         }
-        if !self.attacker_allows_damage(&source)
+        if !self.attacker_allows_damage(level, &source)
             || !ai::accepts_damage(self, &source, amount, level.attack())
         {
             return false;

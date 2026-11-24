@@ -1568,6 +1568,9 @@ pub enum Prey {
     Species(Vec<Species>),
     /// Any mob matching a predicate on its snapshot.
     Filter(fn(&Seen) -> bool),
+    /// Any mob matching a predicate on its snapshot and the level, for a selector that reads
+    /// what the level's packs bind (an entity type tag).
+    InLevel(fn(&Seen, &MobWorld) -> bool),
 }
 /// NearestAttackableTargetGoal (+ TargetGoal's continue rules).
 #[derive(Clone, Debug)]
@@ -1748,6 +1751,7 @@ impl Goal for NearestTarget {
                 let pos = Vec3::new(m.position.x, m.eye_y(), m.position.z);
                 let id = m.id;
                 let attacker = m.species();
+                let w = cx.w;
                 let accepts = move |s: &Seen| {
                     s.id != id
                         && !s.playing_dead
@@ -1755,6 +1759,7 @@ impl Goal for NearestTarget {
                         && match prey {
                             Prey::Species(list) => list.contains(&s.species),
                             Prey::Filter(f) => f(s),
+                            Prey::InLevel(f) => f(s, w),
                             Prey::Player => false,
                         }
                 };
