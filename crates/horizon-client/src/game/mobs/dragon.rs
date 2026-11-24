@@ -1398,7 +1398,9 @@ impl Game<'_> {
     /// 0..=10 as vanilla's does.
     fn dragon_visibility(&self, uuid: u128, visibility: f64) -> f64 {
         let scaled = match (self.dragon.as_ref(), self.player(uuid)) {
-            (Some(d), Some(player)) => self.scaled_visibility(|_| player.entity(), d.id, visibility),
+            (Some(d), Some(player)) => {
+                self.scaled_visibility(|_| player.entity(), d.id, visibility)
+            }
             _ => visibility,
         };
         scaled.clamp(0.0, 10.0)
@@ -2398,9 +2400,7 @@ impl Game<'_> {
                                 target: None,
                             });
                             chosen = true;
-                        } else if let Some(nearest) =
-                            nearest_enemy(&players, egg, None, |_| true)
-                        {
+                        } else if let Some(nearest) = nearest_enemy(&players, egg, None, |_| true) {
                             let dist = nearest.position.distance_squared(egg_centre) / 512.0;
                             let r = &mut self.dragon.as_mut().expect("dragon").random;
                             if r.next_int_bound((dist + 2.0) as i32).unwrap_or(1) == 0
@@ -2623,8 +2623,7 @@ impl Game<'_> {
                     }
                 } else if *time >= 100 {
                     // CHARGE_TARGETING: within 150 blocks.
-                    let charge =
-                        nearest_enemy(&players, pos, Some((pos, 150.0)), |_| true);
+                    let charge = nearest_enemy(&players, pos, Some((pos, 150.0)), |_| true);
                     next = Some(match charge {
                         Some(p) => Phase::Charging {
                             target: Some(p.position),
