@@ -601,6 +601,13 @@ impl Game<'_> {
     }
     /// EntitySelector.findEntities.
     pub(super) fn select(&mut self, s: &Selector) -> Vec<Target> {
+        // Picked among every region's players (region_scatter.rs): the ones of them this game holds.
+        if let Some(uuids) = self.pinned(s) {
+            return uuids
+                .into_iter()
+                .filter_map(|u| self.target_by_uuid(u))
+                .collect();
+        }
         if let Some(name) = &s.player_name {
             return self.player_named(name).into_iter().collect();
         }

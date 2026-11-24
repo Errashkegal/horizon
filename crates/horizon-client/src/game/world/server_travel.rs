@@ -1522,6 +1522,31 @@ impl Game<'_> {
                 return;
             };
             let Some(i) = host.hub.guests.iter().position(|g| g.conn == t.conn) else {
+                // A player a region holds (a native mod's teleport of them, run here): their region moves them,
+                // as it does for a command's teleport (`teleport_player_task`), with no region brought home.
+                let away = host
+                    .hub
+                    .lan
+                    .shared
+                    .roster_others(|c| host.hub.guest(c).is_some())
+                    .into_iter()
+                    .find(|e| e.conn == t.conn);
+                if let Some(e) = away {
+                    let (uuid, arrival) = (
+                        e.uuid,
+                        super::region_tasks::Arrival {
+                            dim: t.dim,
+                            position: t.at,
+                            rotation: t.rotation,
+                        },
+                    );
+                    self.regions.tasks.entity(
+                        uuid,
+                        move |owner| owner.teleport_player_task(uuid, arrival),
+                        None,
+                    );
+                    continue;
+                }
                 log::warn!(
                     "dropped a teleport to {} for connection {}: no player in the server hub",
                     t.dim.id(),

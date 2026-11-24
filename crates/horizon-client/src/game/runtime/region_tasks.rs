@@ -51,6 +51,33 @@ pub(super) struct Task {
 pub(super) struct Outcome {
     pub ok: bool,
     pub lines: Vec<horizon_client::text::Text>,
+    /// The command's result there (what `execute store result` stores), added up over the regions.
+    pub result: i32,
+    /// The answers the region that ran it is still owed by the games it sent the command on to (a command routed
+    /// to the server's game that reaches players in regions): the gather waits for them too.
+    pub more: Vec<(std::sync::mpsc::Receiver<Outcome>, usize)>,
+}
+
+/// One command on its way to several games (region_scatter.rs): where it was typed, where it was sent, and which
+/// have run it. A merge of two regions waits while one of them has run it and the other has not, or the survivor
+/// would run it again on the entities that already had it.
+pub(super) struct Spread {
+    origin: RegionId,
+    targets: Vec<RegionId>,
+    ran: Mutex<Vec<RegionId>>,
+}
+
+impl Spread {
+    /// The game `id` has run the command.
+    pub(super) fn ran_in(&self, id: RegionId) {
+        lock(&self.ran).push(id);
+    }
+    fn has_run(&self, id: RegionId) -> bool {
+        id == self.origin || lock(&self.ran).contains(&id)
+    }
+    fn waits_in(&self, id: RegionId) -> bool {
+        self.targets.contains(&id) && !lock(&self.ran).contains(&id)
+    }
 }
 
 /// What a command that ran in several regions tells in the end, from every region's [`Outcome`]: the lines of the
@@ -123,6 +150,11 @@ pub(super) struct Tasks {
     gathers: Mutex<Vec<Gather>>,
     /// Numbers a command that ran in several regions, so a game that gets its task twice runs it once.
     scatters: AtomicU64,
+    /// The commands on their way to several games that some game may still run.
+    spreads: Mutex<Vec<std::sync::Weak<Spread>>>,
+    /// Each level's map of who owns which section, while its regions tick on their own threads: where a command
+    /// on a place runs (`owner`).
+    maps: Mutex<FxHashMap<Dim, std::sync::Arc<super::regions::SetShared>>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -252,6 +284,64 @@ impl Tasks {
         self.scatters.fetch_add(1, Ordering::Relaxed) + 1
     }
 
+    /// A command on its way from `origin` to `targets`: kept while some task holds it.
+    pub(super) fn spread(&self, origin: RegionId, targets: Vec<RegionId>) -> std::sync::Arc<Spread> {
+        let spread = std::sync::Arc::new(Spread {
+            origin,
+            targets,
+            ran: Mutex::new(Vec::new()),
+        });
+        let mut all = lock(&self.spreads);
+        all.retain(|w| w.strong_count() > 0);
+        all.push(std::sync::Arc::downgrade(&spread));
+        spread
+    }
+
+    /// Whether merging regions `a` and `b` now would run a command twice for some entity: one of them has run it,
+    /// the other has it queued still.
+    pub(super) fn merge_would_repeat(&self, a: RegionId, b: RegionId) -> bool {
+        let mut all = lock(&self.spreads);
+        all.retain(|w| w.strong_count() > 0);
+        all.iter().filter_map(std::sync::Weak::upgrade).any(|s| {
+            (s.has_run(a) && s.waits_in(b)) || (s.has_run(b) && s.waits_in(a))
+        })
+    }
+
+    /// The map of the level `dim`'s regions (None: its regions are home, or it has none).
+    pub(super) fn set_level_map(
+        &self,
+        dim: Dim,
+        shared: Option<std::sync::Arc<super::regions::SetShared>>,
+    ) {
+        let mut maps = lock(&self.maps);
+        match shared {
+            Some(s) => {
+                maps.insert(dim, s);
+            }
+            None => {
+                maps.remove(&dim);
+            }
+        }
+    }
+
+    /// The level whose regions share `shared` has none out any more.
+    pub(super) fn forget_level_map(&self, shared: &std::sync::Arc<super::regions::SetShared>) {
+        lock(&self.maps).retain(|_, s| !std::sync::Arc::ptr_eq(s, shared));
+    }
+
+    /// The game that owns the chunk `chunk` of the level `dim`: the region that holds it, or [`SERVER`] for the
+    /// ground no region owns (and every chunk of a level with no region out).
+    pub(super) fn owner(&self, dim: Dim, chunk: (i32, i32)) -> RegionId {
+        let maps = lock(&self.maps);
+        let Some(shared) = maps.get(&dim) else {
+            return SERVER;
+        };
+        if shared.server_owns(chunk) {
+            return SERVER;
+        }
+        shared.map.owner_of_chunk(chunk).map_or(SERVER, |o| o.id)
+    }
+
     /// A command that ran in several regions waits for what they answer.
     pub(super) fn gather(
         &self,
@@ -280,11 +370,15 @@ impl Tasks {
         let mut waiting = Vec::new();
         for mut g in gathers.drain(..) {
             let mut owed = 0;
-            for (rx, n) in &g.parts {
-                owed += n;
-                while let Ok(o) = rx.try_recv() {
+            // An answer may bring channels of its own: the games its region sent the command on to.
+            let mut k = 0;
+            while k < g.parts.len() {
+                owed += g.parts[k].1;
+                while let Ok(mut o) = g.parts[k].0.try_recv() {
+                    g.parts.append(&mut o.more);
                     g.got.push(o);
                 }
+                k += 1;
             }
             if g.got.len() >= owed || now.saturating_sub(g.since) >= GATHER_TICKS {
                 done.push((g.finish, g.local, g.got));
@@ -351,6 +445,7 @@ impl Game<'_> {
         let id = self.regions.link.as_ref().map_or(SERVER, |l| l.id);
         // A command that ran in several regions has been held by its tick's end or never will be.
         self.regions.scatter_rx.clear();
+        self.regions.routed_away = false;
         for task in tasks.take_region(id) {
             (task.run)(self);
         }
@@ -663,10 +758,38 @@ mod tests {
         assert!(!tasks.has_entity_tasks(), "nothing is left queued");
     }
 
+    #[test]
+    fn two_regions_merge_only_when_neither_has_run_a_command_the_other_still_has_queued() {
+        let tasks = Tasks::default();
+        // Typed in region 3, sent to 4 and 5.
+        let spread = tasks.spread(3, vec![4, 5]);
+        assert!(
+            tasks.merge_would_repeat(3, 4),
+            "3 ran it, 4 has it queued: merged, 4 would run it again on 3's entities"
+        );
+        assert!(
+            !tasks.merge_would_repeat(4, 5),
+            "neither ran it: the survivor runs it once"
+        );
+        spread.ran_in(4);
+        assert!(!tasks.merge_would_repeat(3, 4), "both have run it");
+        assert!(tasks.merge_would_repeat(4, 5), "4 ran it, 5 has not yet");
+        spread.ran_in(5);
+        assert!(!tasks.merge_would_repeat(4, 5));
+        drop(spread);
+        let _again = tasks.spread(3, vec![4]);
+        drop(_again);
+        assert!(
+            !tasks.merge_would_repeat(3, 4),
+            "a command no task holds any more holds no merge back"
+        );
+    }
+
     fn said(ok: bool, what: &str) -> Outcome {
         Outcome {
             ok,
             lines: vec![horizon_client::text::Text::literal(what)],
+            ..Outcome::default()
         }
     }
 

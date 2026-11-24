@@ -358,102 +358,6 @@ fn take_tracking(
     }
 }
 
-/// Whether `line` is a command that reads only the server's own tick reports, `/tps` and `/mspt`: the region of the
-/// player who typed it answers it from where it is, and the console's line runs without bringing a region home.
-pub fn reads_tick_reports(line: &str) -> bool {
-    matches!(
-        line.trim().trim_start_matches('/').trim_end(),
-        "tps" | "mspt"
-    )
-}
-
-/// Whether `line` is a command that only changes the level's own state, the global tick's (game/runtime/
-/// global_tick.rs): `/time`, `/weather` and `/gamerule`. The region of the player who typed it runs it and sends the
-/// change to the global tick, so it takes effect in every region at its next tick without bringing a region home.
-pub fn changes_level_state(line: &str) -> bool {
-    matches!(
-        line.trim()
-            .trim_start_matches('/')
-            .split_whitespace()
-            .next(),
-        Some("time" | "weather" | "gamerule")
-    )
-}
-
-/// Whether `line` is `/locate`: a structure or a biome is found from the shared generator, a point of interest in the
-/// chunks the sender's region holds (docs/hosting.md, "Shared level data"), so the sender's region answers it.
-pub fn looks_up_the_level(line: &str) -> bool {
-    let first = line
-        .trim()
-        .trim_start_matches('/')
-        .split_whitespace()
-        .next();
-    matches!(first, Some("locate" | "minecraft:locate"))
-}
-
-/// Whether `line` is a command whose effects are on the entities its selectors and names find, so it runs in the
-/// region of whoever typed it (or on the global tick, for the console) without bringing a region home: a name, `@a`
-/// or `@e` that is not in that region is looked for in every other region and the effect runs in the region that
-/// holds the target (game/administration/commands/region_scatter.rs). `/give`, `/kill`, `/effect`, `/tp`, `/msg`,
-/// `/data ... entity` and an `execute` that forks on entities (`as`, `at`) and runs one of them; docs/hosting.md
-/// lists them.
-///
-/// What names a block, an area, the scoreboard, storage or a function by itself (`/fill`, `/setblock`, `/scoreboard`,
-/// `/data ... block`, `/function`) is not here: it still needs the whole level, so the regions come home for it.
-pub fn fans_out(line: &str) -> bool {
-    let line = line.trim().trim_start_matches('/');
-    let words: Vec<&str> = line.split_whitespace().collect();
-    fans_out_words(&words)
-}
-
-fn fans_out_words(words: &[&str]) -> bool {
-    let Some(first) = words.first() else {
-        return false;
-    };
-    let first = first.strip_prefix("minecraft:").unwrap_or(first);
-    match first {
-        "give" | "kill" | "effect" | "clear" | "gamemode" | "experience" | "xp" | "tell"
-        | "msg" | "w" | "tellraw" | "title" | "tp" | "teleport" | "tag" | "attribute"
-        | "enchant" | "advancement" | "recipe" | "damage" | "rotate" | "swing" | "playsound"
-        | "stopsound" => true,
-        "data" => {
-            matches!(words.get(1), Some(&("get" | "merge" | "modify" | "remove")))
-                && words.get(2) == Some(&"entity")
-        }
-        "item" => {
-            matches!(words.get(1), Some(&("replace" | "modify"))) && words.get(2) == Some(&"entity")
-        }
-        "execute" => {
-            // Only a chain that ends in a command of this list, and whose modifiers read no block, storage,
-            // score or area (the part of the level that is one region's) and take no absolute position.
-            let Some(run) = words.iter().rposition(|w| *w == "run") else {
-                return false;
-            };
-            let modifiers = &words[1..run];
-            let position_free = modifiers
-                .windows(2)
-                .all(|w| !(w[0] == "positioned" && w[1] != "as"));
-            // A test (`if`, `unless`) asks about the whole level: a region sees only its own part of it.
-            position_free
-                && !modifiers.iter().any(|w| {
-                    matches!(
-                        *w,
-                        "if" | "unless"
-                            | "block"
-                            | "blocks"
-                            | "storage"
-                            | "score"
-                            | "store"
-                            | "biome"
-                            | "loaded"
-                    )
-                })
-                && fans_out_words(&words[run + 1..])
-        }
-        _ => false,
-    }
-}
-
 /// Whether a player's packet stays inside the player's region, so its region thread handles it. What reaches
 /// other players or the whole server (chat, commands, respawning, settings, mod messages) is the server's.
 pub(crate) fn region_local(p: &S) -> bool {
@@ -1097,6 +1001,23 @@ impl Hub {
         self.last_clock = from.last_clock;
         self.last_rate = from.last_rate;
         self.mods_loaded = from.mods_loaded;
+        // A proxy's hand-overs: the server's settings and stop, and the same table of expected players, so a
+        // region exports and releases the players it holds (`player-export`, `player-release`).
+        match (&mut self.transfers, &from.transfers) {
+            (_, None) => self.transfers = None,
+            (Some(own), Some(t)) if Arc::ptr_eq(&own.expected, &t.expected) => {
+                own.settings.clone_from(&t.settings);
+                own.stopping = t.stopping;
+            }
+            (_, Some(t)) => {
+                self.transfers = Some(super::arrivals::Transfers {
+                    settings: t.settings.clone(),
+                    expected: Arc::clone(&t.expected),
+                    stopping: t.stopping,
+                    stop_wait: None,
+                });
+            }
+        }
         // The chat filter is the server's: words, mutes and hits are shared, not copied.
         if self.chat_filter.is_some() != from.chat_filter.is_some()
             || self
@@ -3625,33 +3546,20 @@ impl Hub {
 
     /// Whether the region of an away player handles a packet of theirs on its own thread. All of them, but:
     ///
-    /// - a command, except the ones that read only the server's own reports, change the level's own state
-    ///   (`/tps`, `/mspt`, `/time`, `/weather`, `/gamerule`) or work on the targets a name or selector finds
-    ///   ([`fans_out`]: the region looks for them in the other regions): any other may reach any chunk, so it
-    ///   runs on the server's thread, with the regions home;
     /// - everything but [`region_local`] packets while a native mod may have to hear it first.
     ///
-    /// A difficulty change is the region's: it changes its copy and tells the global tick, which every other region
-    /// reads (global_tick.rs). So is a spectator's teleport: a player in another region or level is found in the
-    /// shared roster, and the spectator is handed to where they stand.
-    ///
-    /// Chat is the region's: the line goes to its own players at once, and to the others through the server's
-    /// thread ([`chat::RegionChat`]); the chat filter, its mutes and the players' hits are the server's one
-    /// ([`SharedChatGuard`]).
+    /// A command is the region's: it runs there, and what it works on elsewhere is sent to the game that holds it
+    /// (game/administration/commands/region_scatter.rs). A difficulty change is the region's: it changes its copy
+    /// and tells the global tick, which every other region reads (global_tick.rs). So is a spectator's teleport: a
+    /// player in another region or level is found in the shared roster, and the spectator is handed to where they
+    /// stand. Chat is the region's: the line goes to its own players at once, and to the others through the
+    /// server's thread ([`chat::RegionChat`]); the chat filter, its mutes and the players' hits are the server's
+    /// one ([`SharedChatGuard`]).
     pub fn region_handles(&self, p: &S) -> bool {
         if self.mods_listen() {
             return region_local(p);
         }
-        match p {
-            S::ChatCommand(c) => {
-                reads_tick_reports(&c.command)
-                    || changes_level_state(&c.command)
-                    || looks_up_the_level(&c.command)
-                    || fans_out(&c.command)
-            }
-            S::ChatCommandSigned(c) => fans_out(&c.command),
-            _ => true,
-        }
+        true
     }
 
     /// Whether the region of an away player handles one of their held network events: a packet
@@ -3665,9 +3573,8 @@ impl Hub {
         }
     }
 
-    /// What of the held events of away players the server's thread has to see: the commands, for which every
-    /// region comes home, the connections with another packet (their region only), or an event that belongs
-    /// to no connection (a duplicate login).
+    /// What of the held events of away players the server's thread has to see: the connections with a packet a
+    /// region does not handle (their region only), or an event that belongs to no connection (a duplicate login).
     pub fn away_needs_server(&self) -> AwayNeed {
         let mut conns: Vec<(u32, &'static str)> = Vec::new();
         let mut add = |conn: u32, why: &'static str| {
@@ -3675,7 +3582,6 @@ impl Hub {
                 conns.push((conn, why));
             }
         };
-        let mut commands = false;
         let inbox = self.away_inbox.lock();
         for (event, _) in self
             .away_events
@@ -3686,12 +3592,7 @@ impl Hub {
                 continue;
             }
             match event {
-                NetEvent::Packet(conn, p, _) => match &**p {
-                    S::ChatCommand(_) | S::ChatCommandSigned(_) if !self.mods_listen() => {
-                        commands = true;
-                    }
-                    _ => add(*conn, "native mod"),
-                },
+                NetEvent::Packet(conn, _, _) => add(*conn, "native mod"),
                 NetEvent::Left(conn, _) => add(*conn, "native mod"),
                 NetEvent::RawPayload(delivery) => match delivery.conn {
                     Some(conn) => add(conn, "native mod"),
@@ -3701,11 +3602,7 @@ impl Hub {
                 NetEvent::Duplicate(_) | NetEvent::Joined(_) => {}
             }
         }
-        if commands {
-            AwayNeed::All("command")
-        } else {
-            AwayNeed::Conns(conns)
-        }
+        AwayNeed::Conns(conns)
     }
 
     /// The region's own network: the events the server's hub held for its players ([`AwayInbox`]), taken at the
