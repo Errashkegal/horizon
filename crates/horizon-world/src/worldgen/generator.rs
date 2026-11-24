@@ -1386,11 +1386,20 @@ where
     }
     /// ChunkGenerator.getBaseHeight: the first free Y above the noise column
     /// (with aquifers, without terrain adaptation) for a heightmap type.
+    ///
+    /// `FlatLevelSource.getBaseHeight` starts its scan at layer index
+    /// `min(layers.size() - 1, getMaxY())`: the level's top Y read as an index, so in a level
+    /// with a negative minimum Y the layers above `min_y + max_y` are never read (Y 256 at
+    /// most in the Overworld). `getBaseColumn` reads them all.
     fn base_height(&self, worker: &mut WorkerState, x: i32, z: i32, kind: HeightmapType) -> i32 {
-        let (min, _) = self.column_range();
+        let (min, height) = self.column_range();
+        let top = match &self.flat {
+            Some(_) => min.saturating_add(min.saturating_add(height - 1)),
+            None => i32::MAX,
+        };
         let mut found = min;
         self.noise_column(worker, x, z, &mut |y, state| {
-            if kind.is_opaque(self.data.states.get(state)) {
+            if y <= top && kind.is_opaque(self.data.states.get(state)) {
                 found = y + 1;
                 return true;
             }
@@ -4162,6 +4171,40 @@ mod tests {
             kept("minecraft:air", true, false, "minecraft:trees_plains"),
             None
         );
+    }
+
+    /// A superflat Overworld of 331 layers (`bedrock,329*stone,grass_block`, top at Y 267):
+    /// `FlatLevelSource.getBaseHeight` reads layer indices up to `getMaxY()` (319) only, so a
+    /// structure's base height is Y 256, inside the stone (26.3 bytecode, #20690).
+    #[test]
+    fn a_superflat_base_height_reads_layers_up_to_the_top_y_as_an_index() {
+        let Some(data) = prepared_data() else {
+            return;
+        };
+        let settings = FlatSettings {
+            layers: vec![
+                ("minecraft:bedrock".into(), 1),
+                ("minecraft:stone".into(), 329),
+                ("minecraft:grass_block".into(), 1),
+            ],
+            biome: "minecraft:plains".into(),
+            structure_overrides: None,
+            features: false,
+            lakes: false,
+        };
+        let pipeline =
+            Arc::new(OverworldGenerator::flat_pipeline(data, 0, &settings, true).expect("flat"));
+        let mut worker = OverworldGenerator {
+            pipeline: pipeline.clone(),
+            noise_clamped: None,
+        }
+        .worker();
+        for kind in [HeightmapType::WorldSurfaceWg, HeightmapType::OceanFloorWg] {
+            assert_eq!(pipeline.base_height(&mut worker.state, 3, -7, kind), 256);
+        }
+        // `getBaseColumn` has no cap: the grass on top is still there.
+        let column = pipeline.base_column(&mut worker.state, 3, -7, HeightmapType::WorldSurfaceWg);
+        assert_eq!(column.iter().rposition(|&opaque| opaque), Some(330));
     }
 
     /// Seed 1234's strongholds where vanilla 26.3 puts them
