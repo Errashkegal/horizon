@@ -5,6 +5,8 @@
 mod control;
 mod event_timings;
 #[cfg(test)]
+mod game_rule_sync_tests;
+#[cfg(test)]
 mod level_event_targets;
 mod mob_metadata;
 mod mob_states;
@@ -2901,6 +2903,13 @@ impl Game<'_> {
                     self.ui
                         .rules
                         .bool_at(horizon_client::gamerules::vanilla::LIMITED_CRAFTING),
+                );
+                // `MinecraftServer.onGameRuleChanged` sends entity event 22 / 23,
+                // and `PlayerList.placeNewPlayer` puts the rule in Login.
+                host.hub.set_reduced_debug_info(
+                    self.ui
+                        .rules
+                        .bool_at(horizon_client::gamerules::vanilla::REDUCED_DEBUG_INFO),
                 );
                 // A server with several levels runs a pass for each
                 // (`tick_server`): the network is read once, before the first.
