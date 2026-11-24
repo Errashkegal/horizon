@@ -1900,10 +1900,13 @@ impl Game<'_> {
         if self.breath_clouds.iter().all(|c| c.potion.is_none()) {
             return;
         }
+        // `AreaEffectCloud.serverTick`: `getEntitiesOfClass(LivingEntity.class, box)`
+        // leaves spectators out (`EntitySelector.NO_SPECTATORS`), and
+        // `isAffectedByPotions` the dead and dying.
         let players: Vec<FightPlayer> = self
             .fight_players()
             .into_iter()
-            .filter(|p| p.alive)
+            .filter(|p| p.alive && !p.spectator)
             .collect();
         let mut clouds = self.breath_clouds.lift();
         #[cfg(test)]
@@ -2327,7 +2330,10 @@ impl Game<'_> {
         self.apply_effect_action(a);
     }
     /// A splash potion's effects on the player in place, by their distance,
-    /// for the stack's `potion_duration_scale`.
+    /// for the stack's `potion_duration_scale`. `ThrownSplashPotion.onHitAsPotion`
+    /// finds its targets with `getEntitiesOfClass(LivingEntity.class, aabb)`, which
+    /// leaves spectators out (`EntitySelector.NO_SPECTATORS`), and keeps those that
+    /// `isAffectedByPotions` (not dead or dying).
     fn splash_on_player(
         &mut self,
         effects: &[(&'static str, i32, i32)],
@@ -2336,7 +2342,12 @@ impl Game<'_> {
         owner: &PotionOwner,
         duration_scale: f64,
     ) {
-        if let Some(p) = self.player.as_ref() {
+        if self.spectator() {
+            return;
+        }
+        if let Some(p) = self.player.as_ref()
+            && !p.health.dead_or_dying()
+        {
             let w = f64::from(p.dimensions.width) / 2.0;
             let bounds = Aabb::new(
                 Vec3::new(p.position.x - w, p.position.y, p.position.z - w),
@@ -3875,6 +3886,9 @@ mod xp_bottle_tests {
 #[cfg(test)]
 #[path = "potions/potion_contents_tests.rs"]
 mod potion_contents_tests;
+#[cfg(test)]
+#[path = "potions/spectator_potion_tests.rs"]
+mod spectator_potion_tests;
 
 #[cfg(test)]
 mod mob_absorption_max_tests {
