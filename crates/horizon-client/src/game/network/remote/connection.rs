@@ -183,6 +183,7 @@ impl Game<'_> {
             |a| (a.name.clone(), a.uuid),
         );
         self.server_packs_connect_for(local.is_none().then_some(address), user, cookies.is_some());
+        self.insecure_chat.connect(cookies.is_some());
         let session = match local {
             Some(pipe) => Session::connect_local(
                 pipe,
