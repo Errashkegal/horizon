@@ -82,6 +82,8 @@ pub mod path;
 pub mod phantom;
 pub mod piglin;
 pub mod player_selection;
+pub mod level_players;
+pub use level_players::PlayerKey;
 pub mod polar_bear;
 pub mod rabbit;
 pub mod raider;
@@ -1715,6 +1717,13 @@ pub enum MobEvent {
     ForPlayer {
         conn: Option<u32>,
         event: Box<MobEvent>,
+    },
+    /// A goal or sensor made another player of the level the tick's player
+    /// (`MobWorld::see_player`): the player events after it act on that
+    /// player (`None` the server's own, `Some` a guest connection). Routing
+    /// removes it.
+    SeePlayer {
+        conn: Option<u32>,
     },
     /// Squid.handleEntityEvent(19), resetting the remote tentacle cycle.
     SquidCycle {

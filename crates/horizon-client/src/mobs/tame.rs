@@ -74,7 +74,11 @@ pub fn register(m: &mut Mob) {
     g.add(6, FollowOwner::new(1.0, 10.0, 2.0));
     g.add(7, Breed::new(1.0));
     g.add(8, Stroll::avoiding_water(1.0));
-    g.add(9, Beg { food, ticks: 0 });
+    g.add(9, Beg {
+            food,
+            ticks: 0,
+            player: None,
+        });
     g.add(10, LookAtPlayer::new(8.0));
     g.add(10, RandomLookAround::default());
     m.ai.targets.add(1, OwnerHurtBy { timestamp: 0 });
@@ -611,10 +615,12 @@ fn wants_to_attack(m: &Mob, w: &MobWorld, who: Who) -> bool {
 struct Beg {
     food: std::sync::Arc<[String]>,
     ticks: i32,
+    /// `BegGoal.player`, among the level's.
+    player: Option<super::PlayerKey>,
 }
 impl Beg {
     fn interesting(&self, w: &MobWorld) -> bool {
-        let Some(p) = w.selected_player() else {
+        let Some(p) = self.player.and_then(|key| w.player_view(key)) else {
             return false;
         };
         let held = |i: &Option<std::sync::Arc<str>>| {
@@ -631,12 +637,18 @@ impl Goal for Beg {
         LOOK
     }
     fn can_use(&mut self, m: &mut Mob, cx: &mut Cx) -> bool {
-        cx.w.selected_player()
-            .is_some_and(|p| p.alive && !p.spectator && m.distance_sqr(p.position) <= 64.0)
-            && self.interesting(cx.w)
+        // `getNearestPlayer(begTargeting, wolf)`: the nearest of every player
+        // of the level (an owner or not), then whether they hold something.
+        let at = m.position;
+        self.player = cx.w.nearest_player(m, at, |m, w| {
+            w.selected_player()
+                .is_some_and(|p| p.alive && !p.spectator && m.distance_sqr(p.position) <= 64.0)
+        });
+        self.player.is_some() && self.interesting(cx.w)
     }
     fn can_continue(&mut self, m: &mut Mob, cx: &mut Cx) -> bool {
-        cx.w.selected_player()
+        self.player
+            .and_then(|key| cx.w.player_view(key))
             .is_some_and(|p| p.alive && m.distance_sqr(p.position) <= 64.0)
             && self.ticks > 0
             && self.interesting(cx.w)
@@ -647,9 +659,10 @@ impl Goal for Beg {
     }
     fn stop(&mut self, m: &mut Mob, _: &mut Cx) {
         m.extra.flag = false;
+        self.player = None;
     }
     fn tick(&mut self, m: &mut Mob, cx: &mut Cx) {
-        if let Some(p) = cx.w.selected_player() {
+        if let Some(p) = self.player.and_then(|key| cx.w.player_view(key)) {
             let max = m.max_head_x_rot();
             m.look_at_speed([p.position.x, p.eye[1], p.position.z], 10.0, max);
         }
@@ -2326,6 +2339,57 @@ mod tests {
         }
     }
 
+    /// `BegGoal.canUse`: `getNearestPlayer` over every player of the level, so
+    /// a player holding a bone makes the wolf beg though the tick started
+    /// with another one, out of range.
+    #[test]
+    #[ignore = "daily"]
+    fn a_wolf_begs_at_any_player_holding_a_bone() {
+        use crate::mobs::goals::Cx;
+        use crate::mobs::player_selection::{PlayerSelection, TickPlayer};
+        use crate::mobs::world::{test_player, with_test_world};
+        let far = test_player(Vec3::new(20.5, 64.0, 0.5));
+        let mut near = test_player(Vec3::new(2.5, 64.0, 0.5));
+        near.main_hand = Some("minecraft:bone".into());
+        let selection = PlayerSelection::new(
+            vec![
+                TickPlayer {
+                    entity_id: 100,
+                    connection: None,
+                    view: far.clone(),
+                },
+                TickPlayer {
+                    entity_id: 200,
+                    connection: Some(7),
+                    view: near,
+                },
+            ],
+            Some(100),
+        )
+        .unwrap();
+        assert!(with_test_world(&[], |w, _| {
+            let mut world = w.clone();
+            world.player = Some(far);
+            world.player_selection = Some(&selection);
+            let mut kind = (*kind()).clone();
+            kind.species = Species::Wolf;
+            let mut m = Mob::new(1, Arc::new(kind), Vec3::new(0.5, 64.0, 0.5), 0.0);
+            let mut goal = super::Beg {
+                food: Arc::from(vec!["minecraft:bone".to_string()]),
+                ticks: 0,
+                player: None,
+            };
+            let mut lr = crate::health::TestLevel::new(0);
+            let mut events = Vec::new();
+            let mut cx = Cx {
+                w: &world,
+                level: &mut lr.level(),
+                events: &mut events,
+            };
+            assert!(goal.can_use(&mut m, &mut cx));
+        }));
+    }
+
     /// `BegGoal` finds its player with `TargetingConditions.forNonCombat()`,
     /// which never picks a spectator or a dead player.
     #[test]
@@ -2349,6 +2413,7 @@ mod tests {
                     super::Beg {
                         food: Arc::from(vec!["minecraft:bone".to_string()]),
                         ticks: 0,
+                        player: None,
                     },
                 );
                 let mut lr = crate::health::TestLevel::new(0);

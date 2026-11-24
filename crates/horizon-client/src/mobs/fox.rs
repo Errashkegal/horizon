@@ -125,7 +125,7 @@ pub fn can_move(m: &Mob) -> bool {
 }
 /// `EntityReference.getEntity`: the entity a trusted UUID names, in the level.
 fn trusted_who(w: &MobWorld, uuid: [i32; 4]) -> Option<Who> {
-    if w.player.as_ref().is_some_and(|p| p.uuid == uuid) {
+    if w.selected_player().is_some_and(|p| p.uuid == uuid) {
         Some(Who::Player)
     } else {
         w.who_by_uuid(uuid)
@@ -155,7 +155,7 @@ fn can_defend(m: &mut Mob, w: &MobWorld, who: Who) -> bool {
         return false;
     };
     let range = m.attrs.follow_range;
-    let trusted = who == Who::Player && w.player.as_ref().is_some_and(|p| trusts(m, p.uuid));
+    let trusted = who == Who::Player && w.selected_player().is_some_and(|p| trusts(m, p.uuid));
     t.alive
         && t.can_be_seen_as_enemy
         && !(t.is_player && t.creative)

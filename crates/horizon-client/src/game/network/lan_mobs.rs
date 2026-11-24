@@ -1,8 +1,11 @@
-//! Mobs and the guests of an open world. The mob code sees one player
-//! (`MobWorld.player`, `Who::Player`); with guests on, each mob sees the
-//! player vanilla's `Level.getNearestPlayer` would give it, and keeps the
-//! guest it targets until it lets go. What it then does to `Who::Player`
-//! (hits, pushes, fire, its projectiles) runs with that guest swapped in.
+//! Mobs and the guests of an open world. A mob's tick starts with one player
+//! as its own (`MobWorld.player`, `Who::Player`): the player it is bound to,
+//! or the nearest. With guests on, the tick also sees every player of the
+//! level (`mobs/level_players.rs`), as vanilla's goals scan `Level.players()`,
+//! and a goal that picks another one makes them the tick's player; the mob
+//! keeps the guest it targets until it lets go. What it then does to
+//! `Who::Player` (hits, pushes, fire, its projectiles) runs with that guest
+//! swapped in.
 use super::Game;
 use horizon_client::{
     mobs::{Mob, MobEvent, PlayerView, Species, Who},
@@ -23,13 +26,17 @@ pub(super) type GuestViews = Vec<(u32, PlayerView)>;
 /// (`LivingEntity.getLastHurtByMob`), or an angry golem, keeps that guest while
 /// they are still a valid target; otherwise it sees the nearest player
 /// (`TargetingConditions`: alive, neither creative nor spectator), or the
-/// nearest one that is not a spectator if none qualifies.
+/// nearest one that is not a spectator if none qualifies. A player a goal
+/// picked (`MobWorld::see_player`) stays while its hold lasts.
+///
+/// The second value: the mob is bound to that player (an owner, a holder, an
+/// attacker), so its goals don't pick another one.
 pub(super) fn player_for(
     m: &Mob,
     host: Option<&PlayerView>,
     guests: &GuestViews,
     bound: Option<u32>,
-) -> Option<u32> {
+) -> (Option<u32>, bool) {
     // A tame cat reads its owner wherever they are while they sleep, or just
     // woke up (`CatRelaxOnOwnerGoal` uses `getOwner`, not the nearest player).
     if m.species() == Species::Cat
@@ -38,10 +45,10 @@ pub(super) fn player_for(
     {
         let asleep = |v: &PlayerView| v.uuid == owner && (v.sleeping || v.sleep_timer > 0);
         if host.is_some_and(asleep) {
-            return None;
+            return (None, true);
         }
         if let Some((conn, _)) = guests.iter().find(|(_, v)| asleep(v)) {
-            return Some(*conn);
+            return (Some(*conn), true);
         }
     }
     // An iron golem's anger is for the player who hit it (`NeutralMob` keeps
@@ -61,10 +68,10 @@ pub(super) fn player_for(
         && let Some(owner) = m.extra.owner
     {
         if host.is_some_and(|v| v.alive && v.uuid == owner) {
-            return None;
+            return (None, true);
         }
         if let Some((conn, _)) = guests.iter().find(|(_, v)| v.alive && v.uuid == owner) {
-            return Some(*conn);
+            return (Some(*conn), true);
         }
     }
     // A mob on a player's lead follows and measures its rope against the
@@ -73,29 +80,31 @@ pub(super) fn player_for(
         && let Some(holder) = m.extra.leash_player
     {
         if host.is_some_and(|v| v.uuid == holder) {
-            return None;
+            return (None, true);
         }
         if let Some((conn, _)) = guests.iter().find(|(_, v)| v.uuid == holder) {
-            return Some(*conn);
+            return (Some(*conn), true);
         }
     }
     let aimed = m.ai.target == Some(Who::Player);
-    choose(m.position, targeting, aimed, host, guests, bound)
+    let held = m.ai.player_hold > m.age as i32;
+    choose(m.position, targeting, aimed, held, host, guests, bound)
 }
 
 fn choose(
     at: Vec3,
     targeting: bool,
     aimed: bool,
+    held: bool,
     host: Option<&PlayerView>,
     guests: &GuestViews,
     bound: Option<u32>,
-) -> Option<u32> {
+) -> (Option<u32>, bool) {
     let targetable = |v: &PlayerView| v.alive && !v.creative && !v.spectator;
     if aimed {
         match bound {
-            Some(conn) if guests.iter().any(|(c, _)| *c == conn) => return Some(conn),
-            None if host.is_some() => return None,
+            Some(conn) if guests.iter().any(|(c, _)| *c == conn) => return (Some(conn), true),
+            None if host.is_some() => return (None, true),
             _ => {}
         }
     }
@@ -103,7 +112,18 @@ fn choose(
         && let Some(conn) = bound
         && guests.iter().any(|(c, v)| *c == conn && targetable(v))
     {
-        return Some(conn);
+        return (Some(conn), true);
+    }
+    // A goal's or sensor's pick, while its hold lasts and the player is in play.
+    if held {
+        let in_play = |v: &PlayerView| v.alive && !v.spectator;
+        match bound {
+            Some(conn) if guests.iter().any(|(c, v)| *c == conn && in_play(v)) => {
+                return (Some(conn), false);
+            }
+            None if host.is_some_and(in_play) => return (None, false),
+            _ => {}
+        }
     }
     let d = |v: &PlayerView| at.distance_squared(v.position);
     let nearest = |ok: &dyn Fn(&PlayerView) -> bool| {
@@ -115,9 +135,10 @@ fn choose(
         }
         best
     };
-    nearest(&targetable)
+    let conn = nearest(&targetable)
         .or_else(|| nearest(&|v: &PlayerView| v.alive && !v.spectator))
-        .and_then(|(conn, _)| conn)
+        .and_then(|(conn, _)| conn);
+    (conn, false)
 }
 
 /// The events of a mob's tick that act on the player it sees.
@@ -693,19 +714,37 @@ mod tests {
         let host = view(10.0, false);
         let guests = vec![(7, view(3.0, false)), (8, view(-5.0, false))];
         assert_eq!(
-            choose(MOB, false, false, Some(&host), &guests, None),
+            choose(MOB, false, false, false, Some(&host), &guests, None).0,
             Some(7)
         );
         // A creative guest is passed over for the host further away.
         let guests = vec![(7, view(3.0, true))];
-        assert_eq!(choose(MOB, false, false, Some(&host), &guests, None), None);
+        assert_eq!(choose(MOB, false, false, false, Some(&host), &guests, None).0, None);
         // Nobody targetable: the nearest one is still seen.
         let host = view(10.0, true);
         assert_eq!(
-            choose(MOB, false, false, Some(&host), &guests, None),
+            choose(MOB, false, false, false, Some(&host), &guests, None).0,
             Some(7)
         );
-        assert_eq!(choose(MOB, false, false, None, &Vec::new(), None), None);
+        assert_eq!(choose(MOB, false, false, false, None, &Vec::new(), None).0, None);
+    }
+
+    /// A goal's or sensor's choice of player holds for its next ticks, over a
+    /// nearer one; not once that player stops being in play.
+    #[test]
+    fn a_held_player_stays_the_tick_player() {
+        let host = view(1.0, false);
+        let guests = vec![(7, view(12.0, false))];
+        assert_eq!(
+            choose(MOB, false, false, true, Some(&host), &guests, Some(7)),
+            (Some(7), false)
+        );
+        let mut gone = view(12.0, false);
+        gone.spectator = true;
+        assert_eq!(
+            choose(MOB, false, false, true, Some(&host), &vec![(7, gone)], Some(7)).0,
+            None
+        );
     }
 
     #[test]
@@ -713,19 +752,19 @@ mod tests {
         let host = view(1.0, false);
         let guests = vec![(7, view(12.0, false))];
         assert_eq!(
-            choose(MOB, true, true, Some(&host), &guests, Some(7)),
+            choose(MOB, true, true, false, Some(&host), &guests, Some(7)).0,
             Some(7)
         );
         // Gone creative while only recently hurt by them: the mob looks again.
         let guests = vec![(7, view(12.0, true))];
         assert_eq!(
-            choose(MOB, true, false, Some(&host), &guests, Some(7)),
+            choose(MOB, true, false, false, Some(&host), &guests, Some(7)).0,
             None
         );
         // Without a target the nearest player wins.
         let guests = vec![(7, view(12.0, false))];
         assert_eq!(
-            choose(MOB, false, false, Some(&host), &guests, Some(7)),
+            choose(MOB, false, false, false, Some(&host), &guests, Some(7)).0,
             None
         );
     }
@@ -744,19 +783,19 @@ mod tests {
             host.alive = alive;
             host.spectator = spectator;
             // The host it targets: kept, not swapped for the guest.
-            assert_eq!(choose(MOB, true, true, Some(&host), &guests, None), None);
+            assert_eq!(choose(MOB, true, true, false, Some(&host), &guests, None).0, None);
             // A targeted guest in the same state: kept too.
             let mut guest = host.clone();
             guest.position = Vec3::new(18.0, 64.0, 0.0);
             let near = view(2.0, false);
             assert_eq!(
-                choose(MOB, true, true, Some(&near), &vec![(7, guest)], Some(7)),
+                choose(MOB, true, true, false, Some(&near), &vec![(7, guest)], Some(7)).0,
                 Some(7)
             );
         }
         // A targeted guest who left: the mob looks again.
         assert_eq!(
-            choose(MOB, true, true, Some(&view(2.0, false)), &guests, Some(9)),
+            choose(MOB, true, true, false, Some(&view(2.0, false)), &guests, Some(9)).0,
             None
         );
     }
@@ -770,7 +809,7 @@ mod tests {
         let ticks = |host: &PlayerView, rounds: &[GuestViews], start: Option<u32>| {
             let mut bound = start;
             for guests in rounds {
-                bound = choose(MOB, true, true, Some(host), guests, bound);
+                bound = choose(MOB, true, true, false, Some(host), guests, bound).0;
                 let order: Vec<u32> = guests.iter().map(|g| g.0).collect();
                 assert_eq!(bound, start, "with guests {order:?}");
             }
@@ -806,9 +845,9 @@ mod tests {
         cow.extra.leash = Some(horizon_client::mobs::leash::Holder::Player);
         cow.extra.leash_player = Some(holder.uuid);
         let guests = vec![(7, holder.clone()), (8, nearby.clone())];
-        assert_eq!(player_for(&cow, None, &guests, None), Some(7));
+        assert_eq!(player_for(&cow, None, &guests, None).0, Some(7));
         assert_eq!(
-            player_for(&cow, Some(&holder), &vec![(8, nearby)], None),
+            player_for(&cow, Some(&holder), &vec![(8, nearby)], None).0,
             None
         );
     }
@@ -839,11 +878,11 @@ mod tests {
         golem.extra.angry_at = Some(Who::Player);
         // The attacker (conn 7) ran off; a bystander (conn 8) is nearer.
         let guests = vec![(7, view(30.0, false)), (8, view(3.0, false))];
-        assert_eq!(player_for(&golem, None, &guests, Some(7)), Some(7));
+        assert_eq!(player_for(&golem, None, &guests, Some(7)).0, Some(7));
         // Calm again (`stopBeingAngry`): the nearest player is seen.
         golem.extra.anger = 0;
         golem.extra.angry_at = None;
-        assert_eq!(player_for(&golem, None, &guests, Some(7)), Some(8));
+        assert_eq!(player_for(&golem, None, &guests, Some(7)).0, Some(8));
     }
 }
 
