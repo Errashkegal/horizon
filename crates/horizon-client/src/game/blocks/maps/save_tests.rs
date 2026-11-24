@@ -85,7 +85,9 @@ fn json_tag(json: &serde_json::Value) -> Tag {
         serde_json::Value::String(s) => Tag::String(s.as_str().into()),
         serde_json::Value::Bool(b) => Tag::Byte(i8::from(*b)),
         serde_json::Value::Number(n) => Tag::Int(n.as_i64().unwrap() as i32),
-        serde_json::Value::Object(o) => Tag::compound(o.iter().map(|(k, v)| (k.as_str(), json_tag(v)))),
+        serde_json::Value::Object(o) => {
+            Tag::compound(o.iter().map(|(k, v)| (k.as_str(), json_tag(v))))
+        }
         other => panic!("unexpected case value: {other}"),
     }
 }
@@ -107,8 +109,10 @@ fn a_banner_marker_keeps_a_component_name() {
         ])
     };
     let mut map = MapData::fresh(0.0, 0.0, 0, "minecraft:overworld");
-    map.banners.push(MapBanner::from_nbt(&banner(Tag::Int(5))).unwrap());
-    map.banners.push(MapBanner::from_nbt(&banner(name.clone())).unwrap());
+    map.banners
+        .push(MapBanner::from_nbt(&banner(Tag::Int(5))).unwrap());
+    map.banners
+        .push(MapBanner::from_nbt(&banner(name.clone())).unwrap());
     map.banners[0].pos = [8, 70, -11];
     let loaded = MapData::from_nbt(&map.to_nbt()).unwrap();
     assert_eq!(loaded.banners[0].name, None, "an int is no component");
