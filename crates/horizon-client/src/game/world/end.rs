@@ -897,9 +897,11 @@ impl Game<'_> {
 
     /// Every chunk under the gateway's 3×3 footprint is loaded.
     fn gateway_chunks_loaded(&self, pos: [i32; 3]) -> bool {
-        [-1, 1]
-            .into_iter()
-            .all(|dx| [-1, 1].into_iter().all(|dz| self.world.loaded(pos[0] + dx, pos[2] + dz)))
+        [-1, 1].into_iter().all(|dx| {
+            [-1, 1]
+                .into_iter()
+                .all(|dz| self.world.loaded(pos[0] + dx, pos[2] + dz))
+        })
     }
 
     /// EndPodiumFeature(active).place at `origin` (the portal level).
