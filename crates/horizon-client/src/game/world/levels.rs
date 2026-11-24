@@ -34,7 +34,7 @@ use horizon_client::{
     save::SaveDir,
     streaming::Streaming,
     tick_chunk_membership::TickChunkMembership,
-    ticket_levels::{ChunkTickets, PortalTicket},
+    ticket_levels::ChunkTickets,
     vanillagen::VanillaTerrain,
     world::World,
 };
@@ -1610,9 +1610,9 @@ impl Game<'_> {
                     // A pending portal arrival keeps its destination level
                     // running so it can land and tick (the portal ticket).
                     || !self.arrival_chunks(*d).is_empty()
-                    // A portal ticket keeps its dimension active
+                    // A portal or ender pearl ticket keeps its dimension active
                     // (`TicketType.shouldKeepDimensionActive`).
-                    || !self.portal_tickets_in(*d).is_empty()
+                    || self.timed_tickets_hold(*d)
                     // So does a viewed `Ticking` area (arismoko/horizon#3716), for its chunks only.
                     || self.viewed_level(*d) == Some(true)
                     // A reset's spawn search runs in the Overworld's turn, whoever else is playing.
@@ -1625,19 +1625,36 @@ impl Game<'_> {
         dims
     }
 
-    /// The portal tickets of `dim`'s level (`placePortalTicket`, or saved).
-    pub(super) fn portal_tickets_in(&self, dim: Dim) -> &[PortalTicket] {
+    /// Whether `dim`'s level holds a portal ticket (`placePortalTicket`, or
+    /// saved) or an ender pearl one (`placeEnderPearlTicket`).
+    pub(super) fn timed_tickets_hold(&self, dim: Dim) -> bool {
         if dim == self.dim {
-            self.tickets.portal_tickets()
+            self.tickets.keeps_dimension_active()
         } else {
             self.levels
                 .parked
                 .get(&dim)
-                .map_or(&[], |p| p.tickets.portal_tickets())
+                .is_some_and(|p| p.tickets.keeps_dimension_active())
         }
     }
 
-    /// The areas the level in place's portal tickets keep streamed: around each
+    /// The parked levels that hold a projectile `of` matches.
+    pub(super) fn parked_levels_with_projectile(
+        &self,
+        of: impl Fn(&horizon_client::projectiles::Projectile) -> bool,
+    ) -> Vec<Dim> {
+        let mut dims: Vec<Dim> = self
+            .levels
+            .parked
+            .iter()
+            .filter(|(_, p)| p.projectiles.iter().any(&of))
+            .map(|(d, _)| *d)
+            .collect();
+        dims.sort_by_key(|d| d.id());
+        dims
+    }
+
+    /// The areas the level in place's portal and ender pearl tickets keep streamed: around each
     /// exit its block-ticking chunks and their neighbours, the ring vanilla
     /// keeps `FULL` (level 33), so the outer block-ticking ring is a ticking
     /// chunk too; and at least the chunks its expiry waits for
@@ -1645,8 +1662,7 @@ impl Game<'_> {
     pub(super) fn portal_ticket_areas(&self) -> Vec<((i32, i32), i32)> {
         let block_ticking = i32::from(horizon_client::ticket_levels::BLOCK_TICKING);
         self.tickets
-            .portal_tickets()
-            .iter()
+            .timed_tickets()
             .map(|t| (t.chunk, (block_ticking - t.level).max(1)))
             .collect()
     }
