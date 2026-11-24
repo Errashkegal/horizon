@@ -3507,7 +3507,10 @@ pub(crate) mod tests {
             let mut menu = Menu::new(Kind::Furnace("smelting"));
             menu.set_slot(env, 2, stack("iron_ingot", 64));
             menu.click(env, 2, 0, Input::Pickup).unwrap();
-            assert_eq!(menu.crafted_counts, [(Arc::<str>::from("minecraft:iron_ingot"), 64)]);
+            assert_eq!(
+                menu.crafted_counts,
+                [(Arc::<str>::from("minecraft:iron_ingot"), 64)]
+            );
 
             let mut menu = Menu::new(Kind::Furnace("smelting"));
             menu.set_slot(env, 2, stack("iron_ingot", 64));
