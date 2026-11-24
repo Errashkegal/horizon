@@ -38,8 +38,8 @@ impl Game<'_> {
             for g in host.hub.guests.iter() {
                 // Player.isPushable: alive, not a spectator, and not on a ladder or vine
                 // (`Player.onClimbable` is false while flying).
-                let climbing = !g.abilities.flying
-                    && g.motion.as_ref().is_some_and(|m| m.on_climbable);
+                let climbing =
+                    !g.abilities.flying && g.motion.as_ref().is_some_and(|m| m.on_climbable);
                 if Some(g.conn) != self.lan_acting
                     && host.hub.here(g)
                     && g.loaded
@@ -86,4 +86,3 @@ impl Game<'_> {
         }
     }
 }
-
