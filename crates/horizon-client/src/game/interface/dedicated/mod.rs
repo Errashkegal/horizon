@@ -530,12 +530,7 @@ pub(super) fn preflight(options: &mut Options) -> Result<bool> {
     for argument in crate::entry::dedicated_arguments::parse(&args) {
         let (name, value) = argument?;
         match name {
-            "nogui"
-            | "demo"
-            | "bonusChest"
-            | "safeMode"
-            | "jfrProfile"
-            | "game-tests" => {}
+            "nogui" | "demo" | "bonusChest" | "safeMode" | "jfrProfile" | "game-tests" => {}
             "forceUpgrade" => force = true,
             "eraseCache" => erase_cache = true,
             "recreateRegionFiles" => recreate_region_files = true,
@@ -2485,10 +2480,12 @@ impl Game<'_> {
             let parse = dispatcher.parse(line, &g.ui.registries);
             match parse.executable() {
                 Ok((ctx, _)) => match ctx.get("message") {
-                    Some(horizon_client::command::Arg::Str(s)) => {
-                        Ok(g.expand_selectors(s).plain())
-                    }
-                    _ => Ok(line.split_whitespace().skip(1).collect::<Vec<_>>().join(" ")),
+                    Some(horizon_client::command::Arg::Str(s)) => Ok(g.expand_selectors(s).plain()),
+                    _ => Ok(line
+                        .split_whitespace()
+                        .skip(1)
+                        .collect::<Vec<_>>()
+                        .join(" ")),
                 },
                 Err(e) => {
                     g.chat_capture = Some(Vec::new());
@@ -3539,9 +3536,13 @@ mod console_source_tests {
         game.block_ticks
             .add_empty_chunk(ChunkPos::new(0, 0))
             .unwrap();
-        assert_eq!(game.console_say_message("say hello"), Ok("hello".to_owned()));
         assert_eq!(
-            game.console_say_message("say hello @s").map(|m| m.trim_end().to_owned()),
+            game.console_say_message("say hello"),
+            Ok("hello".to_owned())
+        );
+        assert_eq!(
+            game.console_say_message("say hello @s")
+                .map(|m| m.trim_end().to_owned()),
             Ok("hello".to_owned())
         );
         let (ok, _) = console(&mut game, "summon pig 0 80 0 {NoAI:1b}");
@@ -3572,7 +3573,8 @@ mod force_upgrade_tests {
     /// DataVersion before the server starts, with `Main.forceUpgrade`'s log lines.
     #[test]
     fn force_upgrade_rewrites_old_chunks_before_the_server_starts() {
-        let dir = std::env::temp_dir().join(format!("horizon-force-upgrade-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("horizon-force-upgrade-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         horizon_client::save::write_dat(
@@ -3593,7 +3595,8 @@ mod force_upgrade_tests {
                 ("Entities", Tag::List(vec![])),
             ]),
         };
-        let record = ChunkRecord::from_nbt(&chunk, Compression::Zlib, 1, Limits::default()).unwrap();
+        let record =
+            ChunkRecord::from_nbt(&chunk, Compression::Zlib, 1, Limits::default()).unwrap();
         RegionFile::open_writable(&file, true)
             .unwrap()
             .write(ChunkPos::new(0, 0), &record)
@@ -3615,6 +3618,9 @@ mod force_upgrade_tests {
             saved.get("DataVersion"),
             Some(&Tag::Int(horizon_world::DATA_VERSION))
         );
-        assert_eq!(lines.first().map(String::as_str), Some("Forcing world upgrade!"));
+        assert_eq!(
+            lines.first().map(String::as_str),
+            Some("Forcing world upgrade!")
+        );
     }
 }
