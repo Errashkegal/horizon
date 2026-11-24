@@ -2720,11 +2720,11 @@ fn usable_equipment_slot(stand: &ArmorStand, wanted: usize) -> usize {
 #[path = "armor_stands/burn_drop_tests.rs"]
 mod burn_drop_tests;
 #[cfg(test)]
-#[path = "armor_stands/swap_tests.rs"]
-mod swap_tests;
-#[cfg(test)]
 #[path = "armor_stands/hit_event_tests.rs"]
 mod hit_event_tests;
+#[cfg(test)]
+#[path = "armor_stands/swap_tests.rs"]
+mod swap_tests;
 #[cfg(test)]
 mod push_tests {
     use super::super::minecarts::{CartKind, Minecart};
