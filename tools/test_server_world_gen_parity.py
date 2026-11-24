@@ -111,7 +111,7 @@ def structure_chunks(world):
 def bonus_chests(world):
     """How many chests in the saved overworld chunks hold the spawn bonus chest's loot table."""
     count = 0
-    for region in sorted((world / 'region').glob('*.mca')):
+    for region in sorted((world / 'dimensions/minecraft/overworld/region').glob('*.mca')):
         for chunk in anvil_dump.region_chunks(region).values():
             for entity in anvil_dump.plain(chunk, True).get('block_entities', []):
                 count += entity.get('id') == 'minecraft:chest' and entity.get('LootTable') == BONUS_LOOT
