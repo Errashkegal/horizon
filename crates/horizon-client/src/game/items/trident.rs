@@ -574,7 +574,10 @@ impl Game<'_> {
                 let to = t.position;
                 self.entity_section_step(t.id, [from.x, from.y, from.z], [to.x, to.y, to.z]);
                 if t.returning == 0 {
-                    self.audio.play(
+                    // `ThrownTrident.tick`: `playSound(TRIDENT_RETURN, 10, 1)`, the
+                    // trident's own `getSoundSource()`: NEUTRAL, not PLAYERS.
+                    self.audio.play_on(
+                        SoundSource::Neutral.index(),
                         "minecraft:item.trident.return",
                         Some([t.position.x, t.position.y, t.position.z]),
                         10.0,
@@ -903,7 +906,10 @@ impl Game<'_> {
                             Some(Who::Player),
                             [t.position.x, t.position.y, t.position.z],
                         );
-                        self.audio.play(
+                        // `ThrownTrident.onHitEntity`: `playSound(TRIDENT_HIT, 1, 1)`
+                        // on the trident's NEUTRAL source.
+                        self.audio.play_on(
+                            SoundSource::Neutral.index(),
                             "minecraft:item.trident.hit",
                             Some([t.position.x, t.position.y, t.position.z]),
                             1.0,

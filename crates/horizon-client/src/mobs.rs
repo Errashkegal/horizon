@@ -4308,8 +4308,14 @@ impl Mob {
                 let pitch = self.voice_pitch();
                 if !self.silent {
                     let at = [self.position.x, self.position.y, self.position.z];
-                    self.outbox
-                        .push(MobEvent::Sound(sound, at, ai::sound_volume(self), pitch));
+                    let volume = ai::sound_volume(self);
+                    // `makeSound` plays on the mob's own source: the armor's
+                    // `item.*` sound stays on Friendly Creatures.
+                    self.outbox.push(if absorbed {
+                        MobEvent::SourcedSound(sound, self.sound_source(), at, volume, pitch)
+                    } else {
+                        MobEvent::Sound(sound, at, volume, pitch)
+                    });
                 }
             }
             // playSecondaryHurtSound: a thorns hit sounds where the mob
