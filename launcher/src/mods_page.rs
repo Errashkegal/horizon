@@ -308,7 +308,7 @@ impl Mods {
             page: 0,
             total: None,
             next_offset: None,
-            auto_scan: false,
+            auto_scan: true,
             error: None,
             error_details: false,
             installed: Vec::new(),
@@ -491,7 +491,7 @@ impl Mods {
         self.page = 0;
         self.total = None;
         self.next_offset = None;
-        self.auto_scan = false;
+        self.auto_scan = true;
         self.results.clear();
         self.results_list.reset();
     }
