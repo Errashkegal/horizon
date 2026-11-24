@@ -298,7 +298,11 @@ impl Tasks {
     }
 
     /// A command on its way from `origin` to `targets`: kept while some task holds it.
-    pub(super) fn spread(&self, origin: RegionId, targets: Vec<RegionId>) -> std::sync::Arc<Spread> {
+    pub(super) fn spread(
+        &self,
+        origin: RegionId,
+        targets: Vec<RegionId>,
+    ) -> std::sync::Arc<Spread> {
         let spread = std::sync::Arc::new(Spread {
             origin,
             targets,
@@ -315,9 +319,9 @@ impl Tasks {
     pub(super) fn merge_would_repeat(&self, a: RegionId, b: RegionId) -> bool {
         let mut all = lock(&self.spreads);
         all.retain(|w| w.strong_count() > 0);
-        all.iter().filter_map(std::sync::Weak::upgrade).any(|s| {
-            (s.has_run(a) && s.waits_in(b)) || (s.has_run(b) && s.waits_in(a))
-        })
+        all.iter()
+            .filter_map(std::sync::Weak::upgrade)
+            .any(|s| (s.has_run(a) && s.waits_in(b)) || (s.has_run(b) && s.waits_in(a)))
     }
 
     /// The map of the level `dim`'s regions (None: its regions are home, or it has none).

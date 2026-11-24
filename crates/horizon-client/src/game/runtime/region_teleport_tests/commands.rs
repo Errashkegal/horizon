@@ -5,13 +5,16 @@ use super::*;
 /// The block at `(x, y, z)` of the game that holds the player `name` (their region's).
 fn block_near(game: &mut Game<'_>, name: &str, at: [i32; 3]) -> Option<String> {
     in_region(game, name, |w| {
-        w.world.chunks.contains_key(&(at[0] >> 4, at[2] >> 4)).then(|| {
-            w.res
-                .facts()
-                .get(w.world.block(at[0], at[1], at[2]))
-                .name
-                .to_string()
-        })
+        w.world
+            .chunks
+            .contains_key(&(at[0] >> 4, at[2] >> 4))
+            .then(|| {
+                w.res
+                    .facts()
+                    .get(w.world.block(at[0], at[1], at[2]))
+                    .name
+                    .to_string()
+            })
     })
     .flatten()
 }
@@ -119,20 +122,30 @@ fn commands_on_blocks_scores_and_functions_run_where_they_belong_with_no_landing
     let delta_end = [100.5, 70.0, 100.5];
     delta.command("execute in minecraft:the_end run tp @s 100.5 70 100.5");
     // Delta alone in the End stays on the server thread's game, which holds that level.
-    until(&mut game, "three regions of the Overworld, Delta in the End", 300, |g| {
-        regions_of(g, Dim::Overworld) == 3
-            && bots[..3]
-                .iter()
-                .all(|b| find(g, b.name).is_some_and(|h| h.region.is_some()))
-            && find(g, "Delta").is_some_and(|d| {
-                d.dimension == Dim::End.id() && is(Some(d.position), delta_end)
-            })
-    });
+    until(
+        &mut game,
+        "three regions of the Overworld, Delta in the End",
+        300,
+        |g| {
+            regions_of(g, Dim::Overworld) == 3
+                && bots[..3]
+                    .iter()
+                    .all(|b| find(g, b.name).is_some_and(|h| h.region.is_some()))
+                && find(g, "Delta").is_some_and(|d| {
+                    d.dimension == Dim::End.id() && is(Some(d.position), delta_end)
+                })
+        },
+    );
     // Each region has the ground its player stands on.
-    until(&mut game, "Bravo's and Charlie's ground in their regions", 180, |g| {
-        block_near(g, "Bravo", [4800, yi, 5]).is_some()
-            && block_near(g, "Charlie", [-4801, yi, 4800]).is_some()
-    });
+    until(
+        &mut game,
+        "Bravo's and Charlie's ground in their regions",
+        180,
+        |g| {
+            block_near(g, "Bravo", [4800, yi, 5]).is_some()
+                && block_near(g, "Charlie", [-4801, yi, 4800]).is_some()
+        },
+    );
     let base = connection_landings(&game);
 
     // A block on Bravo's ground, typed by Alpha at the spawn: Bravo's region places it.
@@ -174,19 +187,27 @@ fn commands_on_blocks_scores_and_functions_run_where_they_belong_with_no_landing
     });
     // The console's block on Bravo's ground goes to Bravo's region too.
     game.console_run_line(&format!("setblock 4802 {yi} 6 minecraft:diamond_block"));
-    until(&mut game, "the console's block in Bravo's region", 180, |g| {
-        block_near(g, "Bravo", [4802, yi, 6]).as_deref() == Some("minecraft:diamond_block")
-    });
+    until(
+        &mut game,
+        "the console's block in Bravo's region",
+        180,
+        |g| block_near(g, "Bravo", [4802, yi, 6]).as_deref() == Some("minecraft:diamond_block"),
+    );
 
     // The scoreboard and storage are the global tick's: a region's player changes the region's copy, and the
     // change reaches the server's.
     alpha.command("scoreboard objectives add pts dummy");
     alpha.command("scoreboard players set Bravo pts 7");
     alpha.command("data modify storage regions:test v set value 3");
-    until(&mut game, "the score and the storage on the server", 180, |g| {
-        g.score.board.score("Bravo", "pts").map(|s| s.value) == Some(7)
-            && g.run_command_quietly("execute if data storage regions:test {v:3}")
-    });
+    until(
+        &mut game,
+        "the score and the storage on the server",
+        180,
+        |g| {
+            g.score.board.score("Bravo", "pts").map(|s| s.value) == Some(7)
+                && g.run_command_quietly("execute if data storage regions:test {v:3}")
+        },
+    );
 
     // Picks among every region's players: `@p` from a place on Bravo's ground finds Bravo, the two furthest from
     // Alpha are Charlie and Bravo (Delta in the End is near the spawn's x and z).
@@ -202,7 +223,11 @@ fn commands_on_blocks_scores_and_functions_run_where_they_belong_with_no_landing
         ("Alpha", "minecraft:apple"),
         ("Charlie", "minecraft:diamond"),
     ] {
-        assert_eq!(carried(&mut game, name, item), 0, "{name} was not picked for {item}");
+        assert_eq!(
+            carried(&mut game, name, item),
+            0,
+            "{name} was not picked for {item}"
+        );
     }
     // `execute store` adds up what every region did: four players, in three regions and the server's End.
     alpha.command("execute store result score #given pts run give @a minecraft:stick 1");
@@ -237,20 +262,33 @@ fn commands_on_blocks_scores_and_functions_run_where_they_belong_with_no_landing
     game.console_run_line(&format!(
         "setblock 2 {yi} 2 minecraft:command_block{{auto:1b,Command:\"setblock 4806 {yi} 5 minecraft:copper_block\"}}"
     ));
-    until(&mut game, "the tick function's and the command block's blocks", 180, |g| {
-        block_near(g, "Bravo", [4805, yi, 5]).as_deref() == Some("minecraft:redstone_block")
-            && block_near(g, "Bravo", [4806, yi, 5]).as_deref() == Some("minecraft:copper_block")
-    });
+    until(
+        &mut game,
+        "the tick function's and the command block's blocks",
+        180,
+        |g| {
+            block_near(g, "Bravo", [4805, yi, 5]).as_deref() == Some("minecraft:redstone_block")
+                && block_near(g, "Bravo", [4806, yi, 5]).as_deref()
+                    == Some("minecraft:copper_block")
+        },
+    );
 
     // A function typed in Alpha's region: its teleport finds Bravo in another region, its block goes to Bravo's
     // ground and its score to the server's scoreboard.
     alpha.command("function regions:trip");
-    until(&mut game, "the function's trip, block and score", 240, |g| {
-        let (a, b) = (find(g, "Alpha"), find(g, "Bravo"));
-        a.zip(b).is_some_and(|(a, b)| is(Some(a.position), bravo_at) && a.region == b.region)
-            && block_near(g, "Bravo", [4803, yi, 5]).as_deref() == Some("minecraft:emerald_block")
-            && g.score.board.score("Alpha", "pts").map(|s| s.value) == Some(1)
-    });
+    until(
+        &mut game,
+        "the function's trip, block and score",
+        240,
+        |g| {
+            let (a, b) = (find(g, "Alpha"), find(g, "Bravo"));
+            a.zip(b)
+                .is_some_and(|(a, b)| is(Some(a.position), bravo_at) && a.region == b.region)
+                && block_near(g, "Bravo", [4803, yi, 5]).as_deref()
+                    == Some("minecraft:emerald_block")
+                && g.score.board.score("Alpha", "pts").map(|s| s.value) == Some(1)
+        },
+    );
 
     // `@a` as a score holder counts the players of every region and level.
     alpha.command("scoreboard players add @a pts 5");

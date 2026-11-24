@@ -5896,14 +5896,16 @@ impl Hub {
 
     pub fn set_nickname(&mut self, uuid: u128, nickname: Option<String>) {
         let shared = nickname.clone();
-        self.lan.shared.change_names(self.hub_number, uuid, |n| match shared {
-            Some(s) => {
-                n.nicknames.insert(uuid, s);
-            }
-            None => {
-                n.nicknames.remove(&uuid);
-            }
-        });
+        self.lan
+            .shared
+            .change_names(self.hub_number, uuid, |n| match shared {
+                Some(s) => {
+                    n.nicknames.insert(uuid, s);
+                }
+                None => {
+                    n.nicknames.remove(&uuid);
+                }
+            });
         match nickname {
             Some(n) => self.nicknames.insert(uuid, n),
             None => self.nicknames.remove(&uuid),
@@ -5970,14 +5972,16 @@ impl Hub {
     /// Hides `uuid` from the players below `level` (None: shows them again), for every hub of the server: this
     /// hub's lists follow at its tick (`sync_hidden`), the others' at theirs (`sync_shared_names`).
     pub fn set_hidden(&mut self, uuid: u128, level: Option<u8>) {
-        self.lan.shared.change_names(self.hub_number, uuid, |n| match level {
-            Some(l) => {
-                n.hidden.insert(uuid, l);
-            }
-            None => {
-                n.hidden.remove(&uuid);
-            }
-        });
+        self.lan
+            .shared
+            .change_names(self.hub_number, uuid, |n| match level {
+                Some(l) => {
+                    n.hidden.insert(uuid, l);
+                }
+                None => {
+                    n.hidden.remove(&uuid);
+                }
+            });
         match level {
             Some(level) => self.hidden.insert(uuid, level),
             None => self.hidden.remove(&uuid),
@@ -6156,14 +6160,16 @@ impl Hub {
     /// (`ClientboundPlayerInfoUpdatePacket` `UPDATE_DISPLAY_NAME`) and kept for a rejoin.
     pub fn set_list_name(&mut self, uuid: u128, name: Option<crate::text::Text>) {
         let shared = name.clone();
-        self.lan.shared.change_names(self.hub_number, uuid, |n| match shared {
-            Some(s) => {
-                n.list_names.insert(uuid, s);
-            }
-            None => {
-                n.list_names.remove(&uuid);
-            }
-        });
+        self.lan
+            .shared
+            .change_names(self.hub_number, uuid, |n| match shared {
+                Some(s) => {
+                    n.list_names.insert(uuid, s);
+                }
+                None => {
+                    n.list_names.remove(&uuid);
+                }
+            });
         match name {
             Some(name) => self.list_names.insert(uuid, name),
             None => self.list_names.remove(&uuid),

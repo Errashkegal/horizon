@@ -177,8 +177,12 @@ impl Bot {
                             .scores
                             .push((p.owner, p.objective, p.score))
                     }
-                    C::SetObjective(p) if p.method == 0 => s.lock().unwrap().objectives.push(p.name),
-                    C::SetPlayerTeam(p) => s.lock().unwrap().teams.push((p.name, p.method, p.players)),
+                    C::SetObjective(p) if p.method == 0 => {
+                        s.lock().unwrap().objectives.push(p.name)
+                    }
+                    C::SetPlayerTeam(p) => {
+                        s.lock().unwrap().teams.push((p.name, p.method, p.players))
+                    }
                     C::ChangeDifficulty(p) => s.lock().unwrap().difficulty = Some(p.difficulty),
                     C::PlayerCombatKill(_) => s.lock().unwrap().deaths += 1,
                     C::PlayerPosition(p) => {
@@ -220,15 +224,18 @@ impl Bot {
                         let mut seen = s.lock().unwrap();
                         match b.action {
                             A::Add { name, .. } => {
-                                seen.bars.push((b.id, vec![readable(&format!("{name:?}"))], false))
+                                seen.bars
+                                    .push((b.id, vec![readable(&format!("{name:?}"))], false))
                             }
                             A::UpdateName { name } => {
-                                if let Some(bar) = seen.bars.iter_mut().rev().find(|x| x.0 == b.id) {
+                                if let Some(bar) = seen.bars.iter_mut().rev().find(|x| x.0 == b.id)
+                                {
                                     bar.1.push(readable(&format!("{name:?}")));
                                 }
                             }
                             A::Remove => {
-                                if let Some(bar) = seen.bars.iter_mut().rev().find(|x| x.0 == b.id) {
+                                if let Some(bar) = seen.bars.iter_mut().rev().find(|x| x.0 == b.id)
+                                {
                                     bar.2 = true;
                                 }
                             }
@@ -2140,7 +2147,10 @@ fn raid_bars(bot: &Bot) -> Vec<(Vec<String>, bool)> {
         .unwrap()
         .bars
         .iter()
-        .filter(|b| b.1.first().is_some_and(|t| t.contains("event.minecraft.raid")))
+        .filter(|b| {
+            b.1.first()
+                .is_some_and(|t| t.contains("event.minecraft.raid"))
+        })
         .map(|b| (b.1.clone(), b.2))
         .collect()
 }
@@ -2163,14 +2173,27 @@ fn a_raid_runs_its_waves_and_its_bar_in_the_region_of_its_village_with_no_landin
     // A village by Bravo: a bed a villager claims.
     let started = in_region(&mut game, "Bravo", |w| {
         for line in [
-            format!("setblock {} {by} {} minecraft:white_bed[part=foot,facing=north]", bx + 2, bz + 2),
-            format!("setblock {} {by} {} minecraft:white_bed[part=head,facing=north]", bx + 2, bz + 1),
+            format!(
+                "setblock {} {by} {} minecraft:white_bed[part=foot,facing=north]",
+                bx + 2,
+                bz + 2
+            ),
+            format!(
+                "setblock {} {by} {} minecraft:white_bed[part=head,facing=north]",
+                bx + 2,
+                bz + 1
+            ),
         ] {
             assert!(w.native_run_command_with_output(&line).success, "{line}");
         }
         let at = [f64::from(bx) + 3.5, f64::from(by), f64::from(bz) + 2.5];
         let id = w
-            .spawn_mob("minecraft:villager", at, true, crate::game::creatures::SpawnSite::Plain)
+            .spawn_mob(
+                "minecraft:villager",
+                at,
+                true,
+                crate::game::creatures::SpawnSite::Plain,
+            )
             .expect("a villager");
         let v = w.mobs.iter_mut().find(|m| m.id == id).unwrap();
         v.no_ai = true;
@@ -2223,9 +2246,11 @@ fn a_raid_runs_its_waves_and_its_bar_in_the_region_of_its_village_with_no_landin
     );
     // The bar: shown to Bravo with the raid's titles up to its victory, never to Alpha in the other region.
     until(&mut game, "the victory on Bravo's bar", 60, |_| {
-        raid_bars(&bots[1])
-            .iter()
-            .any(|(titles, _)| titles.iter().any(|t| t.contains("event.minecraft.raid.victory")))
+        raid_bars(&bots[1]).iter().any(|(titles, _)| {
+            titles
+                .iter()
+                .any(|t| t.contains("event.minecraft.raid.victory"))
+        })
     });
     let bars = raid_bars(&bots[1]);
     assert!(
@@ -2270,7 +2295,9 @@ fn the_dragon_fight_runs_in_the_region_that_holds_the_island_with_no_landing() {
         })
     });
     until(&mut game, "the dragon in Bravo's region", 300, |g| {
-        in_region(g, "Bravo", |w| w.holds_fight() && w.dragon.as_ref().is_some()) == Some(true)
+        in_region(g, "Bravo", |w| {
+            w.holds_fight() && w.dragon.as_ref().is_some()
+        }) == Some(true)
     });
     let base = connection_landings(&game);
     let elsewhere = in_region(&mut game, "Charlie", |w| {
@@ -2283,7 +2310,9 @@ fn the_dragon_fight_runs_in_the_region_that_holds_the_island_with_no_landing() {
     };
     let start = at(&mut game).unwrap();
     until(&mut game, "the dragon flying", 60, |g| {
-        at(g).is_some_and(|p| (p.x - start.x).abs() + (p.y - start.y).abs() + (p.z - start.z).abs() > 2.0)
+        at(g).is_some_and(|p| {
+            (p.x - start.x).abs() + (p.y - start.y).abs() + (p.z - start.z).abs() > 2.0
+        })
     });
     until(&mut game, "the dragon's bar on Bravo", 60, |_| {
         bots[1].seen.lock().unwrap().bars.iter().any(|b| {
@@ -2298,11 +2327,14 @@ fn the_dragon_fight_runs_in_the_region_that_holds_the_island_with_no_landing() {
     });
     assert_eq!(killed, Some(true));
     until(&mut game, "the fight won in Bravo's region", 120, |g| {
-        in_region(g, "Bravo", |w| w.fight.killed && w.dragon.as_ref().is_none()) == Some(true)
+        in_region(g, "Bravo", |w| {
+            w.fight.killed && w.dragon.as_ref().is_none()
+        }) == Some(true)
     });
     until(&mut game, "the dragon's bar gone from Bravo", 60, |_| {
         bots[1].seen.lock().unwrap().bars.iter().any(|b| {
-            b.2 && b.1
+            b.2 && b
+                .1
                 .first()
                 .is_some_and(|t| t.contains("entity.minecraft.ender_dragon"))
         })
@@ -2341,7 +2373,8 @@ fn four_regions_make_the_level_wide_spawners_attempts_no_more_often_than_one_lev
     use super::global_tick::SpawnerKind;
     let mut resources = None;
     let names = ["Alpha", "Bravo", "Charlie", "Delta"];
-    let (mut game, _bots, _) = regions_apart_seeing(&mut resources, "region-spawners", &names, 2, |_| {});
+    let (mut game, _bots, _) =
+        regions_apart_seeing(&mut resources, "region-spawners", &names, 2, |_| {});
     until(&mut game, "the regions' census", 120, |g| {
         g.regions
             .gstate
@@ -2384,15 +2417,20 @@ fn a_map_and_locate_used_from_two_regions_at_once_lose_nothing_and_land_nothing(
     let (mut game, bots, _) =
         regions_apart_seeing(&mut resources, "region-map", &["Alpha", "Bravo"], 2, |_| {});
     let base = connection_landings(&game);
-    game.maps
-        .data
-        .insert(7, crate::game::maps::MapData::fresh(0.0, 0.0, 0, "minecraft:overworld"));
+    game.maps.data.insert(
+        7,
+        crate::game::maps::MapData::fresh(0.0, 0.0, 0, "minecraft:overworld"),
+    );
     let arrived = Arc::new(AtomicUsize::new(0));
     let done = Arc::new(AtomicUsize::new(0));
     let together = Arc::new(AtomicUsize::new(0));
     for n in ["Alpha", "Bravo"] {
         let region = region_of_player(&mut game, n).unwrap();
-        let (arrived, done, together) = (Arc::clone(&arrived), Arc::clone(&done), Arc::clone(&together));
+        let (arrived, done, together) = (
+            Arc::clone(&arrived),
+            Arc::clone(&done),
+            Arc::clone(&together),
+        );
         game.regions.tasks.region(region, move |g| {
             // Both regions in their ticks at once, on their own threads.
             arrived.fetch_add(1, Ordering::SeqCst);
@@ -2457,7 +2495,10 @@ fn alpha_in_a_region<'a>(
     } else {
         &["Alpha"]
     };
-    let bots: Vec<Bot> = names.iter().map(|&n| join_bot(&mut game, port, n)).collect();
+    let bots: Vec<Bot> = names
+        .iter()
+        .map(|&n| join_bot(&mut game, port, n))
+        .collect();
     until(&mut game, "the bots in the world", 120, |g| {
         bots.iter()
             .all(|b| find(g, b.name).is_some() && b.position().is_some())
@@ -2502,7 +2543,12 @@ fn ticks(game: &mut Game<'_>, what: &str, n: u32) {
 fn block_at_alpha(game: &mut Game<'_>, pos: [i32; 3]) -> String {
     let name = |w: &mut Game<'_>| {
         let state = w.world.block(pos[0], pos[1], pos[2]);
-        let lit = w.pack.assets.registry.default_state("minecraft:redstone_lamp") != Some(state);
+        let lit = w
+            .pack
+            .assets
+            .registry
+            .default_state("minecraft:redstone_lamp")
+            != Some(state);
         format!("{} {state:?} {lit}", w.res.facts().get(state).name)
     };
     in_region(game, "Alpha", name).unwrap_or_else(|| name(game))
@@ -2579,10 +2625,15 @@ fn a_portal_walk(regions: bool) -> [usize; 4] {
         y + 2,
         cz - 2.0
     ));
-    until(&mut game, "the cow and the minecart in the Nether", 180, |g| {
-        let n = nether_census(g);
-        n[0] == 1 && n[2] == 1
-    });
+    until(
+        &mut game,
+        "the cow and the minecart in the Nether",
+        180,
+        |g| {
+            let n = nether_census(g);
+            n[0] == 1 && n[2] == 1
+        },
+    );
     ticks(&mut game, "the others' time to follow", 60);
     let census = nether_census(&mut game);
     // Alpha (in creative: a portal takes them at once) steps into it.
@@ -2615,7 +2666,11 @@ fn entities_and_a_player_go_through_a_nether_portal_in_a_region_with_no_landing(
     let on = a_portal_walk(true);
     let off = a_portal_walk(false);
     assert_eq!(on, off);
-    assert_eq!([on[0], on[2]], [1, 1], "the cow and the minecart went through");
+    assert_eq!(
+        [on[0], on[2]],
+        [1, 1],
+        "the cow and the minecart went through"
+    );
 }
 
 /// A redstone line from x -10 to a lamp at x 5, over the section border at x 0 in Alpha's ticking ground
@@ -2663,9 +2718,17 @@ fn a_redstone_line_over_a_border(regions: bool) -> (String, Vec<String>) {
 fn a_redstone_line_over_a_regions_border_ends_as_with_regions_off() {
     let on = a_redstone_line_over_a_border(true);
     let off = a_redstone_line_over_a_border(false);
-    assert!(on.0.ends_with(" true"), "the powered line lit the lamp: {}", on.0);
+    assert!(
+        on.0.ends_with(" true"),
+        "the powered line lit the lamp: {}",
+        on.0
+    );
     assert_eq!(on, off);
-    assert!(off.1.last().unwrap().ends_with(" false"), "the lamp went off: {:?}", off.1);
+    assert!(
+        off.1.last().unwrap().ends_with(" false"),
+        "the lamp went off: {:?}",
+        off.1
+    );
 }
 
 /// A big explosion at a section border (a block of primed TNT across x 64): the light of every chunk is the
@@ -2749,7 +2812,11 @@ fn on_region_thread() -> bool {
 struct RegionProbe(Arc<Mutex<ModHeard>>);
 #[mod_api::__subscriptions]
 impl mod_api::Hooks for RegionProbe {
-    fn server_tick(&self, host: &mut dyn mod_api::ServerHost, event: &mut mod_api::ServerTickEvent<'_>) {
+    fn server_tick(
+        &self,
+        host: &mut dyn mod_api::ServerHost,
+        event: &mut mod_api::ServerTickEvent<'_>,
+    ) {
         if !matches!(event.phase, mod_api::ServerTickPhase::ServerTickEnd { .. }) {
             return;
         }
@@ -2782,7 +2849,11 @@ impl mod_api::Hooks for RegionProbe {
             delta.tell(host, mod_api::Text::literal("from the global tick")),
             Ok(true)
         );
-        assert!(host.schedule_entity_task(delta.entity(), 1, 1).unwrap().is_some());
+        assert!(
+            host.schedule_entity_task(delta.entity(), 1, 1)
+                .unwrap()
+                .is_some()
+        );
         let level = bravo.level(&*host).unwrap();
         let at = bravo.entity().position(&*host).unwrap();
         let chunk = mod_api::ChunkRef::new(
@@ -2799,7 +2870,11 @@ impl mod_api::Hooks for RegionProbe {
         heard.ran = ran;
     }
 
-    fn scheduled_task(&self, host: &mut dyn mod_api::ServerHost, event: &mut mod_api::ScheduledTaskEvent<'_>) {
+    fn scheduled_task(
+        &self,
+        host: &mut dyn mod_api::ServerHost,
+        event: &mut mod_api::ScheduledTaskEvent<'_>,
+    ) {
         if event.owner != "regionprobe" {
             return;
         }
@@ -2821,7 +2896,11 @@ impl mod_api::Hooks for RegionProbe {
         }
     }
 
-    fn player_input(&self, _: &mut dyn mod_api::ServerHost, event: &mut mod_api::PlayerInputEvent<'_>) {
+    fn player_input(
+        &self,
+        _: &mut dyn mod_api::ServerHost,
+        event: &mut mod_api::PlayerInputEvent<'_>,
+    ) {
         self.0
             .lock()
             .unwrap()
@@ -2834,11 +2913,11 @@ impl mod_api::Hooks for RegionProbe {
         _: &mut dyn mod_api::ServerHost,
         event: &mut mod_api::PlayerToggleSneakEvent<'_>,
     ) {
-        self.0
-            .lock()
-            .unwrap()
-            .sneaks
-            .push((event.name.to_owned(), event.sneaking, on_region_thread()));
+        self.0.lock().unwrap().sneaks.push((
+            event.name.to_owned(),
+            event.sneaking,
+            on_region_thread(),
+        ));
     }
 }
 
@@ -2849,7 +2928,8 @@ impl mod_api::Hooks for RegionProbe {
 /// events run on their region's thread. No region comes home for any of it.
 #[test]
 #[ignore = "daily"]
-fn a_native_mod_reaches_players_in_every_region_and_its_tasks_run_where_their_place_is_with_no_landing() {
+fn a_native_mod_reaches_players_in_every_region_and_its_tasks_run_where_their_place_is_with_no_landing()
+ {
     let heard = Arc::new(Mutex::new(ModHeard::default()));
     let mods: mod_api::Mods = vec![mod_api::ModEntry::new(
         "regionprobe",
@@ -2914,10 +2994,16 @@ fn a_native_mod_reaches_players_in_every_region_and_its_tasks_run_where_their_pl
             let h = heard.lock().unwrap();
             let names: Vec<&str> = h.listed.iter().map(|l| l.0.as_str()).collect();
             for name in ["Alpha", "Bravo", "Delta"] {
-                assert!(names.contains(&name), "{name} listed on the global tick: {names:?}");
+                assert!(
+                    names.contains(&name),
+                    "{name} listed on the global tick: {names:?}"
+                );
             }
             let (_, at, health) = h.listed.iter().find(|l| l.0 == "Delta").unwrap();
-            assert!(is(Some(*at), west), "Delta's place read from another region: {at:?}");
+            assert!(
+                is(Some(*at), west),
+                "Delta's place read from another region: {at:?}"
+            );
             assert!(*health > 0.0, "Delta's health read from another region");
             assert!(h.ran, "the mod's command ran");
             // Each ran on its own thread: in no order between them.
@@ -2932,43 +3018,57 @@ fn a_native_mod_reaches_players_in_every_region_and_its_tasks_run_where_their_pl
         // The entity task changed Delta in their own region, and the command reached them there.
         until(&mut game, "Delta changed in their region", 60, |g| {
             in_region(g, "Delta", |w| {
-                w.lan.as_ref().unwrap().hub.guests.iter().any(|p| {
-                    p.name == "Delta" && p.game_mode == 3 && has_effect(p, "glowing")
-                })
+                w.lan
+                    .as_ref()
+                    .unwrap()
+                    .hub
+                    .guests
+                    .iter()
+                    .any(|p| p.name == "Delta" && p.game_mode == 3 && has_effect(p, "glowing"))
             })
             .unwrap_or(false)
         });
         // The nickname and the hide reach the Tab lists of the other regions' players, the line its player.
-        until(&mut game, "the names, the hide and the line delivered", 120, |_| {
-            let renamed = |b: &Bot| {
-                b.seen
-                    .lock()
-                    .unwrap()
-                    .display_names
-                    .iter()
-                    .any(|(u, n)| *u == delta_uuid && n.contains("Wanderer"))
-            };
-            renamed(&alpha)
-                && renamed(&bravo)
-                && [&alpha, &delta]
-                    .iter()
-                    .all(|b| b.seen.lock().unwrap().tab_removed.contains(&bravo_uuid))
-                && delta
-                    .seen
-                    .lock()
-                    .unwrap()
-                    .chat
-                    .iter()
-                    .any(|l| l.contains("from the global tick"))
-        });
+        until(
+            &mut game,
+            "the names, the hide and the line delivered",
+            120,
+            |_| {
+                let renamed = |b: &Bot| {
+                    b.seen
+                        .lock()
+                        .unwrap()
+                        .display_names
+                        .iter()
+                        .any(|(u, n)| *u == delta_uuid && n.contains("Wanderer"))
+                };
+                renamed(&alpha)
+                    && renamed(&bravo)
+                    && [&alpha, &delta]
+                        .iter()
+                        .all(|b| b.seen.lock().unwrap().tab_removed.contains(&bravo_uuid))
+                    && delta
+                        .seen
+                        .lock()
+                        .unwrap()
+                        .chat
+                        .iter()
+                        .any(|l| l.contains("from the global tick"))
+            },
+        );
         // Delta sneaks: their region tells the mod of the input and the sneak.
         delta.send(S::PlayerInput(play::PlayerInput { flags: 0x20 }));
         until(&mut game, "Delta's input and sneak heard", 60, |_| {
             let h = heard.lock().unwrap();
-            h.sneaks.iter().any(|s| *s == ("Delta".to_owned(), true, true))
+            h.sneaks
+                .iter()
+                .any(|s| *s == ("Delta".to_owned(), true, true))
                 && h.inputs.iter().any(|i| *i == ("Delta".to_owned(), true))
         });
-        assert!(heard.lock().unwrap().region_posts > 0, "level_tick_post ran in the regions");
+        assert!(
+            heard.lock().unwrap().region_posts > 0,
+            "level_tick_post ran in the regions"
+        );
         let end = connection_landings(&game);
         assert_eq!(base, end, "a native mod brought no region home");
         for b in [&alpha, &bravo, &delta] {

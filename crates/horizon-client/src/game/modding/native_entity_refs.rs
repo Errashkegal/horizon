@@ -1332,7 +1332,8 @@ pub(super) mod tests {
     /// phase (`PhaseGuard`'s "scoped phase returns to its declared destination" panicked on one of them).
     pub(in crate::game) fn resource_load_lock() -> std::sync::MutexGuard<'static, ()> {
         static LOAD: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        LOAD.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        LOAD.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     pub(in crate::game) fn with_game_role(

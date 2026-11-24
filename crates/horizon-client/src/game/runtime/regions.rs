@@ -915,9 +915,7 @@ fn wants_land(w: &Game<'_>) -> bool {
     let Some(h) = w.lan.as_ref() else {
         return true;
     };
-    !h.commands.is_empty()
-        || !h.quiet.is_empty()
-        || !h.hub.native_menu_events.is_empty()
+    !h.commands.is_empty() || !h.quiet.is_empty() || !h.hub.native_menu_events.is_empty()
 }
 
 impl Game<'_> {
@@ -2624,7 +2622,9 @@ impl Game<'_> {
         let chunks = &self.world.chunks;
         leaving.retain(|&(sx, sz)| {
             let held = (0..side).any(|dx| {
-                (0..side).any(|dz| chunks.contains_key(&((sx << SECTION_SHIFT) + dx, (sz << SECTION_SHIFT) + dz)))
+                (0..side).any(|dz| {
+                    chunks.contains_key(&((sx << SECTION_SHIFT) + dx, (sz << SECTION_SHIFT) + dz))
+                })
             });
             if !held {
                 link.shared.map.release(link.id, (sx, sz));
@@ -2654,10 +2654,11 @@ impl Game<'_> {
             .filter(|&(_, &kind)| kind == super::region_map::Kind::Ring)
             .map(|(&s, _)| s);
         let sections = sections.into_iter().chain(rings).collect();
-        self.tickets.set_paused(Some(horizon_client::ticket_levels::Paused {
-            shift: SECTION_SHIFT,
-            sections,
-        }));
+        self.tickets
+            .set_paused(Some(horizon_client::ticket_levels::Paused {
+                shift: SECTION_SHIFT,
+                sections,
+            }));
     }
 
     /// The end of a region game's own tick: the sections its players and ticking chunks need now, worked out on
@@ -3008,7 +3009,10 @@ impl Game<'_> {
             .leaving
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .extend(left.into_iter().filter(|s| !self.regions.area.contains_key(s)));
+            .extend(
+                left.into_iter()
+                    .filter(|s| !self.regions.area.contains_key(s)),
+            );
         self.regions.topology_seen = None;
         // The commands it ran for other games are this one's: one queued for both runs once.
         for id in std::mem::take(&mut b.regions.ran_scatters) {
@@ -4166,7 +4170,11 @@ pub(super) mod tests {
         let raid = [((18, 0), super::super::region_level_data::RAID_ANCHOR)];
         let joined = Regions::with_anchors(none, &players, 3, &raid);
         assert_eq!(joined.count, 1);
-        assert_eq!(joined.of_chunk((18, 0)), Some(0), "the raid's centre is the region's");
+        assert_eq!(
+            joined.of_chunk((18, 0)),
+            Some(0),
+            "the raid's centre is the region's"
+        );
         assert_eq!(joined.of_chunk((26, 0)), Some(0), "and its whole area");
         let far = [((400, 0), super::super::region_level_data::RAID_ANCHOR)];
         let apart = Regions::with_anchors(none, &players, 3, &far);

@@ -174,7 +174,9 @@ pub(super) struct SharedTasks(Arc<Mutex<ScheduledTasks>>);
 
 impl SharedTasks {
     pub(super) fn lock(&self) -> MutexGuard<'_, ScheduledTasks> {
-        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
     pub(super) fn schedule(
         &self,
@@ -324,10 +326,7 @@ mod tests {
         assert_eq!(tasks.pop_due().map(|t| t.2), Some(3));
         assert!(tasks.pop_due().is_none());
         assert!(tasks.has_placed_due());
-        assert_eq!(
-            tasks.pop_due_where(|p| *p == chunk).map(|t| t.2),
-            Some(2)
-        );
+        assert_eq!(tasks.pop_due_where(|p| *p == chunk).map(|t| t.2), Some(2));
         // Nobody holds Alex: the task waits, then is dropped.
         for _ in 0..ENTITY_TASK_WAIT {
             tasks.begin_tick();

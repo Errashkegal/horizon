@@ -43,10 +43,7 @@ fn spread<'a>(game: &mut Game<'a>, port: u16, names: &[&'static str]) -> Vec<Bot
     });
     game.lan.as_mut().unwrap().hub.refresh_permissions();
     let y = find(game, "Alpha").unwrap().position[1];
-    for (name, at) in [
-        ("Bravo", [4800.5, y, 5.5]),
-        ("Delta", [-4800.5, y, 4800.5]),
-    ] {
+    for (name, at) in [("Bravo", [4800.5, y, 5.5]), ("Delta", [-4800.5, y, 4800.5])] {
         if names.contains(&name) {
             let conn = guest_conn(game, name);
             game.teleport_to(Target::Guest(conn), at, None, true);
@@ -58,7 +55,9 @@ fn spread<'a>(game: &mut Game<'a>, port: u16, names: &[&'static str]) -> Vec<Bot
         ("Foxtrot", 4800.5, 4800.5),
     ] {
         if let Some(b) = bots.iter().find(|b| b.name == name) {
-            b.command(&format!("execute in minecraft:the_end run tp @s {x} 70 {z}"));
+            b.command(&format!(
+                "execute in minecraft:the_end run tp @s {x} 70 {z}"
+            ));
         }
     }
     let end = Dim::End.id();
@@ -95,7 +94,7 @@ fn bot<'b>(bots: &'b [Bot], name: &str) -> &'b Bot {
 #[test]
 #[ignore = "daily"]
 fn the_scoreboard_teams_storage_and_bars_are_the_global_ticks_and_every_region_changes_them_without_landing()
-{
+ {
     let mut resources = None;
     let (mut game, port) = serve_by_regions(&mut resources, "region-scores", 2);
     let hub = &mut game.lan.as_mut().unwrap().hub;
@@ -103,7 +102,11 @@ fn the_scoreboard_teams_storage_and_bars_are_the_global_ticks_and_every_region_c
         hub.ops.insert(offline_uuid(n), 4);
     }
     let bots = spread(&mut game, port, &["Alpha", "Bravo", "Charlie", "Foxtrot"]);
-    let (alpha, bravo, charlie) = (bot(&bots, "Alpha"), bot(&bots, "Bravo"), bot(&bots, "Charlie"));
+    let (alpha, bravo, charlie) = (
+        bot(&bots, "Alpha"),
+        bot(&bots, "Bravo"),
+        bot(&bots, "Charlie"),
+    );
     let base = landings(&game);
 
     // The global tick's board: an objective on the sidebar, a score, a team with Alpha on it; and a bar.
@@ -135,18 +138,28 @@ fn the_scoreboard_teams_storage_and_bars_are_the_global_ticks_and_every_region_c
             .find(|(h, o, _)| h == holder && o == "points")
             .map(|s| s.2)
     };
-    until(&mut game, "every region's players sent the board", 120, |_| {
-        bots.iter().all(|b| {
-            score_of(b, "Shared") == Some(10)
-                && b.seen.lock().unwrap().objectives.iter().any(|o| o == "points")
-                && b.seen
-                    .lock()
-                    .unwrap()
-                    .teams
-                    .iter()
-                    .any(|(t, _, p)| t == "red" && p.iter().any(|n| n == "Alpha"))
-        })
-    });
+    until(
+        &mut game,
+        "every region's players sent the board",
+        120,
+        |_| {
+            bots.iter().all(|b| {
+                score_of(b, "Shared") == Some(10)
+                    && b.seen
+                        .lock()
+                        .unwrap()
+                        .objectives
+                        .iter()
+                        .any(|o| o == "points")
+                    && b.seen
+                        .lock()
+                        .unwrap()
+                        .teams
+                        .iter()
+                        .any(|(t, _, p)| t == "red" && p.iter().any(|n| n == "Alpha"))
+            })
+        },
+    );
     until(&mut game, "each region reading the board", 60, |g| {
         ["Alpha", "Bravo", "Charlie"].iter().all(|n| {
             in_region(g, n, |w| {
@@ -163,9 +176,10 @@ fn the_scoreboard_teams_storage_and_bars_are_the_global_ticks_and_every_region_c
     in_region(&mut game, "Alpha", |w| {
         w.score.board.add("Shared", "points", 3);
         w.score.board.add("Alpha", "points", 1);
-        w.score
-            .storage
-            .set("test:data", Tag::Compound(Compound::from([("a".into(), Tag::Int(1))])));
+        w.score.storage.set(
+            "test:data",
+            Tag::Compound(Compound::from([("a".into(), Tag::Int(1))])),
+        );
         w.bosses
             .bars
             .get_mut("test:bar")
@@ -189,27 +203,32 @@ fn the_scoreboard_teams_storage_and_bars_are_the_global_ticks_and_every_region_c
     .unwrap();
     in_region(&mut game, "Charlie", |w| {
         w.score.board.add("Shared", "points", 5);
-        w.score
-            .storage
-            .set("test:data", Tag::Compound(Compound::from([("b".into(), Tag::Int(2))])));
+        w.score.storage.set(
+            "test:data",
+            Tag::Compound(Compound::from([("b".into(), Tag::Int(2))])),
+        );
     })
     .unwrap();
 
-    until(&mut game, "the global tick holding every change", 120, |g| {
-        let b = &g.score.board;
-        b.score("Shared", "points").map(|s| s.value) == Some(22)
-            && b.score("Alpha", "points").map(|s| s.value) == Some(1)
-            && b.players_team("Bravo").map(|t| t.name.as_str()) == Some("blue")
-            && g.score.storage.get("test:data")
-                == Tag::Compound(Compound::from([
-                    ("a".into(), Tag::Int(1)),
-                    ("b".into(), Tag::Int(2)),
-                ]))
-            && g.bosses
-                .bars
-                .get("test:bar")
-                .is_some_and(|x| x.players.contains(&ints("Alpha")) && x.players.contains(&ints("Bravo")))
-    });
+    until(
+        &mut game,
+        "the global tick holding every change",
+        120,
+        |g| {
+            let b = &g.score.board;
+            b.score("Shared", "points").map(|s| s.value) == Some(22)
+                && b.score("Alpha", "points").map(|s| s.value) == Some(1)
+                && b.players_team("Bravo").map(|t| t.name.as_str()) == Some("blue")
+                && g.score.storage.get("test:data")
+                    == Tag::Compound(Compound::from([
+                        ("a".into(), Tag::Int(1)),
+                        ("b".into(), Tag::Int(2)),
+                    ]))
+                && g.bosses.bars.get("test:bar").is_some_and(|x| {
+                    x.players.contains(&ints("Alpha")) && x.players.contains(&ints("Bravo"))
+                })
+        },
+    );
     until(&mut game, "every player sent the sum", 120, |_| {
         bots.iter().all(|b| score_of(b, "Shared") == Some(22))
     });
@@ -233,16 +252,21 @@ fn the_scoreboard_teams_storage_and_bars_are_the_global_ticks_and_every_region_c
         })
     });
     // Each region's storage has both keys; each player told of the bar is shown it by their region.
-    until(&mut game, "the storage and the bar in each region", 120, |g| {
-        ["Alpha", "Bravo", "Charlie"].iter().all(|n| {
-            in_region(g, n, |w| {
+    until(
+        &mut game,
+        "the storage and the bar in each region",
+        120,
+        |g| {
+            ["Alpha", "Bravo", "Charlie"].iter().all(|n| {
+                in_region(g, n, |w| {
                 matches!(w.score.storage.get("test:data"), Tag::Compound(c) if c.len() == 2)
             })
             .unwrap_or(false)
-        }) && [alpha, bravo]
-            .iter()
-            .all(|b| b.seen.lock().unwrap().bars.iter().any(|x| x.0 == bar))
-    });
+            }) && [alpha, bravo]
+                .iter()
+                .all(|b| b.seen.lock().unwrap().bars.iter().any(|x| x.0 == bar))
+        },
+    );
     assert!(
         !charlie.seen.lock().unwrap().bars.iter().any(|x| x.0 == bar),
         "Charlie was not told of the bar"
@@ -310,9 +334,9 @@ fn the_lists_logins_respawns_difficulty_and_spectators_cross_regions_and_levels_
             && bots
                 .iter()
                 .all(|b| b.seen.lock().unwrap().difficulty == Some(i32::from(to)))
-            && ["Alpha", "Charlie", "Delta"].iter().all(|n| {
-                in_region(g, n, |w| w.ui.difficulty == to).unwrap_or(false)
-            })
+            && ["Alpha", "Charlie", "Delta"]
+                .iter()
+                .all(|n| in_region(g, n, |w| w.ui.difficulty == to).unwrap_or(false))
     });
 
     // Alpha, a spectator at the spawn, goes to Charlie in the End.
@@ -410,7 +434,8 @@ fn the_lists_logins_respawns_difficulty_and_spectators_cross_regions_and_levels_
     }
     game.kick_unlisted_players(&lists);
     until(&mut game, "Bravo off the whitelist", 120, |g| {
-        left_with(&bravo_again, "multiplayer.disconnect.not_whitelisted") && find(g, "Bravo").is_none()
+        left_with(&bravo_again, "multiplayer.disconnect.not_whitelisted")
+            && find(g, "Bravo").is_none()
     });
 
     assert_eq!(base, landings(&game), "no region came home");

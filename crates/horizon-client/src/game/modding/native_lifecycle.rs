@@ -360,9 +360,12 @@ impl Game<'_> {
         let owner = mod_api::content::crash::current_native_mod();
         let [x, z] = chunk.pos();
         let dim = super::Dim::from_id(chunk.level().dimension_id());
-        self.native_lifecycle
-            .tasks
-            .schedule_at(owner, delay_ticks, token, TaskPlace::Chunk(dim, (x, z)))
+        self.native_lifecycle.tasks.schedule_at(
+            owner,
+            delay_ticks,
+            token,
+            TaskPlace::Chunk(dim, (x, z)),
+        )
     }
 
     /// The UUID of the entity an entity task follows: one of this game's, or a player any game holds.
@@ -400,7 +403,9 @@ impl Game<'_> {
         match *place {
             TaskPlace::Global => false,
             TaskPlace::Entity(uuid) => self.holds_entity(uuid),
-            TaskPlace::Chunk(dim, chunk) => dim == self.dim && self.owns_chunk_for_tasks(dim, chunk),
+            TaskPlace::Chunk(dim, chunk) => {
+                dim == self.dim && self.owns_chunk_for_tasks(dim, chunk)
+            }
         }
     }
 
