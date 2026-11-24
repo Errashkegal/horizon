@@ -1734,7 +1734,9 @@ pub fn main() -> horizon_client::Result<()> {
                 let _ = writeln!(out, "{t} leads {dropped_leads}");
             }
             for e in &events {
-                if let MobEvent::Sound(name, _, volume, pitch) = e {
+                if let MobEvent::Sound(name, _, volume, pitch)
+                | MobEvent::SourcedSound(name, _, _, volume, pitch) = e
+                {
                     let _ = writeln!(
                         out,
                         "{t} sound minecraft:{name} {} {}",
@@ -1754,7 +1756,9 @@ pub fn main() -> horizon_client::Result<()> {
                         f(*volume),
                         f(*pitch)
                     );
-                } else if let MobEvent::SoundId(name, _, volume, pitch) = e {
+                } else if let MobEvent::SoundId(name, _, volume, pitch)
+                | MobEvent::SourcedSoundId(name, _, _, volume, pitch) = e
+                {
                     let _ = writeln!(out, "{t} sound {name} {} {}", f(*volume), f(*pitch));
                 } else if player_hurt(player.as_ref(), e) {
                     // The oracle's survival player, healed and made hurtable every tick,
