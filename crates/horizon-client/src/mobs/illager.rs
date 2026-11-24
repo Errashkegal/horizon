@@ -1196,7 +1196,11 @@ mod tests {
                     }
                 }
                 assert_eq!(&heard, want, "quick charge {quick_charge}");
-                assert_eq!(loaded, Some((*charge, Hostile)), "quick charge {quick_charge}");
+                assert_eq!(
+                    loaded,
+                    Some((*charge, Hostile)),
+                    "quick charge {quick_charge}"
+                );
                 assert_eq!(shot, Some((Hostile, 1.0)), "quick charge {quick_charge}");
             }
         });
