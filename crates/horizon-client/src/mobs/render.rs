@@ -1114,13 +1114,22 @@ pub fn layers(m: &Mob, age: f32, worn: &WornArmor) -> Vec<Layer> {
 /// asset and the equipment table: per slot (`equipment::ARMOR`'s order: head,
 /// chest, legs, feet) the asset's layers in vanilla's layer type for that mob,
 /// each (texture, the colour it has when undyed) — the table's own lists, lent
-/// for the frame. A stack without an asset wears no layer at all.
-pub type WornArmor<'a> = [Option<&'a [(String, Option<u32>)]>; 4];
+/// for the frame — and its trim. A stack without an asset wears no layer at all.
+pub type WornArmor<'a> = [Option<WornPiece<'a>>; 4];
+/// One slot of [`WornArmor`].
+#[derive(Clone, Debug, Default)]
+pub struct WornPiece<'a> {
+    /// The asset's layers for the slot's layer type, in order.
+    pub layers: &'a [(String, Option<u32>)],
+    /// The atlas sprite of the stack's trim (`TrimTexture::sprite`): none without
+    /// a trim, and on a baby's `humanoid_baby` layers.
+    pub trim: Option<String>,
+}
 /// `HumanoidArmorLayer`: the armour models of the mob's main model with the
 /// equipment layers `worn` resolved (`EquipmentLayerRenderer.renderLayers`):
 /// a dyeable layer takes the stack's dye colour, the colour it has when undyed
 /// otherwise, and a layer keeps its place in the asset's own order (leather's
-/// overlay is its second layer).
+/// overlay is its second layer). The trim layer comes after them, untinted.
 fn humanoid_armor(m: &Mob, worn: &WornArmor, v: &mut Vec<Layer>) {
     // A player's or mannequin's armour is drawn by the game's armour layers.
     if super::equine::is_equine(m.species()) || avatar(m) {
@@ -1145,16 +1154,28 @@ fn humanoid_armor(m: &Mob, worn: &WornArmor, v: &mut Vec<Layer>) {
         .zip(slots)
         .enumerate()
     {
-        let Some(layers) = worn[i] else {
+        let Some(piece) = &worn[i] else {
             continue;
         };
         let stack = m.extra.slot_stack(slot);
         let model = interned(format_args!("{base}#{layer}"));
-        for (texture, undyed) in layers {
+        for (texture, undyed) in piece.layers {
             v.push(Layer {
                 model: model.clone(),
                 texture: interned(format_args!("{texture}")),
                 color: armor_tint(*undyed, stack),
+                full_bright: false,
+                scroll: 0.0,
+                worn: Some(part),
+            });
+        }
+        // `EquipmentLayerRenderer.renderLayers`: the trim over the armour layers,
+        // drawn white (`RenderTypes.armorTrim`), with the armour's glint.
+        if let Some(trim) = &piece.trim {
+            v.push(Layer {
+                model: model.clone(),
+                texture: interned(format_args!("{trim}")),
+                color: 0xFFFF_FFFF,
                 full_bright: false,
                 scroll: 0.0,
                 worn: Some(part),
@@ -2583,6 +2604,11 @@ fn render_visible(
         let (color, overlay) = match layer.worn {
             Some(slot) => {
                 let base_part = mod_api::EquipmentRenderPart::Base;
+                // The armour's trim layer ([`humanoid_armor`]) also hides on its own.
+                let trim = layer.texture.starts_with("horizon/trim/");
+                if trim && shown.hides(slot, mod_api::EquipmentRenderPart::Trim) {
+                    continue;
+                }
                 match shown_draw(&shown, slot, base_part, layer.color, overlay) {
                     Some(color_and_overlay) => color_and_overlay,
                     None => continue,
@@ -3284,7 +3310,10 @@ mod tests {
             let worn: WornArmor = std::array::from_fn(|i| {
                 mob.extra
                     .slot_stack(horizon_items::equipment::ARMOR[i])
-                    .map(|_| &iron[..])
+                    .map(|_| WornPiece {
+                        layers: &iron[..],
+                        trim: None,
+                    })
             });
             let mut out = Vec::new();
             render_with_hidden(
@@ -5142,7 +5171,7 @@ mod texture_table_tests {
                     assert_eq!(m.is_baby(), baby);
                     let sub = if baby { "baby" } else { "type" };
                     let expected = format!("entity/{dir}/{sub}/{biome}");
-                    let out = layers(&m, 0.0, &[None; 4]);
+                    let out = layers(&m, 0.0, &Default::default());
                     assert_eq!(
                         out[0].texture.as_ref(),
                         expected.as_str(),
@@ -5158,7 +5187,7 @@ mod texture_table_tests {
                 m.extra.villager_level = level;
                 let tier = LEVELS[(level.clamp(1, 5) - 1) as usize];
                 let expected = format!("entity/{dir}/profession_level/{tier}");
-                let out = layers(&m, 0.0, &[None; 4]);
+                let out = layers(&m, 0.0, &Default::default());
                 assert_eq!(out.len(), 3, "{dir} level={level}");
                 assert_eq!(
                     out[2].texture.as_ref(),
