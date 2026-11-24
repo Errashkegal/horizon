@@ -99,14 +99,25 @@ fn pearls_of(game: &Game<'_>, owner: [i32; 4]) -> Vec<[f64; 3]> {
 fn a_leaving_guests_pearl_goes_into_their_file() {
     let mut game = server_with_guest();
     game.load_throwable(pearl(1, OWNER, [4.5, 101.0, 4.5]), Some([7, 7, 7, 1]), None);
-    game.load_throwable(pearl(2, [9; 4], [6.5, 101.0, 6.5]), Some([7, 7, 7, 2]), None);
+    game.load_throwable(
+        pearl(2, [9; 4], [6.5, 101.0, 6.5]),
+        Some([7, 7, 7, 2]),
+        None,
+    );
     assert_eq!(pearls_of(&game, OWNER), vec![[4.5, 101.0, 4.5]]);
 
     let mut guest = game.lan.as_mut().unwrap().hub.guests.remove(0);
     game.take_ender_pearls(&mut guest);
 
-    assert!(pearls_of(&game, OWNER).is_empty(), "the pearl left the world");
-    assert_eq!(pearls_of(&game, [9; 4]).len(), 1, "another player's pearl stays");
+    assert!(
+        pearls_of(&game, OWNER).is_empty(),
+        "the pearl left the world"
+    );
+    assert_eq!(
+        pearls_of(&game, [9; 4]).len(),
+        1,
+        "another player's pearl stays"
+    );
     let Some(Tag::List(saved)) = guest.saved.as_ref().and_then(|f| f.get("ender_pearls")) else {
         panic!("the file holds ender_pearls: {:?}", guest.saved);
     };
@@ -147,7 +158,12 @@ fn a_joining_guests_pearls_come_back_with_a_ticket() {
             Tag::List(vec![with_level(near), with_level(far)]),
         );
     }
-    game.lan.as_mut().unwrap().hub.guests.update(0, |g| g.saved = Some(file));
+    game.lan
+        .as_mut()
+        .unwrap()
+        .hub
+        .guests
+        .update(0, |g| g.saved = Some(file));
 
     game.load_and_spawn_ender_pearls(1);
 
