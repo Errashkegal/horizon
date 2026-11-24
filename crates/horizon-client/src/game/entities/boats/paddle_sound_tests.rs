@@ -21,11 +21,10 @@ fn mid_stroke(position: Vec3) -> Boat {
 /// is drawn, but the client hears the stroke only from the server's packet.
 #[test]
 fn a_clients_oars_turn_without_playing_the_paddle_sound() {
-    let mut audio = crate::game::Audio::silent(
-        &horizon_assets::resource_source::ResourceSource::directory(
+    let mut audio =
+        crate::game::Audio::silent(&horizon_assets::resource_source::ResourceSource::directory(
             "paddle-sound-test-no-resources".into(),
-        ),
-    );
+        ));
     audio.capture = Some(Vec::new());
     let mut b = mid_stroke(Vec3::ZERO);
     b.status = Status::InWater;
