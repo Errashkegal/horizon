@@ -394,7 +394,10 @@ pub fn read_stats_json(path: &Path) -> Option<serde_json::Value> {
 /// it when it was saved by an older version (#20903). None for a missing file or one that isn't
 /// JSON.
 pub fn read_advancements_json(path: &Path) -> Option<serde_json::Value> {
-    read_player_json(path, horizon_world::datafix::files::upgrade_advancements_json)
+    read_player_json(
+        path,
+        horizon_world::datafix::files::upgrade_advancements_json,
+    )
 }
 fn read_player_json(path: &Path, upgrade: fn(&str) -> Option<String>) -> Option<serde_json::Value> {
     let text = std::fs::read_to_string(path).ok()?;
@@ -492,8 +495,14 @@ mod tests {
         )
         .unwrap();
         let json = read_advancements_json(&advancements).unwrap();
-        assert!(json.get("minecraft:adventure/use_lodestone").is_some(), "{json}");
-        assert!(json.get("minecraft:nether/use_lodestone").is_none(), "{json}");
+        assert!(
+            json.get("minecraft:adventure/use_lodestone").is_some(),
+            "{json}"
+        );
+        assert!(
+            json.get("minecraft:nether/use_lodestone").is_none(),
+            "{json}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
