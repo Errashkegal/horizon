@@ -514,3 +514,7 @@ impl Game<'_> {
 #[cfg(test)]
 #[path = "tests/phantom_bite_tests.rs"]
 mod phantom_bite_tests;
+
+#[cfg(test)]
+#[path = "tests/server_level_event_tests.rs"]
+mod server_level_event_tests;
