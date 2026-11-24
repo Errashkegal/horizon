@@ -281,6 +281,10 @@ struct PhaseRefusalState {
     latched: Option<PhaseRefusal>,
 }
 
+/// Private unwind payload used by [`refuse_access`] so [`contain_phase_refusals`] can distinguish
+/// a phase-refusal unwind from an unrelated mod panic (even if a refusal was already latched).
+struct PhaseRefusalUnwind;
+
 thread_local! {
     static PHASE_REFUSAL: std::cell::RefCell<PhaseRefusalState> =
         const { std::cell::RefCell::new(PhaseRefusalState { depth: 0, latched: None }) };
@@ -336,10 +340,32 @@ pub fn contain_phase_refusals<R>(f: impl FnOnce() -> R) -> Result<R, PhaseRefusa
             Some(refusal) => Err(refusal),
             None => Ok(value),
         },
-        Err(payload) => match latched {
-            Some(refusal) => Err(refusal),
-            None => std::panic::resume_unwind(payload),
-        },
+        Err(payload) => {
+            if payload.is::<PhaseRefusalUnwind>()
+                && let Some(refusal) = latched
+            {
+                Err(refusal)
+            } else {
+                std::panic::resume_unwind(payload)
+            }
+        }
+    }
+}
+
+/// Runs one generated dispatch listener inside a phase-refusal containment scope when outside
+/// [`ModPhase::World`]. A refused out-of-phase call is logged and skips only that listener so
+/// remaining listeners still run; unrelated panics continue to propagate.
+#[inline]
+pub(crate) fn contain_listener_refusal(f: impl FnOnce() -> bool) -> bool {
+    if current_phase() == ModPhase::World {
+        return f();
+    }
+    match contain_phase_refusals(f) {
+        Ok(stop) => stop,
+        Err(refusal) => {
+            log::warn!("Horizon: refused out-of-phase mod call: {refusal}");
+            false
+        }
     }
 }
 
@@ -377,9 +403,7 @@ fn refuse_access(operation: &str) -> ! {
                 state.latched = Some(refusal);
             }
         });
-        std::panic::resume_unwind(Box::new(format!(
-            "mod API {operation} is unavailable during {phase:?}"
-        )));
+        std::panic::resume_unwind(Box::new(PhaseRefusalUnwind));
     }
     panic!("mod API {operation} is unavailable during {phase:?}");
 }

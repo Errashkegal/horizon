@@ -976,7 +976,10 @@ pub(super) fn emit<'a>(
             ),
             None => (
                 String::new(),
-                format!("for {binding} in {each} {{ {} }}", call(&mod_item, "break")),
+                format!(
+                    "for {binding} in {each} {{ if crate::world::phase::contain_listener_refusal(|| {{ {} false }}) {{ break; }} }}",
+                    call(&mod_item, "return true")
+                ),
             ),
             Some((_, lookup)) => (
                 // The parts are looked up first: the key may be moved into the event. A worldgen
