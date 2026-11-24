@@ -914,6 +914,19 @@ impl Shared {
             e.scoreboard = Some(view);
         }
     }
+    /// The scoreboard a player's client has, kept while another game holds them, unless the entry keeps one
+    /// already (a player handed on from one region to another: the kept view is the one the server updates).
+    pub fn roster_keep_scoreboard(&self, conn: u32, view: &scoreboard::View) {
+        if let Some(e) = self
+            .roster
+            .lock()
+            .unwrap()
+            .iter_mut()
+            .find(|e| e.conn == conn && e.scoreboard.is_none())
+        {
+            e.scoreboard = Some(view.clone());
+        }
+    }
     /// The scoreboard kept for a player coming home (and the entry stops keeping one).
     pub fn roster_return_scoreboard(&self, conn: u32) -> Option<scoreboard::View> {
         self.roster

@@ -31,8 +31,9 @@ impl Game<'_> {
     pub(super) fn deliver_server_handoffs(&mut self) {
         let tasks = Arc::clone(&self.regions.tasks);
         let resident: Vec<Dim> = self.regions.resident.keys().copied().collect();
-        let list =
-            tasks.take_handoffs(|h| !(h.from == h.arrival.dim && resident.contains(&h.from)));
+        let list = tasks.take_handoffs(|h| {
+            !h.respawn && !(h.from == h.arrival.dim && resident.contains(&h.from))
+        });
         for h in list {
             self.take_in_handoff(None, h);
         }
@@ -45,15 +46,39 @@ impl Game<'_> {
         let list = self
             .regions
             .tasks
-            .take_handoffs(|h| h.from == dim && h.arrival.dim == dim);
+            .take_handoffs(|h| !h.respawn && h.from == dim && h.arrival.dim == dim);
         for h in list {
             self.take_in_handoff(Some(set), h);
         }
     }
 
+    /// The dead players regions handed off to respawn in another level, who died in the level in place: the
+    /// server thread's game respawns them (`PlayerList.respawn` into the respawn point's level), with no region
+    /// coming home for it. Run at the start of each level's pass, so the respawn runs in the level they died in.
+    pub(super) fn deliver_respawn_handoffs(&mut self) {
+        let dim = self.dim;
+        let list = self
+            .regions
+            .tasks
+            .take_handoffs(|h| h.respawn && h.from == dim);
+        for h in list {
+            let conn = h.kit.guest.conn;
+            self.forget_away_conn(conn);
+            let Some(host) = self.lan.as_mut() else {
+                continue;
+            };
+            host.give_player_kit(h.kit, h.from);
+            host.hub.release_away_conns(&[conn]);
+            self.bind_lan_residents();
+            self.guest_respawn(conn);
+        }
+    }
+
     /// One handed-off player into the server's game, at `arrival`.
     fn take_in_handoff(&mut self, mut set: Option<&mut ResidentSet>, h: HandOff) {
-        let HandOff { kit, from, arrival } = h;
+        let HandOff {
+            kit, from, arrival, ..
+        } = h;
         let conn = kit.guest.conn;
         // Their packets are the server's again until a region has them.
         if let Some(set) = &mut set {

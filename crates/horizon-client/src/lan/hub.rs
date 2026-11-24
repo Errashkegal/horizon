@@ -550,6 +550,9 @@ pub struct Hub {
     /// What belongs to no connection and came while players were away (a duplicate login): the server's thread
     /// handles it once they are home.
     away_events: Vec<(NetEvent, crate::net::ingress::ReceiveLease<NetEvent>)>,
+    /// Players who logged in again from another place while a region holds them: the server's game asks their
+    /// region to kick them (`Game::kick_away_duplicates`).
+    pub away_duplicates: Vec<u128>,
     /// The events of away players, by connection, shared by the server's hub and every region's
     /// ([`AwayInbox`]).
     pub(crate) away_inbox: Arc<AwayInbox>,
@@ -1078,6 +1081,12 @@ impl Hub {
         out
     }
 
+    /// The guest on `conn` handed out of this hub to another game's (a teleport, a join or a respawn into a
+    /// region): the scoreboard their client has stays in the roster, where the server's game updates it.
+    pub fn keep_scoreboard_away(&self, g: &Guest) {
+        self.lan.shared.roster_keep_scoreboard(g.conn, &g.scoreboard);
+    }
+
     /// The guests on `conns` taken out, to hand to another region's hub: a region splitting one off.
     pub fn hand_guests(&mut self, conns: &[u32]) -> Vec<Guest> {
         let mut out = Vec::new();
@@ -1203,6 +1212,7 @@ impl Hub {
             away_sleep: (0, 0, 0),
             wake_request: false,
             away_events: Vec::new(),
+            away_duplicates: Vec::new(),
             away_inbox: Arc::default(),
             region_shell: false,
             region_chat_out: Vec::new(),
@@ -2890,8 +2900,9 @@ impl Hub {
                 NetEvent::RawPayload(delivery) => {
                     delivery.conn.is_some_and(|conn| self.away.contains(&conn))
                 }
-                NetEvent::Duplicate(_) => !self.away.is_empty(),
-                NetEvent::Joined(_) => false,
+                // A duplicate login is the server's: it kicks the player here, or asks the region that holds
+                // them (`away_duplicates`).
+                NetEvent::Duplicate(_) | NetEvent::Joined(_) => false,
             };
             if for_away {
                 match event_conn(&event) {
@@ -2990,6 +3001,17 @@ impl Hub {
                         conn,
                         translatable("multiplayer.disconnect.duplicate_login", &[]),
                     );
+                }
+                // The player is away in a region: the server's game asks it to kick them (a task that follows the
+                // player), and the new login waits for the leave as it does here.
+                if self
+                    .lan
+                    .shared
+                    .roster_others(|c| self.guest(c).is_some())
+                    .iter()
+                    .any(|e| e.uuid == uuid)
+                {
+                    self.away_duplicates.push(uuid);
                 }
             }
         }
@@ -3524,22 +3546,20 @@ impl Hub {
 
     /// Whether the region of an away player handles a packet of theirs on its own thread. All of them, but:
     ///
-    /// - what changes the whole level's settings (difficulty) or looks for a player in the whole level
-    ///   (a spectator's teleport);
     /// - everything but [`region_local`] packets while a native mod may have to hear it first.
     ///
     /// A command is the region's: it runs there, and what it works on elsewhere is sent to the game that holds it
-    /// (game/administration/commands/region_scatter.rs). Chat is the region's: the line goes to its own players at
-    /// once, and to the others through the server's thread ([`chat::RegionChat`]); the chat filter, its mutes and
-    /// the players' hits are the server's one ([`SharedChatGuard`]).
+    /// (game/administration/commands/region_scatter.rs). A difficulty change is the region's: it changes its copy
+    /// and tells the global tick, which every other region reads (global_tick.rs). So is a spectator's teleport: a
+    /// player in another region or level is found in the shared roster, and the spectator is handed to where they
+    /// stand. Chat is the region's: the line goes to its own players at once, and to the others through the
+    /// server's thread ([`chat::RegionChat`]); the chat filter, its mutes and the players' hits are the server's
+    /// one ([`SharedChatGuard`]).
     pub fn region_handles(&self, p: &S) -> bool {
         if self.mods_listen() {
             return region_local(p);
         }
-        !matches!(
-            p,
-            S::ChangeDifficulty(_) | S::LockDifficulty(_) | S::TeleportToEntity(_)
-        )
+        true
     }
 
     /// Whether the region of an away player handles one of their held network events: a packet
@@ -3572,22 +3592,14 @@ impl Hub {
                 continue;
             }
             match event {
-                NetEvent::Packet(conn, p, _) => match &**p {
-                    S::ChangeDifficulty(_) | S::LockDifficulty(_) | S::TeleportToEntity(_)
-                        if !self.mods_listen() =>
-                    {
-                        add(*conn, "level-wide");
-                    }
-                    _ => add(*conn, "native mod"),
-                },
+                NetEvent::Packet(conn, _, _) => add(*conn, "native mod"),
                 NetEvent::Left(conn, _) => add(*conn, "native mod"),
                 NetEvent::RawPayload(delivery) => match delivery.conn {
                     Some(conn) => add(conn, "native mod"),
                     None => return AwayNeed::All("native mod"),
                 },
-                NetEvent::Duplicate(_) | NetEvent::Joined(_) => {
-                    return AwayNeed::All("duplicate login");
-                }
+                // Never held for away players: the server's hub sees them at once (`Hub::poll`).
+                NetEvent::Duplicate(_) | NetEvent::Joined(_) => {}
             }
         }
         AwayNeed::Conns(conns)
@@ -3631,6 +3643,12 @@ impl Hub {
     pub fn release_away_conns(&mut self, conns: &[u32]) {
         for c in conns {
             self.away.remove(c);
+            // What the server sent their client of the scoreboard while another game held them.
+            if self.guest(*c).is_some()
+                && let Some(view) = self.lan.shared.roster_return_scoreboard(*c)
+            {
+                self.guests.update_connection(*c, |g| g.scoreboard = view);
+            }
         }
         let mine = self.away_inbox.take_all(conns);
         self.replay.extend(mine);

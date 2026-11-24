@@ -82,6 +82,14 @@ pub(super) enum Change {
         name: String,
         value: Value,
     },
+    /// `ServerboundChangeDifficultyPacket` (already checked: permission, lock, hardcore).
+    Difficulty {
+        difficulty: u8,
+    },
+    /// `ServerboundLockDifficultyPacket`.
+    DifficultyLocked {
+        locked: bool,
+    },
 }
 
 /// What one region's census holds: its living players, and what vanilla's mob caps count in its chunks.
@@ -182,6 +190,10 @@ pub(super) struct GlobalTick {
     tickets: Mutex<FxHashMap<u64, Ticket>>,
     next_ticket: AtomicU64,
     nights: Mutex<FxHashMap<Dim, Night>>,
+    /// The scoreboard, teams, boss bars and command storage (global_scores.rs).
+    pub(super) scores: super::global_scores::GlobalScores,
+    /// Counts the changes to the ops, bans and whitelist (region_players.rs).
+    pub(super) lists: AtomicU64,
     /// The raids, the dragon fight and the raid ids the level's games hand each other
     /// (game/runtime/region_level_data.rs).
     pub(super) data: super::region_level_data::SharedLevelData,
@@ -402,6 +414,12 @@ impl Change {
                 g.ui.rules.set(name, *value);
                 g.sync_rules();
             }
+            Change::Difficulty { difficulty } => {
+                g.ui.difficulty = *difficulty;
+                g.level.set_difficulty(*difficulty);
+                g.sync_rules();
+            }
+            Change::DifficultyLocked { locked } => g.level.difficulty_locked = *locked,
         }
     }
 
@@ -420,6 +438,10 @@ impl Change {
                 if let Some(rule) = g.find_rule(name) {
                     g.set_game_rule(&rule, *value, None);
                 }
+            }
+            Change::Difficulty { .. } | Change::DifficultyLocked { .. } => {
+                self.apply(g);
+                g.difficulty_changed_elsewhere();
             }
             other => other.apply(g),
         }
@@ -498,6 +520,8 @@ impl Game<'_> {
         let global = Arc::clone(&self.regions.global);
         let now = self.regions.tasks.now();
         let dim = self.dim;
+        // The scoreboard, teams, boss bars and storage are the server's, whichever level is in place.
+        self.take_in_score_changes();
         let mut messages = std::mem::take(&mut self.regions.gstate.deferred);
         messages.extend(global.drain());
         for message in messages {
@@ -561,6 +585,7 @@ impl Game<'_> {
             copy_level,
         );
         global.publish(dim, state);
+        self.publish_shared_scores();
     }
 
     /// A region reads the global tick's snapshot of its level at the start of its tick: the clock, the weather, the
@@ -578,6 +603,7 @@ impl Game<'_> {
         let runs = self.clock.world_runs();
         let read_before = self.regions.global_seen.is_some();
         let (time, ticks) = (self.world.game_time, self.ticks);
+        let difficulty_before = (self.ui.difficulty, self.level.difficulty_locked);
         if self.regions.global_seen == Some(s.tick) && self.regions.unacked.is_empty() {
             if runs {
                 self.world.game_time += 1;
@@ -627,6 +653,30 @@ impl Game<'_> {
         for (_, change) in &again {
             change.apply(self);
         }
+        // A difficulty another region, a command or the console changed: this region's players are told, and a
+        // peaceful level loses its monsters here too.
+        if read_before && (self.ui.difficulty, self.level.difficulty_locked) != difficulty_before {
+            self.difficulty_changed_elsewhere();
+        }
+    }
+
+    /// The difficulty or its lock changed in another game: this one's players are told, and a peaceful level's
+    /// monsters go (`MinecraftServer.setDifficulty`, `updateMobSpawningFlags`).
+    pub(super) fn difficulty_changed_elsewhere(&mut self) {
+        if self.ui.difficulty == 0 {
+            self.mobs.retain(|m| !m.hostile());
+        }
+        let Some(host) = self.lan.as_ref() else {
+            return;
+        };
+        host.hub.broadcast(
+            &horizon_protocol::packets::play::Clientbound::ChangeDifficulty(
+                horizon_protocol::packets::play::ChangeDifficulty {
+                    difficulty: i32::from(self.ui.difficulty),
+                    locked: self.level.difficulty_locked,
+                },
+            ),
+        );
     }
 
     /// A command in a region changed the level's own state: the region keeps its copy, and tells the global tick.

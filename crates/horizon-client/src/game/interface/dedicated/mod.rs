@@ -1830,17 +1830,8 @@ impl Game<'_> {
             .map(|e| (e.user.id, e.level as u8))
             .collect();
         self.resend_commands_filtered();
-        // The players away in regions: each region's hub takes the list and tells its players what they may run.
-        let ops = host_ops(self);
-        for id in self.regions.tasks.live() {
-            let ops = ops.clone();
-            self.regions.tasks.region(id, move |w| {
-                if let Some(h) = w.lan.as_mut() {
-                    h.hub.ops = ops;
-                }
-                w.resend_commands_filtered();
-            });
-        }
+        // The players of the other regions get their levels again too.
+        self.server_lists_changed();
     }
 
     /// The mods' say on `user` getting the permission level `new` (0 for `deop`) in the
@@ -2655,6 +2646,8 @@ impl Game<'_> {
                 translatable("multiplayer.disconnect.not_whitelisted", &[]),
             );
         }
+        // The players of the other regions are checked against the whitelist too.
+        self.server_lists_changed();
     }
 
     /// The anticheat bans a player (`HostEvent::Ban`): `banned-players.json` gets it as `/ban` adds it,
@@ -2704,7 +2697,16 @@ impl Game<'_> {
         events::record("ban", name, uuid, serde_json::json!({ "reason": reason }));
     }
 
+    /// Kicks the player `uuid` wherever the server holds them: here, or in the region that holds them, which a
+    /// task asks at its next tick (region_players.rs).
     pub(super) fn kick_uuid(&mut self, uuid: u128, reason: Tag) {
+        if !self.kick_uuid_here(uuid, reason.clone()) {
+            self.kick_away(uuid, reason);
+        }
+    }
+
+    /// Kicks the player `uuid` if this game holds them; whether it does.
+    pub(super) fn kick_uuid_here(&mut self, uuid: u128, reason: Tag) -> bool {
         let conns: Vec<u32> = self.lan.as_ref().map_or_else(Vec::new, |h| {
             h.hub
                 .guests
@@ -2713,15 +2715,47 @@ impl Game<'_> {
                 .map(|g| g.conn)
                 .collect()
         });
-        // A player in another region is kicked there, at its next tick.
-        if conns.is_empty() && self.other_games() && self.away_player(uuid) {
-            self.regions
-                .tasks
-                .entity(uuid, move |owner| owner.kick_uuid(uuid, reason), None);
-            return;
-        }
+        let found = !conns.is_empty();
         for conn in conns {
             self.kick_conn(conn, reason.clone());
+        }
+        found
+    }
+
+    /// The guests of this game a ban names now are sent away: the lists changed in another region or on the
+    /// server's thread (`/ban`, `/ban-ip`, the management API), which reach every region (region_players.rs).
+    pub(super) fn kick_banned_players(&mut self, lists: &Arc<Mutex<Lists>>) {
+        let gone: Vec<(u128, Tag)> = {
+            let l = lists.lock().unwrap();
+            let Some(host) = self.lan.as_ref() else {
+                return;
+            };
+            let entries = l.ip_bans.entries();
+            host.hub
+                .guests
+                .iter()
+                .filter(|g| g.participates_online())
+                .filter_map(|g| {
+                    let user = NameAndId {
+                        id: g.uuid,
+                        name: g.name.clone(),
+                    };
+                    if l.bans.contains(&user) {
+                        return Some((g.uuid, translatable("multiplayer.disconnect.banned", &[])));
+                    }
+                    ip_ban_key(entries.iter().map(|e| e.user.as_str()), g.address.ip())
+                        .is_some()
+                        .then(|| {
+                            (
+                                g.uuid,
+                                translatable("multiplayer.disconnect.ip_banned", &[]),
+                            )
+                        })
+                })
+                .collect()
+        };
+        for (uuid, reason) in gone {
+            self.kick_uuid_here(uuid, reason);
         }
     }
 
@@ -3567,9 +3601,4 @@ mod console_source_tests {
             Some("Invalid or unknown entity type 'minecraft:nothing'")
         );
     }
-}
-
-/// The operators the server's hub holds, for the regions' hubs.
-fn host_ops(game: &Game<'_>) -> std::collections::HashMap<u128, u8> {
-    game.lan.as_ref().map(|h| h.hub.ops.clone()).unwrap_or_default()
 }

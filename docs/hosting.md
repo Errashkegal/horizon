@@ -1006,10 +1006,11 @@ Region ticking trades some of vanilla's behaviour for speed, the way other regio
   `#minecraft:load` or scheduled function runs on the server thread's game, the global tick's: as the server, at
   the world spawn, its lines sent on to the regions like a console line's, with their feedback dropped. A function a
   player runs (or `execute … run function`) runs in the region of the one who ran it. Nothing joins what two lines
-  did. A command block runs in the region that owns its chunk, as any block entity does, and its lines go on in the
-  same way; its output goes to the block. A command block in a chunk no region owns (nobody is near) does not tick,
-  as in vanilla. Until the scoreboard and storage are the global tick's, a selector's `scores=` and `team=` in a
-  region read the copy of the scoreboard the region was made with, which a score set since may not be in yet.
+  did: `return` or a score a line reads sees its own game's copy of the scoreboard, which is the global tick's as it
+  stood at the start of that game's tick plus what the game changed since (see "The scoreboard, teams, custom boss
+  bars and command storage" below). A command block runs in the region that owns its chunk, as any block entity
+  does, and its lines go on in the same way; its output goes to the block. A command block in a chunk no region owns
+  (nobody is near) does not tick, as in vanilla.
 
   **The console, RCON and the control socket** run their lines on the server thread's game, which sends them on as
   a player's region does; the output is the lines of the games where it did something, answered a tick or two
@@ -1029,7 +1030,25 @@ Region ticking trades some of vanilla's behaviour for speed, the way other regio
   server's thread carries it to the others (the server's own players and the other regions, which send it at
   their next tick). It brings no region home, unless a native mod has to see it first, or the chat filter refuses it
   (or someone is muted): the server's thread then handles it.
-- **Scores** a region's players change reach the clients when the region comes home.
+- **The scoreboard, teams, custom boss bars and command storage** are the server's, held by the global tick. A
+  region reads them at the start of its tick and changes its own copy freely (commands, criteria such as deaths
+  and health, functions); at the end of its tick it sends what changed, and the global tick takes it in at its next
+  pass. A score is sent as how far it moved, so two regions that change one score in the same tick both count; a
+  storage is merged one top-level key at a time and a bar one player at a time; for the rest (an objective's or a
+  team's settings, which team a player is on) the last change wins, and a removal wins over a change made
+  elsewhere in the same tick. Every player is sent the board by the server's thread, so a score changed in one
+  region reaches the players of the others a tick or two later; a team's prefix and colour show on its players'
+  names in every region.
+- **Ops, bans and the whitelist** are one set of lists. A change made anywhere (`/op`, `/ban`, `/whitelist`, the
+  console, the management API, the anticheat) is checked by every region at its next tick: its players get their
+  permission level and commands again, and a player a ban or the enforced whitelist now refuses is sent away by
+  their own region. A duplicate login of a player a region holds is kicked by that region.
+- **Players arrive where they were.** A player who logs in goes straight to the region that owns their saved place,
+  in whichever level it is (ground no region owns gets a region of its own). A player who respawns in another level
+  (a bed or anchor elsewhere, or the Overworld's spawn after dying in the End or the Nether) is handed on the same
+  way. A spectator who picks a player in another region or level goes to them. The difficulty and its lock, set by a
+  player in any region, reach every region at its next tick. A region whose last player left keeps ticking until it
+  has unloaded and saved its chunks, then ends; one with force-loaded chunks stays.
 - **Raids and the dragon fight** run in the region that holds them, on its thread. A raid is the region's that holds
   its village centre, and that region keeps the 128 blocks around the centre whole (past the 96 blocks a raid finds
   its players in and the 112 it keeps its raiders in): its waves, raiders, bar and heroes are all that region's, and

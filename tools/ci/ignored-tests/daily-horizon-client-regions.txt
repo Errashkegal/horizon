@@ -30,6 +30,9 @@ horizon-client game::region_teleport_tests::a_slow_region_falls_behind_alone_and
 horizon-client game::region_teleport_tests::a_region_that_panics_or_hangs_is_let_go_alone_and_its_chunks_are_read_again_from_disk lib daily resources
 # Commands on blocks run in the region that owns them, the scoreboard and storage on the server's game, a function's teleport finds a player in another region: none lands a region.
 horizon-client game::region_teleport_tests::commands::commands_on_blocks_scores_and_functions_run_where_they_belong_with_no_landing lib daily resources
+# Players and the global tick: the scoreboard, teams, storage and bars; the lists, logins, respawns, difficulty and spectators across regions and levels, none landing.
+horizon-client game::region_teleport_tests::region_players_tests::the_scoreboard_teams_storage_and_bars_are_the_global_ticks_and_every_region_changes_them_without_landing lib daily resources
+horizon-client game::region_teleport_tests::region_players_tests::the_lists_logins_respawns_difficulty_and_spectators_cross_regions_and_levels_without_landing lib daily resources
 # Raids, the dragon fight, the level-wide spawners and the level's shared data run in the regions that own them, with no landing.
 horizon-client game::region_teleport_tests::a_raid_runs_its_waves_and_its_bar_in_the_region_of_its_village_with_no_landing lib daily resources
 horizon-client game::region_teleport_tests::the_dragon_fight_runs_in_the_region_that_holds_the_island_with_no_landing lib daily resources
