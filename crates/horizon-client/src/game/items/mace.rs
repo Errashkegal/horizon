@@ -370,8 +370,9 @@ impl Game<'_> {
         }
         hurt
     }
-    /// `Stats.DAMAGE_DEALT_RESISTED` (`LivingEntity.getDamageAfterMagicAbsorb`) and
-    /// `DAMAGE_DEALT_ABSORBED` (`LivingEntity.actuallyHurt`) for the player in place, in tenths.
+    /// Awards the player in place the tenths a hit's victims resisted and absorbed (the mobs'
+    /// `dealt_resisted` and `dealt_absorbed`), as `damage_dealt_resisted` and
+    /// `damage_dealt_absorbed`.
     fn award_dealt_stats(&mut self, resisted: i32, absorbed: i32) {
         if resisted > 0 {
             self.award_custom_stat("damage_dealt_resisted", resisted);
