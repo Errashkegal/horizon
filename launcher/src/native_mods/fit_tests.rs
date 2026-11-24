@@ -603,3 +603,176 @@ fn mixins_loops_and_internals_fit_while_declared_game_code_fingerprints_match() 
     std::fs::remove_dir_all(dir).unwrap();
     std::fs::remove_dir_all(partial).unwrap();
 }
+
+#[test]
+fn mixin_with_raw_internals_dependency_is_exact_internals() {
+    let dir = project_dir(
+        "fit-mixin-raw-internals",
+        Some(&[("fn:give", "h1"), ("game:fn:game::tick", "fn_h1")]),
+        None,
+    );
+    let manifest = dir.join(crate::native_mods::NATIVE_MANIFEST);
+    let text = std::fs::read_to_string(&manifest).unwrap()
+        + "[[native.mixin]]\nid = \"m\"\ntarget = \"game::tick\"\nkind = \"HEAD\"\nhelper = \"src/m.rs\"\n";
+    std::fs::write(&manifest, text).unwrap();
+    std::fs::write(dir.join("src/m.rs"), "").unwrap();
+    let cargo = dir.join("Cargo.toml");
+    let cargo_text = std::fs::read_to_string(&cargo).unwrap()
+        + "horizon-internals = { path = \".horizon/sdk/api/crates/horizon-internals\" }\n";
+    std::fs::write(&cargo, cargo_text).unwrap();
+
+    let bundle = crate::native_mods::bundle_in(&dir).unwrap().unwrap();
+    let project = api::Project::read(&bundle).unwrap();
+    let target = surface(&[("fn:give", "h1")]);
+    let matching =
+        std::collections::BTreeMap::from([("game:fn:game::tick".to_owned(), "fn_h1".to_owned())]);
+    assert_eq!(
+        judge_with_game(
+            &project,
+            OTHER_BUILD,
+            &mut || Ok(std::rc::Rc::new(target.clone())),
+            &matching,
+        )
+        .unwrap(),
+        Verdict::Exact {
+            made_for: pin(&dir),
+            why: "internals",
+            age: Age::Unknown,
+        }
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn judge_all_loads_build_data_game_fingerprints_for_mixin_mod() {
+    use horizon_platform::mod_package::{build_data, sdk};
+
+    let dir = project_dir(
+        "fit-judge-all-mixin",
+        Some(&[("fn:give", "h1"), ("game:fn:game::tick", "fn_h1")]),
+        None,
+    );
+    let manifest = dir.join(crate::native_mods::NATIVE_MANIFEST);
+    let text = std::fs::read_to_string(&manifest).unwrap()
+        + "[[native.mixin]]\nid = \"m\"\ntarget = \"game::tick\"\nkind = \"HEAD\"\nhelper = \"src/m.rs\"\n";
+    std::fs::write(&manifest, text).unwrap();
+    std::fs::write(dir.join("src/m.rs"), "").unwrap();
+    let bundle = crate::native_mods::bundle_in(&dir).unwrap().unwrap();
+    let project = api::Project::read(&bundle).unwrap();
+
+    let make_sdk = |commit: &str, fn_hash: &str| {
+        let root = tempfile::tempdir().unwrap();
+        let base_dir = root.path().join("base");
+        let tag_dir = base_dir.join(format!("sdk-{commit}"));
+        std::fs::create_dir_all(&tag_dir).unwrap();
+
+        let surf_bytes = serde_json::to_vec(&surface(&[("fn:give", "h1")])).unwrap();
+        std::fs::write(tag_dir.join("surface.json"), &surf_bytes).unwrap();
+
+        let fn_json = format!(
+            r#"{{"schema":1,"build":{{"commit":"{commit}"}},"functions":{{"game::tick":{{"sha256":"{fn_hash}"}}}}}}"#
+        );
+        let sdk_dir = root.path().join("sdk").join(commit);
+        let bd_dir = sdk_dir.join("build-data");
+        std::fs::create_dir_all(&bd_dir).unwrap();
+        std::fs::write(bd_dir.join(build_data::FUNCTIONS), &fn_json).unwrap();
+        let stamp_json = serde_json::json!({
+            "index": "test-index",
+            "asset": build_data::ARCHIVE,
+            "files": { build_data::FUNCTIONS: fn_json.len() as u64 },
+        });
+        std::fs::write(
+            sdk_dir.join("build-data.stamp"),
+            serde_json::to_vec(&stamp_json).unwrap(),
+        )
+        .unwrap();
+
+        let mut assets = std::collections::BTreeMap::new();
+        assets.insert(
+            "surface.json".to_owned(),
+            sdk::Asset {
+                sha256: horizon_release_sign::sha256_hex(&surf_bytes),
+                size: surf_bytes.len() as u64,
+                kind: sdk::Kind::Surface,
+                codec: sdk::Codec::None,
+                target: None,
+                side: None,
+            },
+        );
+        assets.insert(
+            build_data::ARCHIVE.to_owned(),
+            sdk::Asset {
+                sha256: "0".repeat(64),
+                size: 1,
+                kind: sdk::Kind::BuildData,
+                codec: sdk::Codec::Xz,
+                target: None,
+                side: None,
+            },
+        );
+        let index = sdk::Index {
+            schema: sdk::SCHEMA,
+            build: sdk::Build {
+                commit: commit.to_owned(),
+                game: "26.3".to_owned(),
+                date: "2026-11-24".to_owned(),
+                nightly: None,
+            },
+            package_format: 1,
+            toolchain: sdk::Toolchain {
+                rust: "1.88.0".to_owned(),
+            },
+            content_api: "0.2".to_owned(),
+            surface: sdk::Surface {
+                hash: "h".to_owned(),
+                previous: None,
+                source: None,
+                changes: vec![],
+                notes: vec![],
+            },
+            mixins: sdk::Mixins {
+                rev: "0".repeat(40),
+                patch: "0".repeat(64),
+            },
+            assets,
+            inputs: sdk::inputs(),
+        };
+        (
+            root,
+            sdk_cache::Sdk::test_sdk(index, sdk_dir),
+            sdk_cache::Base::Folder(base_dir),
+        )
+    };
+
+    let (_r1, matching_sdk, matching_base) = make_sdk(OTHER_BUILD, "fn_h1");
+    let verdicts = super::super::judge_all(&[project], &matching_sdk, &matching_base).unwrap();
+    assert_eq!(
+        verdicts,
+        vec![(
+            "greeter".to_owned(),
+            Verdict::Fits {
+                made_for: pin(&dir)
+            }
+        )]
+    );
+
+    let project = api::Project::read(&bundle).unwrap();
+    let (_r2, changed_sdk, changed_base) = make_sdk(OTHER_BUILD, "fn_h2");
+    let verdicts = super::super::judge_all(&[project], &changed_sdk, &changed_base).unwrap();
+    assert_eq!(
+        verdicts,
+        vec![(
+            "greeter".to_owned(),
+            Verdict::DoesNotFit {
+                made_for: pin(&dir),
+                age: Age::Unknown,
+                misfits: vec![Misfit {
+                    id: "game:fn:game::tick".into(),
+                    change: Change::Changed,
+                }],
+            }
+        )]
+    );
+
+    std::fs::remove_dir_all(dir).unwrap();
+}

@@ -378,6 +378,15 @@ pub(super) struct Sdk {
 }
 
 impl Sdk {
+    #[cfg(test)]
+    pub(super) fn test_sdk(index: Index, dir: PathBuf) -> Self {
+        Self {
+            index,
+            sha256: "test-index".to_owned(),
+            dir,
+        }
+    }
+
     pub(super) fn commit(&self) -> &str {
         &self.index.build.commit
     }
@@ -541,6 +550,76 @@ pub(super) fn surface(sdk: &Sdk, base: &Base) -> Result<mod_surface::Surface, Re
         }
     };
     mod_surface::Surface::read(&bytes).map_err(|error| refused(error.to_string()))
+}
+
+/// The game-code fingerprints (`game:fn:*`, `game:loop:*`, `game:internal:*:*`) of `sdk`'s build,
+/// loaded from its `build-data.tar.xz` archive (kept unpacked at `sdk.dir/build-data/`). When
+/// the SDK index does not list `build-data.tar.xz`, returns an empty map so any declared game-code
+/// entry fails closed.
+pub(super) fn game_fingerprints(
+    sdk: &Sdk,
+    base: &Base,
+) -> Result<BTreeMap<String, String>, Refusal> {
+    let name = horizon_platform::mod_package::build_data::ARCHIVE;
+    if sdk.index.asset(name).is_err() {
+        return Ok(BTreeMap::new());
+    }
+    let build = sdk.shown();
+    let refused = |why: String| Refusal::Refused {
+        build: build.clone(),
+        why,
+    };
+    let into = sdk.dir.join("build-data");
+    if !stamp_holds(sdk, name, &into) {
+        let stamp = stamp_path(&into);
+        let tag = tag(sdk.commit());
+        let listed = sdk.index.asset(name).map_err(|r| refused(r.to_string()))?;
+        let (archive, downloaded) = match base.local(&tag, name) {
+            Some(path) => (path, None),
+            None => {
+                let body = base
+                    .open(&tag, name)
+                    .map_err(|unread| match unread {
+                        Unread::Offline => Refusal::Offline {
+                            build: build.clone(),
+                            bytes: Some(listed.size),
+                        },
+                        Unread::Failed(why) => refused(why),
+                    })?
+                    .ok_or_else(|| refused(sdk::Refusal::Missing(vec![name.into()]).to_string()))?;
+                let file = sdk.dir.join(format!("{name}.{}.download", unique()));
+                crate::backend::save_checked_until(
+                    body,
+                    listed.size,
+                    name,
+                    &listed.sha256,
+                    &file,
+                    &|_| {},
+                    &|| Ok(()),
+                )
+                .map_err(refused)?;
+                (file.clone(), Some(file))
+            }
+        };
+        let made = in_place(sdk, name, &archive, &into, &stamp, &|| false);
+        if let Some(file) = downloaded {
+            let _ = fs::remove_file(file);
+        }
+        made.map_err(|refusal| match refusal {
+            Made::Cache(error) => Refusal::Cache(format!("{}: {error}", into.display())),
+            Made::Unpack(sdk::Refusal::Missing(_) | sdk::Refusal::Io(_)) if !archive.is_file() => {
+                refused(sdk::Refusal::Missing(vec![name.into()]).to_string())
+            }
+            Made::Unpack(
+                refusal @ (sdk::Refusal::Busy(_)
+                | sdk::Refusal::NoLocks(_)
+                | sdk::Refusal::Rename { .. }),
+            ) => Refusal::Cache(refusal.to_string()),
+            Made::Unpack(other) => refused(other.to_string()),
+            Made::Refused(refusal) => refusal,
+        })?;
+    }
+    horizon_platform::mod_package::build_data::game_fingerprints(&into).map_err(refused)
 }
 
 /// What a download reports as it goes: bytes done of the whole route's.

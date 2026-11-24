@@ -99,6 +99,7 @@ pub(super) fn table(dir: &Path) -> Option<UsesTable> {
 
 /// How `project` stands against build `build`, whose surface `surface` gives (asked for only when
 /// the mod was made for another build).
+#[cfg(test)]
 pub(super) fn judge(
     project: &api::Project<'_>,
     build: &str,
@@ -110,11 +111,28 @@ pub(super) fn judge(
 /// Like [`judge`], evaluating declared game-code fingerprints (`game:fn:<path>`,
 /// `game:internal:<kind>:<path>`, `game:loop:<name>`) against `game_fingerprints` alongside the
 /// API surface.
+#[cfg(test)]
 pub(super) fn judge_with_game(
     project: &api::Project<'_>,
     build: &str,
     surface: &mut dyn FnMut() -> Result<std::rc::Rc<mod_surface::Surface>, sdk_cache::Refusal>,
     game_fingerprints: &std::collections::BTreeMap<String, String>,
+) -> Result<Verdict, sdk_cache::Refusal> {
+    judge_with_game_loader(project, build, surface, &mut || {
+        Ok(std::rc::Rc::new(game_fingerprints.clone()))
+    })
+}
+
+/// Like [`judge_with_game`], loading the target build's game-code fingerprints lazily only when
+/// the mod declares game code or lists `game:*` entries in its `uses.json`.
+pub(super) fn judge_with_game_loader(
+    project: &api::Project<'_>,
+    build: &str,
+    surface: &mut dyn FnMut() -> Result<std::rc::Rc<mod_surface::Surface>, sdk_cache::Refusal>,
+    game_fingerprints: &mut dyn FnMut() -> Result<
+        std::rc::Rc<std::collections::BTreeMap<String, String>>,
+        sdk_cache::Refusal,
+    >,
 ) -> Result<Verdict, sdk_cache::Refusal> {
     let made_for = project.bundle.native().horizon.clone();
     if made_for == build {
@@ -137,8 +155,7 @@ pub(super) fn judge_with_game(
             }
         }
     }
-    let declared_game = declared_game_ids(manifest);
-    if declared_game.is_empty() && prebuilt::changes_game(project) == Some("internals") {
+    if prebuilt::uses_raw_internals(project) {
         let age = sdk_cache::age(&made_for, build);
         return Ok(Verdict::Exact {
             made_for,
@@ -146,6 +163,7 @@ pub(super) fn judge_with_game(
             age,
         });
     }
+    let declared_game = declared_game_ids(manifest);
     let Some(table) = table(&project.bundle.dir).filter(|table| table.made_for == made_for) else {
         let age = sdk_cache::age(&made_for, build);
         let why = (!declared_game.is_empty()).then_some("game-code");
@@ -163,8 +181,19 @@ pub(super) fn judge_with_game(
         }
     }
     let target = surface()?;
+    let needs_game =
+        !declared_game.is_empty() || table.entries.iter().any(|e| uses::is_game_code_id(&e.id));
+    let empty_game;
+    let loaded_game;
+    let game_map: &std::collections::BTreeMap<String, String> = if needs_game {
+        loaded_game = game_fingerprints()?;
+        loaded_game.as_ref()
+    } else {
+        empty_game = std::collections::BTreeMap::new();
+        &empty_game
+    };
     if let Fit::DoesNotFit(misfits) =
-        uses::fits_with_game(&table.entries, target.as_ref(), game_fingerprints)
+        uses::fits_with_game(&table.entries, target.as_ref(), game_map)
     {
         let age = sdk_cache::age(&made_for, build);
         return Ok(Verdict::DoesNotFit {
