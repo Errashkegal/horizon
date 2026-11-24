@@ -2625,7 +2625,9 @@ impl Game<'_> {
         });
         let vehicles: Vec<VehicleMotion> = carts.chain(boats).collect();
         let present: FxHashSet<u32> = vehicles.iter().map(|v| v.id).collect();
-        self.sculk.vehicle_steps.retain(|id, _| present.contains(id));
+        self.sculk
+            .vehicle_steps
+            .retain(|id, _| present.contains(id));
         let ticking = self.entity_ticking_area();
         for v in vehicles {
             let ticked = ticking(v.at.x.floor() as i32, v.at.z.floor() as i32);
@@ -2691,9 +2693,7 @@ impl Game<'_> {
             });
         } else if v.in_water {
             entry.next_step = (move_dist as i32).wrapping_add(1) as f32;
-            self.post_game_event_with("minecraft:swim", at, |g| {
-                g.entity_event_context(v.id, None)
-            });
+            self.post_game_event_with("minecraft:swim", at, |g| g.entity_event_context(v.id, None));
         }
     }
     /// `LivingEntity.die` with the catalyst's reach: a death event at the
