@@ -1052,12 +1052,23 @@ impl<'a, 'w> Finder<'a, 'w> {
         let pad = |side: f64| (f64::from(1.1f32) - side).max(0.0);
         let grown = b.inflate(Vec3::new(pad(size.x), pad(size.y), pad(size.z)));
         let (min, max) = (grown.min_position(), grown.max_position());
-        let min = [min.x.floor() as i32, min.y.floor() as i32, min.z.floor() as i32];
-        let max = [max.x.floor() as i32, max.y.floor() as i32, max.z.floor() as i32];
+        let min = [
+            min.x.floor() as i32,
+            min.y.floor() as i32,
+            min.z.floor() as i32,
+        ];
+        let max = [
+            max.x.floor() as i32,
+            max.y.floor() as i32,
+            max.z.floor() as i32,
+        ];
         for _ in 0..10 {
             let random = self.random.as_deref_mut()?;
             let mut draw = |axis: usize| {
-                min[axis] + random.next_int_bound(max[axis] - min[axis] + 1).unwrap_or(0)
+                min[axis]
+                    + random
+                        .next_int_bound(max[axis] - min[axis] + 1)
+                        .unwrap_or(0)
             };
             let candidate = [draw(0), draw(1), draw(2)];
             if self.can_start_at(candidate[0], candidate[1], candidate[2]) {
@@ -2259,7 +2270,10 @@ mod tests {
             drop(finder);
             assert_eq!(random.next_long(), LegacyRandom::new(7).next_long());
         });
-        assert!(ran, "prepared vanilla test resources required for daily test");
+        assert!(
+            ran,
+            "prepared vanilla test resources required for daily test"
+        );
     }
 
     #[test]
