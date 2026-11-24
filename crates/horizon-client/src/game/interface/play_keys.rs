@@ -195,6 +195,12 @@ impl Game<'_> {
             // key.toggleGui is a KeyMapping: it clicks only with no screen open.
             KeyCode::F1 if self.screen == Screen::Playing => self.toggle_hide_gui(),
             KeyCode::F11 => self.toggle_fullscreen(),
+            // key.toggleSpectatorShaderEffects (Minecraft.handleKeybinds): a spectated
+            // creeper's, spider's or enderman's view shader off and on. F3+F4 never gets here
+            // (`debug_key` takes it for the game mode switcher).
+            KeyCode::F4 if self.screen == Screen::Playing && !self.replay.playing() => {
+                self.toggle_spectator_post_effect()
+            }
             KeyCode::F5 if self.screen == Screen::Playing && !self.replay.playing() => {
                 self.cycle_camera()
             }
