@@ -183,14 +183,14 @@ fn with_overlays(id: &str, base: ResourceSource) -> Option<ResourceSource> {
         .ok()
         .and_then(|bytes| crate::packs::parse_meta(&bytes))
         .unwrap_or_default();
-    let overlays =
-        match crate::packs::overlays_for(&meta, horizon_core::version::DATA_PACK_FORMAT) {
-            Ok(overlays) => overlays,
-            Err(error) => {
-                log::warn!("Failed to read pack {id} metadata: {error}");
-                return None;
-            }
-        };
+    let overlays = match crate::packs::overlays_for(&meta, horizon_core::version::DATA_PACK_FORMAT)
+    {
+        Ok(overlays) => overlays,
+        Err(error) => {
+            log::warn!("Failed to read pack {id} metadata: {error}");
+            return None;
+        }
+    };
     ResourceSource::overlaid(base, &overlays)
         .inspect_err(|error| log::warn!("Failed to open pack {id}: {error}"))
         .ok()
@@ -2130,7 +2130,10 @@ mod tests {
         );
         write("ov/data/ov/function/hello.mcfunction", "say base");
         write("ov/data/ov/function/kept.mcfunction", "say kept");
-        write("ov/new/pack.mcmeta", r#"{"pack":{"description":"overlay"}}"#);
+        write(
+            "ov/new/pack.mcmeta",
+            r#"{"pack":{"description":"overlay"}}"#,
+        );
         write("ov/new/data/ov/function/hello.mcfunction", "say overlay");
         write("ov/new/data/ov/function/only.mcfunction", "say only");
         write("ov/new/data/ov/function/both.mcfunction", "say new");
