@@ -107,7 +107,19 @@ impl Game<'_> {
     /// `ServerGamePacketListenerImpl.handleContainerClick` for the guest `conn`: the hub's
     /// click, run with the host lifted out of the game. Returns the stacks the click threw out.
     pub(super) fn lan_hub_click(&mut self, conn: u32, p: &play::ContainerClick) -> Vec<ItemStack> {
-        self.with_lan_lifted(|game, host| {
+        let Some((thrown, crafted)) = self.with_lan_lifted(|game, host| {
+            let mut stacks: Vec<ItemStack> = Vec::new();
+            if let Some(g) = host.hub.guest(conn) {
+                stacks.extend(g.inventory.iter().flatten().cloned());
+                stacks.extend(g.carried.iter().cloned());
+            }
+            for &id in game.maps.data.keys() {
+                let mut stub = ItemStack::new("minecraft:filled_map", 1);
+                stub.data_mut().map_id = Some(id);
+                stacks.push(stub);
+            }
+            let maps = game.level_maps(stacks.iter());
+            let crafted = std::cell::RefCell::new(Vec::new());
             // The game is lent to the click as the mods' `menu_slot_rules` (their read-only `Host`).
             // `self.lan` is `None` meanwhile: what a hook reads of the LAN host answers as if none
             // were open.
@@ -115,14 +127,27 @@ impl Game<'_> {
                 world_items!(game),
                 &world_stations!(game).enchantments,
                 Some(&*game),
+                Some(&maps),
+                &crafted,
             );
             let Some(mut prepared) = host.hub.prepare_click(conn, p, &game.world) else {
-                return Vec::new();
+                return (Vec::new(), Vec::new());
             };
             // The game is whole here: `game` can be read or written while the hub clicks.
             let outcome = host.hub.run_click(&mut prepared, p, &rules);
-            host.hub.finish_click(prepared, p, &mut game.world, outcome)
-        })
-        .unwrap_or_default()
+            let thrown = host.hub.finish_click(prepared, p, &mut game.world, outcome);
+            game.register_made_maps(maps);
+            (thrown, crafted.into_inner())
+        }) else {
+            return Vec::new();
+        };
+        if !crafted.is_empty() {
+            self.as_guest(conn, |g| {
+                for (item, count) in crafted {
+                    g.award_stat("crafted", &item, count);
+                }
+            });
+        }
+        thrown
     }
 }

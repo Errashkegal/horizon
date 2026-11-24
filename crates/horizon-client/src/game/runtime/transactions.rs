@@ -349,6 +349,15 @@ impl Level {
     }
 }
 
+/// Snapshot of map state before [`Game::process_crafted_map_in_transaction`] so a caller that
+/// stores 0 items can undo the reservation cleanly.
+pub(super) struct CraftedMapReservation {
+    prev_maps_last_id: Option<i32>,
+    prev_tx_map_last_id: Option<Option<i32>>,
+    prev_tx_added_len: usize,
+    added_id: Option<i32>,
+}
+
 impl Game<'_> {
     /// Actual transaction/restore events for storage-attempt regression traces.
     #[cfg(test)]
@@ -942,14 +951,21 @@ impl Game<'_> {
     }
     /// Runs `MapItem.onCraftedPostProcess` on `stack` inside the active transaction, reserving
     /// any derived map ID transactionally so an aborted hand-out does not burn a map ID or leave
-    /// orphan map data behind. Returns true when `map_post_processing` was applied.
-    pub(super) fn process_crafted_map_in_transaction(&mut self, stack: &mut ItemStack) -> bool {
+    /// orphan map data behind. Returns a reservation handle when `map_post_processing` was
+    /// applied; callers that end up storing 0 items must call [`Self::undo_crafted_map_reservation`]
+    /// so no map ID or map data leaks into the enclosing transaction.
+    pub(super) fn process_crafted_map_in_transaction(
+        &mut self,
+        stack: &mut ItemStack,
+    ) -> Option<CraftedMapReservation> {
         if &*stack.item != "minecraft:filled_map" {
-            return false;
+            return None;
         }
-        let Some(post) = stack.data().and_then(|d| d.map_post_processing) else {
-            return false;
-        };
+        let post = stack.data().and_then(|d| d.map_post_processing)?;
+        let prev_maps_last_id = self.maps.last_id;
+        let prev_tx_map_last_id = self.transactions.last().and_then(|l| l.map_last_id);
+        let prev_tx_added_len = self.transactions.last().map_or(0, |l| l.added_maps.len());
+        let mut added_id = None;
         stack.data_mut().map_post_processing = None;
         if let Some(source_id) = stack.data().and_then(|d| d.map_id)
             && let Some(data) = self
@@ -960,13 +976,32 @@ impl Game<'_> {
                 level.map_last_id.get_or_insert(self.maps.last_id);
             }
             let new_id = self.new_map_id(data);
+            added_id = Some(new_id);
             if let Some(level) = self.transactions.last_mut() {
                 level.added_maps.push(new_id);
             }
             stack.data_mut().map_id = Some(new_id);
         }
         stack.tidy();
-        true
+        Some(CraftedMapReservation {
+            prev_maps_last_id,
+            prev_tx_map_last_id,
+            prev_tx_added_len,
+            added_id,
+        })
+    }
+
+    /// Undoes a reservation made by [`Self::process_crafted_map_in_transaction`] when the caller
+    /// ends up storing 0 items, leaving `self.maps` and the active transaction journal untouched.
+    pub(super) fn undo_crafted_map_reservation(&mut self, res: CraftedMapReservation) {
+        if let Some(id) = res.added_id {
+            self.maps.data.remove(&id);
+        }
+        self.maps.last_id = res.prev_maps_last_id;
+        if let Some(level) = self.transactions.last_mut() {
+            level.added_maps.truncate(res.prev_tx_added_len);
+            level.map_last_id = res.prev_tx_map_last_id;
+        }
     }
     /// `after_commit` for a caller holding only `&self`: inside a transaction it is staged
     /// with the innermost one, so an abort drops it; with none open it comes back for the

@@ -4043,7 +4043,8 @@ pub(crate) mod tests {
             }
         }
 
-        with_menu(Kind::Crafting, |env, menu| {
+        bare_env(|env| {
+            let mut menu = Menu::new(Kind::Crafting);
             let maps = TestMaps {
                 states: std::cell::RefCell::new(std::collections::HashMap::from([(0, (false, 0))])),
                 next_id: std::cell::Cell::new(1),
@@ -4058,7 +4059,7 @@ pub(crate) mod tests {
 
             // A refused staged hand-out keeps the original stack's post-processing and burns no map ID.
             let refused = MenuSlotView {
-                menu,
+                menu: &mut menu,
                 env: &env,
                 slot: 0,
             }
@@ -4077,7 +4078,7 @@ pub(crate) mod tests {
             // An accepted staged hand-out commits the derived map ID and records the crafted count.
             let mut delivered = None;
             let accepted = MenuSlotView {
-                menu,
+                menu: &mut menu,
                 env: &env,
                 slot: 0,
             }

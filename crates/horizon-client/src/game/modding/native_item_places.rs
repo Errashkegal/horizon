@@ -229,13 +229,33 @@ impl Game<'_> {
             if !fits {
                 return 0;
             }
-            let processed = self.process_crafted_map_in_transaction(&mut rest);
-            self.journal_menus(menu.fields().player);
-            if let Some(held) = self.native_menu_storage(*menu, *slot) {
-                fill(held, &mut rest);
+            let reservation = self.process_crafted_map_in_transaction(&mut rest);
+            let put = match self.native_menu_storage(*menu, *slot) {
+                Some(held) => {
+                    let count = held.as_ref().map_or(0, |h| h.count);
+                    let room = match held {
+                        Some(h) if count > 0 && !h.same_item_same_components(&rest) => 0,
+                        _ => max.saturating_sub(count),
+                    };
+                    if room == 0 {
+                        0
+                    } else {
+                        self.journal_menus(menu.fields().player);
+                        if let Some(held) = self.native_menu_storage(*menu, *slot) {
+                            fill(held, &mut rest);
+                        }
+                        stack.count - rest.count
+                    }
+                }
+                None => 0,
+            };
+            if put == 0 {
+                if let Some(res) = reservation {
+                    self.undo_crafted_map_reservation(res);
+                }
+                return 0;
             }
-            let put = stack.count - rest.count;
-            if processed && put > 0 {
+            if reservation.is_some() {
                 self.defer_effect(super::transactions::DeferredEffect::ItemStat {
                     player: menu.fields().player.uuid(),
                     stat: "crafted",
@@ -317,16 +337,26 @@ impl Game<'_> {
                 return;
             }
             let mut written = g.player_place(place).cloned().flatten();
-            let processed = matches!(place, ItemPlace::PlayerCursor { .. })
-                && g.process_crafted_map_in_transaction(&mut rest);
+            let reservation = if matches!(place, ItemPlace::PlayerCursor { .. }) {
+                g.process_crafted_map_in_transaction(&mut rest)
+            } else {
+                None
+            };
             fill(&mut written, &mut rest);
+            if rest.count == stack.count {
+                if let Some(res) = reservation {
+                    g.undo_crafted_map_reservation(res);
+                }
+                return;
+            }
             g.write_player_place(place, written);
-            if processed && went > 0 {
+            let placed_into_place = stack.count - rest.count;
+            if reservation.is_some() && placed_into_place > 0 {
                 g.defer_effect(super::transactions::DeferredEffect::ItemStat {
                     player,
                     stat: "crafted",
                     item: rest.item.clone(),
-                    amount: went as i32,
+                    amount: placed_into_place as i32,
                 });
             }
             if let Some(rest) = (rest.count > 0)

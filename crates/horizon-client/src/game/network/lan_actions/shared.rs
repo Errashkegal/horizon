@@ -280,6 +280,8 @@ struct ItemRules<'a>(
     &'a horizon_client::items::Items,
     &'a horizon_client::enchant::Enchantments,
     Option<&'a dyn horizon_client::menu::SlotRules>,
+    Option<&'a dyn horizon_client::menu::Maps>,
+    &'a std::cell::RefCell<Vec<(String, i32)>>,
 );
 impl Rules for ItemRules<'_> {
     fn items(&self) -> &horizon_client::items::Items {
@@ -293,6 +295,12 @@ impl Rules for ItemRules<'_> {
     }
     fn slot_rules(&self) -> Option<&dyn horizon_client::menu::SlotRules> {
         self.2
+    }
+    fn maps(&self) -> Option<&dyn horizon_client::menu::Maps> {
+        self.3
+    }
+    fn record_crafted(&self, item: &str, count: i32) {
+        self.4.borrow_mut().push((item.to_owned(), count));
     }
 }
 
