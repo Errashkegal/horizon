@@ -213,7 +213,7 @@ fn a_line_said_in_a_region_stays_there_and_is_kept_for_the_others() {
     ));
     assert!(region.chat_filter_matches("a badword here"));
 
-    // A command reaches every player: every region must come home for it.
+    // A command is the player's region's too: nothing comes home for it.
     let (mut hub, _out) = hub_with_a_guest();
     hub.away.insert(hub.guests[0].conn);
     publish_packet(
@@ -223,7 +223,7 @@ fn a_line_said_in_a_region_stays_there_and_is_kept_for_the_others() {
         }),
     );
     with_input_context(|ctx| drop(hub.poll(ctx)));
-    assert!(matches!(hub.away_needs_server(), AwayNeed::All("command")));
+    assert!(matches!(hub.away_needs_server(), AwayNeed::Conns(c) if c.is_empty()));
 }
 
 /// The timer's balance is given a player's own time since it was last ticked, by whichever hub ticks it: a player

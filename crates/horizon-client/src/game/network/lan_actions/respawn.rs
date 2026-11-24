@@ -18,7 +18,8 @@ impl Game<'_> {
         // A player of a resident region respawns in it, when the respawn point is in the region's level: the
         // chunks round the world spawn are theirs to load (the split, merge or hand-off that follows takes the
         // player to the region that has them). A respawn point in another level is a trip between levels: the
-        // region comes home for it, and the server's thread respawns the player ([`Game::run_after_arrivals`]).
+        // dead player is handed to the server thread's game, which respawns them there at the start of this
+        // level's next pass (`Game::deliver_respawn_handoffs`); no region comes home for it.
         if self.regions.link.is_some()
             && self.options.dedicated.is_some()
             && host.hub.guests[i]
@@ -29,9 +30,26 @@ impl Game<'_> {
                         || host.hub.guests[i].dimension != self.dim.id()
                 })
         {
-            if let Some(host) = self.lan.as_mut() {
-                host.hub.guests.update(i, |g| g.respawn_for_server = true);
-            }
+            let dim = self.dim;
+            let position = host.hub.guests[i].position;
+            let Some(kit) = self.lan.as_mut().and_then(|h| h.take_player_kit(conn, dim)) else {
+                return;
+            };
+            self.bind_lan_residents();
+            self.regions.conns_dirty = true;
+            self.regions
+                .tasks
+                .hand_off(crate::game::region_tasks::HandOff {
+                    kit,
+                    from: dim,
+                    arrival: crate::game::region_tasks::Arrival {
+                        dim,
+                        position,
+                        rotation: None,
+                    },
+                    trip: None,
+                    respawn: true,
+                });
             return;
         }
         let (uuid, entity_id) = (host.hub.guests[i].uuid, host.hub.guests[i].entity_id);
@@ -856,31 +874,19 @@ fn host_after_arrival(game: &mut Game<'_>, i: usize, what: AfterArrival) {
 
 impl Game<'_> {
     /// What a player's game owes them at the start of its tick: a respawn at the world spawn finds its free
-    /// column ([`AfterArrival`]), a respawn into another level is made (their region came home for it). A
-    /// stray the server's thread holds for a level with resident regions waits: its region does it.
+    /// column ([`AfterArrival`]). A stray the server's thread holds for a level with resident regions waits: its
+    /// region does it.
     pub(in crate::game) fn run_after_arrivals(&mut self) {
         let on_server = self.regions.link.is_none();
         let waits = on_server && self.level_has_residents(self.dim);
         let Some(host) = self.lan.as_ref() else {
             return;
         };
-        let mut respawns = Vec::new();
         let mut trips = Vec::new();
         for g in host.hub.guests.iter() {
-            if on_server && g.respawn_for_server {
-                respawns.push(g.conn);
-            }
             if !waits && g.placed && g.after_arrival == Some(AfterArrival::WorldSpawnTrip) {
                 trips.push(g.conn);
             }
-        }
-        for conn in respawns {
-            if let Some(host) = self.lan.as_mut()
-                && let Some(i) = host.hub.guests.iter().position(|g| g.conn == conn)
-            {
-                host.hub.guests.update(i, |g| g.respawn_for_server = false);
-            }
-            self.guest_respawn(conn);
         }
         for conn in trips {
             if let Some(host) = self.lan.as_mut()

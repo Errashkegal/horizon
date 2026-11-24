@@ -1076,6 +1076,7 @@ impl Game<'_> {
                     rotation: None,
                 },
                 trip: Some(trip),
+                respawn: false,
             });
         }
     }

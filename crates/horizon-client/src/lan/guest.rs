@@ -513,9 +513,6 @@ pub struct Guest {
     /// that waits for the world spawn's chunks is set up there, in whichever region ends up holding the player
     /// (a split, a merge or a hand-off may move them before then).
     pub after_arrival: Option<AfterArrival>,
-    /// The player's respawn goes to another level than their region's: the region comes home for it, and the
-    /// server's thread respawns them.
-    pub respawn_for_server: bool,
     /// `LivingEntity.deathTime`: ticks since the guest died.
     pub death_time: u32,
     /// The player record is materialized for gameplay and handle lookup.
@@ -908,7 +905,6 @@ impl Guest {
             dead: false,
             death_canceled: false,
             after_arrival: None,
-            respawn_for_server: false,
             death_time: 0,
             placed: false,
             handover: None,

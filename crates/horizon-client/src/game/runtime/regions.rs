@@ -145,6 +145,19 @@ impl Regions {
         players: &[(i32, i32)],
         view: i32,
     ) -> Self {
+        Self::with_anchors(ticking, players, view, &[])
+    }
+
+    /// [`Regions::new`] with areas that stay whole in one region: each anchor's chunk and the chunks within its
+    /// radius (a raid's area, the End's island during its fight: game/runtime/region_level_data.rs). An anchor's
+    /// sections join any region whose sections touch them, so a region that reaches into a raid's area merges
+    /// with the raid's; an anchor no player is near keeps nothing (its region has no player).
+    pub(super) fn with_anchors(
+        ticking: impl IntoIterator<Item = (i32, i32)>,
+        players: &[(i32, i32)],
+        view: i32,
+        anchors: &[((i32, i32), i32)],
+    ) -> Self {
         let mut kind: FxHashMap<(i32, i32), u8> = FxHashMap::default();
         for (x, z) in ticking {
             kind.insert((x >> SECTION_SHIFT, z >> SECTION_SHIFT), TICKING);
@@ -156,6 +169,13 @@ impl Regions {
             }
             for sx in (x - view) >> SECTION_SHIFT..=(x + view) >> SECTION_SHIFT {
                 for sz in (z - view) >> SECTION_SHIFT..=(z + view) >> SECTION_SHIFT {
+                    kind.entry((sx, sz)).or_insert(VIEW);
+                }
+            }
+        }
+        for &((x, z), r) in anchors {
+            for sx in (x - r) >> SECTION_SHIFT..=(x + r) >> SECTION_SHIFT {
+                for sz in (z - r) >> SECTION_SHIFT..=(z + r) >> SECTION_SHIFT {
                     kind.entry((sx, sz)).or_insert(VIEW);
                 }
             }
@@ -395,6 +415,9 @@ pub(super) struct RegionState {
         std::sync::mpsc::Receiver<super::region_tasks::Outcome>,
         usize,
     )>,
+    /// The command now running here gave its work to another game whole (`route_out`): what it did here is not
+    /// what it did, and the sender is told what that game answers.
+    pub(super) routed_away: bool,
     /// The console's command that also ran in other regions: their channels and the console's own outcome, until
     /// the code that ran it holds the command for them ([`Game::hold_console_scatter`]).
     pub(super) console_scattered: Option<(
@@ -426,6 +449,12 @@ pub(super) struct RegionState {
     /// unloaded (and saved) them, so no other game loads a chunk and its entities while this one still holds
     /// them. Its streamer keeps none of their chunks.
     pub(super) leaving: Arc<std::sync::RwLock<FxHashSet<super::region_map::Section>>>,
+    /// The scoreboard, boss bars and storage as this region read them and the changes it sent, or the global
+    /// tick's record of what it took in (global_scores.rs).
+    pub(super) scores: super::global_scores::RegionScores,
+    /// The ops, bans and whitelist as this game last checked its players against them (region_players.rs).
+    pub(super) lists_seen: u64,
+    pub(super) reconciling_lists: bool,
 }
 
 /// Region games made and not in use.
@@ -486,7 +515,7 @@ pub(super) struct RegionLink {
 
 /// What one level's resident regions share.
 #[derive(Default)]
-pub(super) struct SetShared {
+pub(in crate::game) struct SetShared {
     /// Who owns each section.
     pub(super) map: SectionMap,
     /// Pairs of regions within the merge radius of each other (the smaller id first), found by their own threads:
@@ -853,15 +882,27 @@ enum Land {
     Slots(Vec<(usize, &'static str)>),
 }
 
+/// Whether region game `w` has nothing left to tick: no player, no chunk, no entity, and its streamer has nothing in
+/// flight (the unloaded chunks are written).
+fn region_is_spent(w: &Game<'_>) -> bool {
+    w.lan
+        .as_ref()
+        .is_none_or(|h| h.hub.guests.iter().all(|g| !h.hub.here(g)))
+        && w.world.chunks.is_empty()
+        && w.entity_count() == 0
+        && !w.streaming.busy()
+}
+
 /// Whether region game `w` has something for the server's thread, so its region must come back: a command that
-/// reaches past it, a trip between levels, a menu of a native mod, a raid (`region_raids_want_home`). A player
+/// reaches past it, a trip between levels, a menu of a native mod. A raid or the dragon fight is not: the region
+/// that owns its ground runs it (game/runtime/region_level_data.rs). A player
 /// joining, leaving, dying or respawning is not among them: their region handles it, and tells the other regions
 /// through the shared list, the chat relay and the entity tracker.
 fn wants_land(w: &Game<'_>) -> bool {
     // A respawn at the world spawn of the region's own level waits for chunks in the region, as any region's
     // player does: only a trip between levels is the server thread's.
     let trips_between_levels = w.has_trip_between_levels();
-    if !w.level_teleports.is_empty() || trips_between_levels || w.region_raids_want_home() {
+    if !w.level_teleports.is_empty() || trips_between_levels {
         return true;
     }
     // An arrival whose exit reaches past the region's ground, and a vehicle that carries a player into a
@@ -877,7 +918,6 @@ fn wants_land(w: &Game<'_>) -> bool {
     !h.commands.is_empty()
         || !h.quiet.is_empty()
         || !h.hub.native_menu_events.is_empty()
-        || h.hub.guests.iter().any(|g| g.respawn_for_server)
 }
 
 impl Game<'_> {
@@ -988,6 +1028,8 @@ impl Game<'_> {
     /// `/give Bob minecraft:diamond` must find the item there. Built once by the server and copied when a
     /// table it holds has a different size (a datapack reload), not at every lend.
     fn copy_command_tables_from(&mut self, from: &Game<'_>) {
+        // The functions a command runs (`/function`, a command block's), loaded by the server's game.
+        self.fns.share_from(&from.fns);
         let (a, b) = (&self.ui.registries, &from.ui.registries);
         let same = a.items.len() == b.items.len()
             && a.functions.len() == b.functions.len()
@@ -1210,6 +1252,7 @@ impl Game<'_> {
         self.merge_region_scores(w);
         self.take_maps_back(w);
         self.take_raids_back(w);
+        self.take_level_owned_back(w);
         let stand_in = self.world.stand_in();
         let mut region_world = std::mem::replace(&mut w.world, stand_in);
         // Entities the region's chunks loaded that it has not added yet go to the server's list: its next
@@ -1340,10 +1383,6 @@ impl Game<'_> {
     /// The serial phases that follow always run, on what this thread still holds: what no region owns, and the
     /// whole level in a tick the regions are back.
     pub(super) fn tick_world_regions(&mut self) -> Result<()> {
-        // The End is one region while its dragon fight runs: the fight belongs to the server's thread. So is a
-        // level with a raid near a player, or whose raids are not read yet (`raids_let_regions`).
-        let fighting = self.dim == Dim::End && !(self.fight.killed || self.fight.previously_killed);
-        let raiding = !self.raids_let_regions();
         if self.regions.worker {
             return Ok(());
         }
@@ -1354,6 +1393,11 @@ impl Game<'_> {
         if region_threads_on() {
             self.record_home_census();
             self.tick_global();
+            // The dead players regions handed over to respawn in another level, who died in this one.
+            self.deliver_respawn_handoffs();
+            // A player away in a region who logged in again; the server's lists as changed since.
+            self.kick_away_duplicates();
+            self.reconcile_server_lists();
         }
         // The server's own ids come from the shared pool whenever its block runs low, whichever level ticks and
         // split or not: a level that is never split (the End) spawning past its block would hand out the ids
@@ -1363,9 +1407,9 @@ impl Game<'_> {
         {
             self.refill_entity_ids(&pool);
         }
-        if !region_threads_on() || fighting || raiding {
-            // The parallel tick went off, the End's fight or a raid began, with regions out: they come back, or
-            // their chunks, entities and players stay frozen away from the server.
+        if !region_threads_on() {
+            // The parallel tick went off with regions out: they come back, or their chunks, entities and players
+            // stay frozen away from the server.
             self.land_level_residents();
             return Ok(());
         }
@@ -1412,6 +1456,11 @@ impl Game<'_> {
         if players.len() < 2 {
             return Ok(());
         }
+        // A raid's area and the End's island in its fight stay whole in one region.
+        if self.dimension_type().has_ender_dragon_fight && self.holds_fight() {
+            self.load_fight();
+        }
+        let anchors = self.level_anchors();
         let levels = self.tickets.levels();
         let ticking = self
             .world
@@ -1421,7 +1470,7 @@ impl Game<'_> {
             .filter(|&(x, z)| levels.block_ticking(x, z));
         // One chunk wider than a player's view, as `residents_must_land` asks for: a player standing still
         // never counts as having left its region.
-        let regions = Regions::new(ticking, &players, view + 1);
+        let regions = Regions::with_anchors(ticking, &players, view + 1, &anchors);
         if regions.count < 2 {
             return Ok(());
         }
@@ -1486,6 +1535,10 @@ impl Game<'_> {
             .into_iter();
         let split = self.split_level(&regions, false);
         let shared = Arc::new(SetShared::default());
+        // A command on a place of this level runs in the region that owns it (region_scatter.rs).
+        self.regions
+            .tasks
+            .set_level_map(dim, Some(Arc::clone(&shared)));
         let mut set = ResidentSet {
             games: Vec::with_capacity(regions.count),
             lent: Default::default(),
@@ -1510,6 +1563,7 @@ impl Game<'_> {
             w.copy_world_settings_from(self);
             w.refill_entity_ids(&pool);
             self.lend_maps(&mut w);
+            self.lend_level_owned(&mut w, &|c| regions.of_chunk(c) == Some(k));
             let conns: Vec<u32> = guests.iter().map(|g| g.conn).collect();
             host.hub.away.extend(conns.iter().copied());
             let mut shell = w.lan.take().unwrap_or_else(|| host.region_shell());
@@ -1611,6 +1665,20 @@ impl Game<'_> {
                 host.hub.release_unowned_away(&owned);
             }
             self.route_strays(&mut set);
+            // Raids and the dragon fight a region gave up go on to the region that owns their ground now.
+            self.offer_level_owned(&set.shared);
+            // The regions with nothing left in them end where they are.
+            let mut k = 0;
+            while k < set.games.len() {
+                if set.games[k].wants.is_some() && self.end_spent_region(&mut set, k) {
+                    continue;
+                }
+                k += 1;
+            }
+            if set.games.is_empty() {
+                self.land_resident_set(set);
+                return None;
+            }
             match self.residents_must_land(&set) {
                 Some(Land::All(why)) => {
                     self.regions.prof.landed_because(why);
@@ -1929,6 +1997,45 @@ impl Game<'_> {
         drop(slot);
     }
 
+    /// Region `k`'s own thread found nothing left in it ([`region_is_spent`]): it ends where it is. Its sections are
+    /// nobody's, the tasks queued for it are the server's, and its game goes back to the spares. False while it is
+    /// in its tick, or when someone came to it since (a join, a hand-off): it lives on.
+    fn end_spent_region(&mut self, set: &mut ResidentSet, k: usize) -> bool {
+        if !set.games[k].at_rest() {
+            return false;
+        }
+        let slot = &mut set.games[k];
+        if !slot.born.is_empty() || slot.game.as_deref().is_none_or(|w| !region_is_spent(w)) {
+            slot.wants = None;
+            return false;
+        }
+        let mut slot = set.games.remove(k);
+        let uid = slot.uid;
+        let game = slot.game.take();
+        self.streaming.lent = None;
+        let shared = Arc::clone(&set.shared);
+        Arc::make_mut(&mut set.lent)
+            .retain(|&c| shared.map.owner_of_chunk(c).is_none_or(|o| o.id != uid));
+        self.streaming.lent = Some(Arc::clone(&set.lent));
+        set.shared.map.release_all(uid);
+        self.regions
+            .tasks
+            .merge_region(uid, super::region_tasks::SERVER);
+        if let Some(host) = self.lan.as_mut() {
+            host.hub.release_away_conns(&slot.conns);
+            take_sleep(&mut host.hub.away_sleep, std::mem::take(&mut slot.sleep));
+        }
+        if let Some(w) = game {
+            self.regions.spares.give(w);
+        }
+        self.regions.prof.ended_empty();
+        log::info!(
+            "regions: region {uid} of {} ended: nobody and nothing is left in it",
+            self.dim.id()
+        );
+        true
+    }
+
     /// Whether resident regions have to come back before the next tick: all of them, or only some. No timer is
     /// among the reasons: a region comes home because the server's thread has something to do with it.
     fn residents_must_land(&self, set: &ResidentSet) -> Option<Land> {
@@ -1958,9 +2065,6 @@ impl Game<'_> {
                 }
             }
         }
-        if !self.level_teleports.is_empty() {
-            return Some(Land::All("teleport"));
-        }
         for (k, s) in set.games.iter().enumerate() {
             if s.landed {
                 continue;
@@ -1970,9 +2074,6 @@ impl Game<'_> {
             };
             if wants_land(w) {
                 add(k, "region wants");
-            } else if let Some(why) = s.wants {
-                // Its own thread found no player left in it.
-                add(k, why);
             }
         }
         (!slots.is_empty()).then_some(Land::Slots(slots))
@@ -2077,6 +2178,7 @@ impl Game<'_> {
         w.copy_world_settings_from(self);
         w.refill_entity_ids(&pool);
         self.lend_maps(&mut w);
+        self.lend_level_owned(&mut w, &|c| layout.of_chunk(c).is_some());
         let conns: Vec<u32> = guests.iter().map(|g| g.conn).collect();
         host.hub.away.extend(conns.iter().copied());
         let mut shell = w.lan.take().unwrap_or_else(|| host.region_shell());
@@ -2101,6 +2203,8 @@ impl Game<'_> {
 
     /// The resident regions of the level in place back: their parts of the level and their players.
     fn land_resident_set(&mut self, mut set: ResidentSet) {
+        // The level's ground is the server's game's again.
+        self.regions.tasks.forget_level_map(&set.shared);
         self.route_region_chat(Some(&mut set));
         self.streaming.lent = None;
         // Everything is home: the server's streamer owns the level again, once the regions' chunks are in.
@@ -2387,8 +2491,12 @@ impl Game<'_> {
 
     /// One region game's phases of the tick: the level's entities and blocks in its chunks, around its players.
     pub(super) fn tick_region_phases(&mut self) -> Result<()> {
-        // The level's clock, weather, rules and border as the global tick last published them.
+        // The level's clock, weather, rules and border as the global tick last published them, and the server's
+        // scoreboard, boss bars and storage.
         self.read_global();
+        self.read_shared_scores();
+        // The ops, bans and whitelist, as changed anywhere since its last tick.
+        self.reconcile_server_lists();
         // What other regions asked of this one, before the tick's own work.
         self.run_region_tasks();
         // Its mobs' targets and leads in other regions, as far as their regions answered.
@@ -2447,6 +2555,9 @@ impl Game<'_> {
         self.tick_lan(false);
         // A player who went through a portal into another level goes to the server thread for the trip.
         self.send_portal_trips();
+        // The End's fight when this region holds the island (game/runtime/region_level_data.rs), its crystals,
+        // breath and thrown eyes, after its players as on the server's tick.
+        self.tick_end()?;
         // Primed TNT and falling blocks that joined since the spawn packets (the early pass leaves them
         // out until `announced` passes them), then everything joined counts as announced, as the server's
         // tick does (#10063).
@@ -2476,12 +2587,17 @@ impl Game<'_> {
         // The light its block changes made is worked out by its own streamer at the start of the next tick
         // (`update_world`), as the server's is for the chunks it holds: small edits at once, a big batch (a
         // `/fill`) by the workers.
+        // ServerBossEvent broadcasts to its own players, after its entities have ticked: the custom bars of its copy
+        // of the global tick's, its withers', and the raids and the fight it holds.
+        self.publish_boss_bars();
         // What the global tick needs of this region: its living players and its mob counts.
         self.send_census();
         // What left its ground for another region's this tick goes to that region (region_entities.rs), and
         // what went through a portal to where it lands.
         self.hand_off_strays(None);
         self.route_portal_arrivals(None);
+        // What its commands and players changed of the scoreboard, the boss bars and the storage.
+        self.send_score_changes();
         // A save the server asked for: the region writes its own chunks, entities and players (region_saves.rs).
         self.save_region_if_due();
         Ok(())
@@ -2570,8 +2686,12 @@ impl Game<'_> {
             .map(|g| g.chunk())
             .collect();
         if players.is_empty() {
-            // Nobody left in it (a leave, a death, a player sent away): the server's thread lets it go.
-            report.wants = Some("empty");
+            // Nobody left in it (a leave, a player sent away): its own streamer unloads and saves the chunks they
+            // kept loaded, and its entities with them. Once nothing is left the server's thread ends it, with nothing
+            // to bring home; one that keeps chunks loaded by itself (`/forceload`, a portal's ticket) ticks on.
+            if region_is_spent(self) {
+                report.wants = Some("empty");
+            }
             return report;
         }
         // Nothing to work out while no player has moved to another chunk and the chunks that tick are the
@@ -2597,10 +2717,15 @@ impl Game<'_> {
             count += 1;
         }
         seen = seen.wrapping_add(count.rotate_left(32));
+        // The raids and the fight it holds keep their areas whole (game/runtime/region_level_data.rs).
+        let anchors = self.level_anchors();
+        for &((x, z), r) in &anchors {
+            seen = seen.wrapping_add(mix(x, z).rotate_left(23) ^ u64::from(r as u32));
+        }
         if self.regions.topology_seen == Some(seen) {
             return report;
         }
-        let cut = Regions::new(ticking, &players, view);
+        let cut = Regions::with_anchors(ticking, &players, view, &anchors);
         let mut players_in = vec![0usize; cut.count];
         for &p in &players {
             if let Some(r) = cut.of_chunk(p) {
@@ -2687,6 +2812,8 @@ impl Game<'_> {
                 leaving.insert(section);
             }
         }
+        // A raid or the fight whose ground went to a region carved off, or let go: the server's game hands it on.
+        self.send_level_owned_home();
         // A player standing in a chunk another region owns: they ran into its area before this check could run.
         for &p in players.iter().filter(|&&p| cut.of_chunk(p) == Some(keep)) {
             if let Some(o) = link.shared.map.owner_of_chunk(p)
@@ -2822,6 +2949,7 @@ impl Game<'_> {
         dest.copy_world_settings_from(self);
         dest.refill_entity_ids(&link.pool);
         self.lend_maps(&mut dest);
+        self.lend_level_owned(&mut dest, &|c| layout.of_chunk(c).is_some());
         let mut shell = dest.lan.take().unwrap_or_else(|| host.region_shell());
         host.lend_region(&mut shell, &conns, &mob_ids, dim, guests);
         if let Some(tracker) = tracker {
@@ -2878,6 +3006,10 @@ impl Game<'_> {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .extend(left.into_iter().filter(|s| !self.regions.area.contains_key(s)));
         self.regions.topology_seen = None;
+        // The commands it ran for other games are this one's: one queued for both runs once.
+        for id in std::mem::take(&mut b.regions.ran_scatters) {
+            self.note_ran_scatter(id);
+        }
         self.bind_lan_residents();
     }
 
@@ -2909,6 +3041,11 @@ impl Game<'_> {
                 forget(set);
                 continue;
             };
+            // A command one of them has run and the other has still queued would run twice for the entities of
+            // the first: the merge waits for the other's next tick.
+            if self.regions.tasks.merge_would_repeat(a, b) {
+                continue;
+            }
             let now = std::time::Instant::now();
             for i in [ia, ib] {
                 let _ = set.games[i].home(Some(now));
@@ -3456,13 +3593,10 @@ pub(super) mod tests {
             };
             assert!(hub.region_handles(&typed("tps")));
             assert!(hub.region_handles(&typed("mspt")));
-            // What reaches other players or chunks still brings every region home.
-            assert!(!hub.region_handles(&typed("tps extra")));
-            assert!(!hub.region_handles(&typed("fill 0 0 0 1 1 1 stone")));
-            assert!(!hub.region_handles(&typed("scoreboard players add @a points 1")));
-            // What works on the targets a name or selector finds is the region's: it looks in the others.
+            // Every command is the region's: what it works on elsewhere is sent to the game that holds it.
+            assert!(hub.region_handles(&typed("fill 0 0 0 1 1 1 stone")));
+            assert!(hub.region_handles(&typed("scoreboard players add @a points 1")));
             assert!(hub.region_handles(&typed("kill @a")));
-            assert!(hub.region_handles(&typed("tp Bob")));
             // Chat, respawning and settings are the region's own.
             assert!(hub.region_handles(&Serverbound::ClientCommand(
                 horizon_protocol::packets::play::ClientCommand { action: 0 }
@@ -4016,5 +4150,54 @@ pub(super) mod tests {
             assert_eq!(a.regions.global.open_grants(), 0);
             assert_eq!(a.regions.tasks.region_len(7), 0);
         });
+    }
+
+    /// A raid's area keeps whole in one region: two players whose areas are apart are two regions, and one region
+    /// when a raid's area lies between them and touches both. An area no player is near makes no region.
+    #[test]
+    fn a_raids_area_joins_the_regions_whose_areas_reach_it() {
+        let players = [(4, 0), (32, 0)];
+        let none: [(i32, i32); 0] = [];
+        assert_eq!(Regions::new(none, &players, 3).count, 2);
+        let raid = [((18, 0), super::super::region_level_data::RAID_ANCHOR)];
+        let joined = Regions::with_anchors(none, &players, 3, &raid);
+        assert_eq!(joined.count, 1);
+        assert_eq!(joined.of_chunk((18, 0)), Some(0), "the raid's centre is the region's");
+        assert_eq!(joined.of_chunk((26, 0)), Some(0), "and its whole area");
+        let far = [((400, 0), super::super::region_level_data::RAID_ANCHOR)];
+        let apart = Regions::with_anchors(none, &players, 3, &far);
+        assert_eq!(apart.count, 2);
+        assert_eq!(apart.of_chunk((400, 0)), None);
+    }
+
+    /// What vanilla looks up near a ticking chunk within one section (64 blocks: a villager's job site and
+    /// meeting point, a bed, `isVillage`, a golem's or a cat's village check) is in the chunk's own region: every
+    /// section next to a ticking one belongs to its region, however the ticking chunks lie.
+    #[test]
+    fn searches_stay_in_the_region() {
+        let mut seed = 0x2545_F491_4F6C_DD1Du64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % 400) as i32 - 200
+        };
+        for _ in 0..50 {
+            let ticking: Vec<(i32, i32)> = (0..40).map(|_| (next(), next())).collect();
+            let cut = Regions::new(ticking.iter().copied(), &[], 2);
+            for &(x, z) in &ticking {
+                let own = cut.of_chunk((x, z)).expect("a ticking chunk has a region");
+                for dx in -16..=16 {
+                    for dz in -16..=16 {
+                        let (sx, sz) = ((x >> SECTION_SHIFT), (z >> SECTION_SHIFT));
+                        let (nx, nz) = ((x + dx) >> SECTION_SHIFT, (z + dz) >> SECTION_SHIFT);
+                        if (nx - sx).abs() > 1 || (nz - sz).abs() > 1 {
+                            continue;
+                        }
+                        assert_eq!(cut.of_chunk((x + dx, z + dz)), Some(own));
+                    }
+                }
+            }
+        }
     }
 }

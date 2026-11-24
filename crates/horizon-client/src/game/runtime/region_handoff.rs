@@ -31,8 +31,9 @@ impl Game<'_> {
     pub(super) fn deliver_server_handoffs(&mut self) {
         let tasks = Arc::clone(&self.regions.tasks);
         let resident: Vec<Dim> = self.regions.resident.keys().copied().collect();
-        let list =
-            tasks.take_handoffs(|h| !(h.from == h.arrival.dim && resident.contains(&h.from)));
+        let list = tasks.take_handoffs(|h| {
+            !h.respawn && !(h.from == h.arrival.dim && resident.contains(&h.from))
+        });
         for h in list {
             self.take_in_handoff(None, h);
         }
@@ -45,9 +46,31 @@ impl Game<'_> {
         let list = self
             .regions
             .tasks
-            .take_handoffs(|h| h.from == dim && h.arrival.dim == dim);
+            .take_handoffs(|h| !h.respawn && h.from == dim && h.arrival.dim == dim);
         for h in list {
             self.take_in_handoff(Some(set), h);
+        }
+    }
+
+    /// The dead players regions handed off to respawn in another level, who died in the level in place: the
+    /// server thread's game respawns them (`PlayerList.respawn` into the respawn point's level), with no region
+    /// coming home for it. Run at the start of each level's pass, so the respawn runs in the level they died in.
+    pub(super) fn deliver_respawn_handoffs(&mut self) {
+        let dim = self.dim;
+        let list = self
+            .regions
+            .tasks
+            .take_handoffs(|h| h.respawn && h.from == dim);
+        for h in list {
+            let conn = h.kit.guest.conn;
+            self.forget_away_conn(conn);
+            let Some(host) = self.lan.as_mut() else {
+                continue;
+            };
+            host.give_player_kit(h.kit, h.from);
+            host.hub.release_away_conns(&[conn]);
+            self.bind_lan_residents();
+            self.guest_respawn(conn);
         }
     }
 
@@ -58,6 +81,7 @@ impl Game<'_> {
             from,
             arrival,
             trip,
+            ..
         } = h;
         let conn = kit.guest.conn;
         // Their packets are the server's again until a region has them.
@@ -259,6 +283,7 @@ impl Game<'_> {
         w.copy_world_settings_from(self);
         w.refill_entity_ids(&pool);
         self.lend_maps(&mut w);
+        self.lend_level_owned(&mut w, &|c| layout.of_chunk(c).is_some());
         host.hub.away.extend(conns.iter().copied());
         let mut shell = w.lan.take().unwrap_or_else(|| host.region_shell());
         host.lend_region(&mut shell, &conns, &mob_ids, dim, guests);

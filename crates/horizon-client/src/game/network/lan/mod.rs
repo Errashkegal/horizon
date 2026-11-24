@@ -196,6 +196,7 @@ impl LanHost {
     /// is here.
     pub(super) fn take_player_kit(&mut self, conn: u32, dim: super::Dim) -> Option<PlayerKit> {
         let guest = self.hub.hand_guests(&[conn]).pop()?;
+        self.hub.keep_scoreboard_away(&guest);
         let id = guest.entity_id as u32;
         Some(PlayerKit {
             play: self.play.remove(&conn),
@@ -2495,6 +2496,8 @@ impl Game<'_> {
                     {
                         self.announce_login(uuid, &name);
                     }
+                    // With regions out, the player goes on to the region that owns where they stand.
+                    self.hand_joined_to_region(conn);
                 }
                 HostEvent::Left(mut guest) => {
                     if !guest.participates_online() {
