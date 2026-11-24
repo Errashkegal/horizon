@@ -183,10 +183,7 @@ impl Game<'_> {
         let unacked: Vec<Arc<ScoreOps>> = rs.unacked.iter().map(|(_, o)| Arc::clone(o)).collect();
         // The parts that changed: the snapshot's, with this region's own changes on top. A part that did not change
         // is as the region left it at the end of its last tick, which its base already holds.
-        let (mut b, mut st, mut bb) = match rs.base.take() {
-            Some(base) => base,
-            None => Default::default(),
-        };
+        let (mut b, mut st, mut bb) = rs.base.take().unwrap_or_default();
         if board {
             b = (*s.board).clone();
         }
