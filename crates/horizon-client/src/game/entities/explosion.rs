@@ -194,7 +194,9 @@ impl ExplosionSource {
     pub(super) fn with_entity(mut self, id: u32, kind: &'static str) -> Self {
         self.entity = Some((id, kind));
         self.event.source = Some(match kind {
-            "minecraft:creeper" | "minecraft:wither" => horizon_client_core::who::EventSource::Mob(id),
+            "minecraft:creeper" | "minecraft:wither" => {
+                horizon_client_core::who::EventSource::Mob(id)
+            }
             _ => horizon_client_core::who::EventSource::Entity(id),
         });
         self

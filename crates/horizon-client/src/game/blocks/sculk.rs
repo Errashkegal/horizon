@@ -2042,7 +2042,10 @@ impl Game<'_> {
             && self.lan_acting != Some(conn)
             && (blast.source == Some(EventSource::Player) || blast.owner == Some(Who::Player))
         {
-            if self.as_guest(conn, |g| g.explode_event(at, blast)).is_some() {
+            if self
+                .as_guest(conn, |g| g.explode_event(at, blast))
+                .is_some()
+            {
                 return;
             }
             blast.source = blast.source.filter(|s| *s != EventSource::Player);
@@ -2933,7 +2936,10 @@ mod tests {
                 game.tick_sculk_block((3, 64, 1), true).unwrap();
             }
             let state = game.world.block(3, 64, 1);
-            assert!(game.shrieker_shrieking(state), "the shrieker answers the player");
+            assert!(
+                game.shrieker_shrieking(state),
+                "the shrieker answers the player"
+            );
         });
     }
 
