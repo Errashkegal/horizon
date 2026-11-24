@@ -62,7 +62,7 @@ use horizon_client::{
         spawning::{self, BiomeFacts},
     },
     particles::{ParticleOptions, ParticleType},
-    projectiles::{Hit, Projectile, ProjectileKind, ProjectileWorld, clip_including_border},
+    projectiles::{Hit, Projectile, ProjectileKind, ProjectileWorld, border_stop},
 };
 use horizon_client_render::render_geometry::EntitySpan;
 use horizon_core::{
@@ -5208,6 +5208,7 @@ impl Game<'_> {
                 .grief_hooked()
                 .then_some(self as &dyn horizon_client::mobs::MobHooks),
             owners: self,
+            border: Some(self.border.bounds()),
         }
     }
     /// Dispatch with the projectile's actual owner context, including a guest shooter.
