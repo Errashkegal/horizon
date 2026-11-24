@@ -1314,6 +1314,13 @@ pub(super) mod tests {
         );
     }
 
+    /// Held while a test fixture loads the resources: two loads at once in one process share the mod platform's
+    /// phase (`PhaseGuard`'s "scoped phase returns to its declared destination" panicked on one of them).
+    pub(in crate::game) fn resource_load_lock() -> std::sync::MutexGuard<'static, ()> {
+        static LOAD: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        LOAD.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     pub(in crate::game) fn with_game_role(
         root: std::path::PathBuf,
         role: super::super::execution_role::ExecutionRole,
@@ -1346,6 +1353,7 @@ pub(super) mod tests {
         .unwrap();
         let saves = tempfile::tempdir().unwrap();
         let settings = Settings::default();
+        let loading = resource_load_lock();
         let loaded = load_resources(
             horizon_assets::resource_source::ResourceRoot::directory(root.clone()),
             Vec::new(),
@@ -1359,6 +1367,7 @@ pub(super) mod tests {
             &mut |_, _| unreachable!(),
         )
         .unwrap();
+        drop(loading);
         let mut options = Options::parse(std::iter::empty()).unwrap().unwrap();
         options.resources = root.clone();
         options.execution_role = role;

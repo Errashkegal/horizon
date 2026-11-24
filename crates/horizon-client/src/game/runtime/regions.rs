@@ -326,6 +326,11 @@ impl Regions {
 pub(super) struct RegionState {
     /// This game is a region's: it has no level, players or connections of its own, they are lent in for a tick.
     pub worker: bool,
+    /// The entity passes this game takes on its region's thread: what its own save waits for
+    /// (`Game::admit_entity_save` on its thread), whatever the other regions hold meanwhile.
+    pub(super) pass_owner: horizon_client::join_seq::visibility::PassOwner,
+    /// The saves the server asked of its regions, and a region's own part in them (region_saves.rs).
+    pub(super) saves: super::region_saves::SaveRounds,
     /// The resources as a region game holds them, made once and kept for the server's life.
     static_res: Option<&'static Arc<Resources>>,
     /// The end of the block of entity ids this game hands out (a region game's, [`Game::refill_entity_ids`]).
@@ -1556,6 +1561,8 @@ impl Game<'_> {
             if first || std::mem::take(&mut slot.fresh) {
                 w.copy_tick_settings_from(self);
             }
+            // A save the server ran since: the region saves its own part at the end of this tick.
+            self.give_save_ask(&mut w);
             w.refill_entity_ids(&pool);
             // The chunks kept loaded whatever the distance (`/forceload`, a mod's ticket) in the sections this
             // region owns are its streamer's to keep.
@@ -1617,6 +1624,8 @@ impl Game<'_> {
                 };
                 let began = std::time::Instant::now();
                 let mut report = Report::default();
+                // The passes its tick takes are its own: its save waits for them, not for another region's.
+                let scope = w.regions.pass_owner.scope();
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     w.tick_region_phases().map_err(|e| e.to_string())?;
                     // The end of its own tick: the sections it needs, a split, a merge to ask for.
@@ -1630,6 +1639,7 @@ impl Game<'_> {
                     Ok(())
                 }))
                 .unwrap_or_else(|_| Err("a region thread panicked".to_owned()));
+                drop(scope);
                 let _ = tx.send(Done {
                     game: w,
                     result,
@@ -2247,6 +2257,13 @@ impl Game<'_> {
             .collect()
     }
 
+    /// Whether resident regions hold part of a level now (on their threads or home between ticks).
+    pub(super) fn regions_hold_levels(&self) -> bool {
+        !self.regions.worker
+            && (self.regions.flight.is_some()
+                || self.regions.resident.values().any(|set| !set.games.is_empty()))
+    }
+
     /// Whether `dim` has resident regions (lent players, entities and chunks), those just started early included.
     pub(super) fn level_has_residents(&self, dim: Dim) -> bool {
         self.regions
@@ -2373,6 +2390,8 @@ impl Game<'_> {
         // `/fill`) by the workers.
         // What the global tick needs of this region: its living players and its mob counts.
         self.send_census();
+        // A save the server asked for: the region writes its own chunks, entities and players (region_saves.rs).
+        self.save_region_if_due();
         Ok(())
     }
 }

@@ -1,0 +1,98 @@
+//! Each region saves itself (docs/hosting.md, "Regions"). A save of the server's (the autosave, `save-all`, a
+//! mod's request) writes what the server's own game holds: the chunks and entities no region owns, the level's
+//! data (level.dat, the border, the forced chunks, maps, scores and the rest of the global tick's data) and the
+//! players it holds. It brings no region home: it asks each resident region for a save, which the region runs on
+//! its own thread at the end of its next tick: its chunks, its entities and its players. The regions share the
+//! level's save folder, so their writes to one `.mca` file go through that file's lock and the folder's one
+//! writer, and no region waits for another.
+//!
+//! A region that is still ticking when the server asks (one past the deadline) is asked when it is next started.
+//! A region's save that fails (an entity pass of its own outstanding) is tried again at the end of its next tick.
+//! A stop and closing the world still bring every region home first: the server's thread no longer ticks then,
+//! and the players' leave and save run on its own hub.
+use super::*;
+
+/// The saves the server asked of its regions, and where a region stands with them.
+#[derive(Default)]
+pub(super) struct SaveRounds {
+    /// The server's game: the last save it asked of the regions, and the last that asked for the chunks to be on
+    /// disk when it ends (`save-all flush`, a save that waits).
+    asked: u64,
+    flush: u64,
+    /// A region's game: the save it was asked for and has not run yet (with whether it waits for the disk), and
+    /// the last one it ran.
+    pub(super) due: Option<(u64, bool)>,
+    pub(super) saved: u64,
+}
+
+impl Game<'_> {
+    /// Asks every resident region for a save of its own part, with its chunks on disk when it ends if `durable`.
+    pub(super) fn ask_regions_to_save(&mut self, durable: bool) {
+        let saves = &mut self.regions.saves;
+        saves.asked += 1;
+        if durable {
+            saves.flush = saves.asked;
+        }
+    }
+
+    /// What region game `w` is asked to save, given to it as it starts its tick.
+    pub(super) fn give_save_ask(&self, w: &mut Game<'_>) {
+        let asked = &self.regions.saves;
+        let mine = &mut w.regions.saves;
+        if asked.asked > mine.saved {
+            let flush = asked.flush > mine.saved || mine.due.is_some_and(|(_, f)| f);
+            mine.due = Some((asked.asked, flush));
+        }
+    }
+
+    /// A region's game, at the end of its tick on its own thread: the save it was asked for, if any.
+    pub(super) fn save_region_if_due(&mut self) {
+        let Some((round, flush)) = self.regions.saves.due else {
+            return;
+        };
+        match self.save_region(flush) {
+            Ok(()) => {
+                self.regions.saves.saved = round;
+                self.regions.saves.due = None;
+            }
+            Err(e) => log::warn!(
+                "a region of {} did not save, tried again after its next tick: {e}",
+                self.dim.id()
+            ),
+        }
+    }
+
+    /// A region's own save: its chunks and entities (`save_level_pass`, which leaves the level's data to the
+    /// server) and the players it holds.
+    fn save_region(&mut self, flush: bool) -> Result<()> {
+        self.save_level_pass(false, flush)?;
+        self.save_region_players();
+        Ok(())
+    }
+
+    /// `PlayerList.saveAll` for the players a region holds: each one's file, statistics and advancements, as the
+    /// server's save does for its own (`save_game_metadata`). Waited for, so that a later write of a player
+    /// handed to another region is never overtaken by this one.
+    fn save_region_players(&mut self) {
+        if !self.is_dedicated_server() {
+            return;
+        }
+        let Some(host) = self.lan.as_mut() else {
+            return;
+        };
+        host.hub.guests.update_all(|g| {
+            if g.placed {
+                self.player_autosaves.enqueue(g, &self.world_root);
+            }
+        });
+        if let Some(host) = self.lan.as_ref() {
+            self.save_connected_guest_statistics(host);
+            for guest in host.hub.guests.iter() {
+                if host.play.contains_key(&guest.conn) {
+                    self.save_guest_advancements(host, guest);
+                }
+            }
+        }
+        let _ = self.finish_player_autosaves(true);
+    }
+}

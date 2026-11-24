@@ -465,6 +465,20 @@ impl World {
                 w
             })
             .collect();
+        // A lent chunk changed since the last save is the region's to save (each region saves its own chunks): left
+        // here, the server's next save found no such chunk, dropped the mark, and the change was never written.
+        let changed: Vec<(usize, (i32, i32))> = self
+            .modified
+            .iter()
+            .filter_map(|&key| {
+                let r = region_of(key)?;
+                out[r].chunks.contains_key(&key).then_some((r, key))
+            })
+            .collect();
+        for (r, key) in changed {
+            self.modified.remove(&key);
+            out[r].modified.insert(key);
+        }
         // The light still to work out in a region's chunks goes with them: edits made and columns marked since the
         // last streaming pass (a landed region's players' commands) are the region's streamer's to light.
         let mut kept = Vec::new();

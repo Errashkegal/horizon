@@ -375,6 +375,7 @@ fn open_flat<'a>(
 ) -> Game<'a> {
     use crate::game::{Audio, Options, Progress, Settings, load_resources};
     let settings = Settings::default();
+    let loading = crate::game::native_entity_refs::tests::resource_load_lock();
     let loaded = load_resources(
         horizon_assets::resource_source::ResourceRoot::directory(root.to_path_buf()),
         Vec::new(),
@@ -388,6 +389,7 @@ fn open_flat<'a>(
         &mut |_, _| unreachable!(),
     )
     .unwrap();
+    drop(loading);
     let resources = resources.insert(loaded.resources);
     let mut options = Options::parse(std::iter::empty()).unwrap().unwrap();
     options.resources = root.to_path_buf();
@@ -621,7 +623,11 @@ fn table_ids(game: &Game<'_>) -> std::collections::HashSet<u32> {
 #[test]
 #[ignore = "daily"]
 fn lent_players_are_bound_to_their_region_and_no_tick_ends_unbalanced_or_with_a_pass_lifted() {
-    use horizon_client::join_seq::visibility::{pass_sites, passes_outstanding};
+    use horizon_client::join_seq::visibility::{PassOwner, pass_report};
+    // The passes this thread takes (the server's game's) are counted apart from those of the other tests of the
+    // process, as each region's game's are on its own thread.
+    let server = PassOwner::default();
+    let _scope = server.scope();
     let root = std::path::PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
     let home =
         std::path::PathBuf::from(std::env::var_os("HORIZON_HOME").unwrap()).join("region-bind");
@@ -719,8 +725,16 @@ fn lent_players_are_bound_to_their_region_and_no_tick_ends_unbalanced_or_with_a_
         }
         if resting {
             at_rest += 1;
-            if passes_outstanding() != 0 {
-                leaked.push((tick, passes_outstanding(), pass_sites()));
+            let mut owners = vec![pass_report(Some(&server))];
+            for set in game.regions.resident.values() {
+                for slot in &set.games {
+                    if let Some(w) = slot.game.as_deref() {
+                        owners.push(pass_report(Some(&w.regions.pass_owner)));
+                    }
+                }
+            }
+            if owners.iter().any(|(n, _)| *n != 0) {
+                leaked.push((tick, owners));
             }
         }
         std::thread::sleep(Duration::from_millis(10));
@@ -735,7 +749,7 @@ fn lent_players_are_bound_to_their_region_and_no_tick_ends_unbalanced_or_with_a_
     );
     // A stop: every region comes home, and then the save is admitted and written.
     game.land_residents();
-    assert_eq!(passes_outstanding(), 0, "{:?}", pass_sites());
+    assert_eq!(server.outstanding(), 0, "{:?}", pass_report(Some(&server)));
     Game::admit_entity_save().expect("a save is admitted once every region is home");
     game.save_game()
         .expect("the save after the regions came home");
@@ -926,6 +940,8 @@ fn bots_exploring_in_separate_regions_load_their_terrain_without_landing() {
             .flat_map(|s| s.games.iter_mut())
             .find(|s| Some(s.uid) == h.region)
             .unwrap();
+        // A region still in its tick (a busy machine) is waited for.
+        slot.home(None).unwrap();
         let w = slot.game.as_deref().unwrap();
         for x in cx - 3..=cx + 3 {
             for z in cz - 3..=cz + 3 {
@@ -1006,7 +1022,9 @@ fn light_matches_blocks(
 /// blocks give. `regions`: the player stands in a region (with another far away); without, the level is whole.
 fn a_big_fill_converges(regions: bool) {
     let mut resources = None;
-    let (mut game, port) = serve_by_regions(&mut resources, "region-fill", 3);
+    // A folder of its own for each: the two tests run side by side in one process.
+    let folder = if regions { "region-fill" } else { "level-fill" };
+    let (mut game, port) = serve_by_regions(&mut resources, folder, 3);
     let names: &[&'static str] = if regions {
         &["Alpha", "Bravo"]
     } else {
@@ -1714,5 +1732,100 @@ fn commands_reach_players_in_other_regions_and_levels_and_the_teleport_table_pas
         alpha.seen.lock().unwrap().notfound,
         before + 1,
         "only the name nobody has was not found"
+    );
+}
+
+/// The uid of the region that holds the player `name` (None: the server's own game holds them).
+fn region_of_player(game: &mut Game<'_>, name: &str) -> Option<super::region_map::RegionId> {
+    find(game, name).and_then(|h| h.region)
+}
+
+/// An autosave and a `save-all` with players in separate regions bring no region home: each region writes its own
+/// chunks and entities on its own thread, and they are on disk once its next tick has ended.
+#[test]
+#[ignore = "daily"]
+fn an_autosave_brings_no_region_home_and_each_region_writes_its_own_chunks_and_entities() {
+    let mut resources = None;
+    let (mut game, port) = serve_by_regions(&mut resources, "region-saves", 2);
+    let _alpha = join_bot(&mut game, port, "Alpha");
+    let bravo = join_bot(&mut game, port, "Bravo");
+    until(&mut game, "the bots in the world", 120, |g| {
+        find(g, "Alpha").is_some() && find(g, "Bravo").is_some() && bravo.position().is_some()
+    });
+    let y = find(&mut game, "Alpha").unwrap().position[1];
+    let conn = guest_conn(&game, "Bravo");
+    game.teleport_to(Target::Guest(conn), [4800.5, y, 5.5], None, true);
+    until(&mut game, "two regions of the Overworld", 240, |g| {
+        regions_of(g, Dim::Overworld) == 2
+            && ["Alpha", "Bravo"]
+                .iter()
+                .all(|n| region_of_player(g, n).is_some())
+    });
+    // In Bravo's region, on its game: a block placed and an armor stand with a name, a chunk from Bravo.
+    let (bx, bz) = (4800 + 20, 5);
+    let (cx, cz) = (bx >> 4, bz >> 4);
+    let yi = y.floor() as i32;
+    until(&mut game, "the chunk loaded in Bravo's region", 120, |g| {
+        in_region(g, "Bravo", |w| w.world.chunks.contains_key(&(cx, cz))) == Some(true)
+    });
+    let made = in_region(&mut game, "Bravo", |w| {
+        [
+            format!("setblock {bx} {yi} {bz} minecraft:gold_block"),
+            format!(
+                "summon minecraft:armor_stand {bx} {} {bz} {{CustomName:\"keep\",NoGravity:1b}}",
+                yi + 1
+            ),
+        ]
+        .map(|line| w.native_run_command_with_output(&line))
+    })
+    .expect("Bravo's region");
+    assert!(
+        made.iter().all(|r| r.success),
+        "the block and the stand made in Bravo's region: {made:?}"
+    );
+    let before = (
+        region_of_player(&mut game, "Alpha"),
+        region_of_player(&mut game, "Bravo"),
+    );
+    let regions_made = game.regions.ids.load(std::sync::atomic::Ordering::Relaxed);
+
+    // The autosave, on the server's thread while the regions tick, then the save `save-all` runs.
+    game.save_game_with(false).expect("the autosave");
+    game.save_game().expect("save-all");
+    until(&mut game, "each region's save", 60, |g| {
+        ["Alpha", "Bravo"].iter().all(|n| {
+            in_region(g, n, |w| w.regions.saves.due.is_none() && w.regions.saves.saved >= 2)
+                .unwrap_or(false)
+        })
+    });
+    game.save.flush().unwrap();
+    assert_eq!(
+        (
+            region_of_player(&mut game, "Alpha"),
+            region_of_player(&mut game, "Bravo")
+        ),
+        before,
+        "the same regions hold the players: none came home and was split again"
+    );
+    assert_eq!(
+        game.regions.ids.load(std::sync::atomic::Ordering::Relaxed),
+        regions_made,
+        "no region was made since: none came home"
+    );
+    let stands: Vec<String> = game
+        .save
+        .load_entities(cx, cz)
+        .iter()
+        .map(|t| readable(&format!("{t:?}")))
+        .filter(|t| t.contains("minecraft:armor_stand"))
+        .collect();
+    assert!(
+        stands.iter().any(|t| t.contains("keep")),
+        "the region's armor stand is in its chunk's entity file: {stands:?}"
+    );
+    let chunk = game.save.raw_chunk(cx, cz).expect("the region's chunk is saved");
+    assert!(
+        readable(&format!("{chunk:?}")).contains("minecraft:gold_block"),
+        "the region's block is in its saved chunk"
     );
 }

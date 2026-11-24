@@ -1963,8 +1963,15 @@ impl Game<'_> {
         // The command may reach any player or chunk: regions out on their threads come home first. `/tps` and
         // `/mspt` only read the regions' last ticks, which landing them would erase, and a command that works on
         // the targets its selectors find runs here and in the regions that hold them (region_scatter.rs).
+        // `save-all` brings none home either: each region saves its own part (region_saves.rs); `save-off` and
+        // `save-on` only set the levels' flags.
+        let saves = matches!(
+            line.trim().trim_start_matches('/').split_whitespace().next(),
+            Some("save-all" | "save-off" | "save-on")
+        );
         if !horizon_client::lan::hub::reads_tick_reports(line)
             && !horizon_client::lan::hub::fans_out(line)
+            && !saves
         {
             self.land_residents();
         }

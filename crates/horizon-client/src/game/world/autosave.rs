@@ -3,12 +3,14 @@
 use super::*;
 
 impl Game<'_> {
+    /// Whether no entity pass of this game's is outstanding, so a snapshot of its entities misses none: those
+    /// taken in the scope this thread is in ([`PassOwner`](horizon_client::join_seq::visibility::PassOwner): a
+    /// region's thread counts its game's own), or the server's own outside every region's, which with regions off
+    /// are all of them.
     pub(super) fn admit_entity_save() -> Result<()> {
-        use horizon_client::join_seq::visibility::{pass_sites, passes_outstanding};
-        let outstanding = passes_outstanding();
+        let (outstanding, sites) = horizon_client::join_seq::visibility::pass_report_here();
         if outstanding != 0 {
             // Which ones, when HORIZON_TRACE_PASSES is set (the place and thread that took each).
-            let sites = pass_sites();
             let sites = if sites.is_empty() {
                 String::new()
             } else {
@@ -180,11 +182,12 @@ impl Game<'_> {
         Ok(())
     }
 }
+
 #[cfg(test)]
 mod autosave_retry_tests {
     use super::super::levels::AUTOSAVE_RETRY_TICKS;
     use crate::game::native_guest_turn_tests::with_guests;
-    use horizon_client::join_seq::visibility::PassLease;
+    use horizon_client::join_seq::visibility::{PassLease, PassOwner};
 
     /// An autosave that finds an entity pass lifted fails without ending the server's tick (which would stop the
     /// server), and is tried again until it writes the world.
@@ -192,6 +195,9 @@ mod autosave_retry_tests {
     #[ignore = "daily"]
     fn an_autosave_that_finds_a_pass_lifted_is_tried_again_and_ends_no_tick() {
         with_guests(|game| {
+            // This thread's passes are counted apart from the other tests' of the process.
+            let owner = PassOwner::default();
+            let _scope = owner.scope();
             let lease = PassLease::enter();
             game.ticks_until_autosave = 1;
             game.tick_server(false)
@@ -199,8 +205,7 @@ mod autosave_retry_tests {
             assert_eq!(game.autosave_failures, 1);
             assert_eq!(game.ticks_until_autosave, i64::from(AUTOSAVE_RETRY_TICKS));
             drop(lease);
-            // Other tests of this process lift passes too: a try may fail again, the next one saves.
-            for _ in 0..50 * AUTOSAVE_RETRY_TICKS {
+            for _ in 0..=AUTOSAVE_RETRY_TICKS {
                 game.tick_server(false).unwrap();
                 if game.autosave_failures == 0 {
                     break;
