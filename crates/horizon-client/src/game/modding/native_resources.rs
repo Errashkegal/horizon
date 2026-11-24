@@ -8,8 +8,9 @@ impl Game<'_> {
     /// resources are already resolved into `PackResources::source` by
     /// `packs::resources` (filters and overrides included); server data is
     /// resolved here in vanilla's priority order: the selected world packs
-    /// (later overrides earlier), then the mods' content root, then the game's
-    /// own data unless `minecraft:vanilla` is disabled.
+    /// (later overrides earlier), with the game's own data (unless
+    /// `minecraft:vanilla` is disabled) and the mods' content root at the
+    /// built-in pack's place among them.
     pub(in crate::game) fn resource(
         &self,
         pack_type: PackType,
@@ -23,14 +24,18 @@ impl Game<'_> {
             }
             ("assets", vec![&self.pack.source])
         } else {
-            let mut sources = Vec::new();
+            // The built-in pack and the mods' content sit where the built-in
+            // pack is selected among the world's packs.
+            let mut base = Vec::new();
             if !self.cmds.vanilla_disabled {
-                sources.push(&self.pack.data_source);
+                base.push(&self.pack.data_source);
             }
-            sources.push(&self.pack.data_changes);
-            if self.options.execution_role.is_logical_server() {
-                sources.extend(self.fns.pack_sources().rev());
-            }
+            base.push(&self.pack.data_changes);
+            let sources = if self.options.execution_role.is_logical_server() {
+                self.fns.selected_sources(base)
+            } else {
+                base
+            };
             ("data", sources)
         };
         let name = format!("{top}/{}/{}", identifier.namespace(), identifier.path());

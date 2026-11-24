@@ -225,7 +225,9 @@ pub fn feature_packs(resources: &Path) -> Vec<DataPack> {
                 ),
                 icon: None,
                 required: false,
-                position: crate::packs::Position::Bottom,
+                // `ServerPacksSource.FEATURE_SELECTION_CONFIG`: not required,
+                // inserted at the top, free to move.
+                position: crate::packs::Position::Top,
                 fixed: false,
                 hidden: false,
             });
@@ -483,13 +485,14 @@ pub fn for_recreate(world: &Path) -> (Option<PathBuf>, Vec<String>) {
     // it asks for (`for_recreate`'s selection only seeds the new world's
     // `datapacks.json`).
     let mut selected = enabled_ids(world, &packs, &[]);
+    let below = below_builtin(&saved_selection(world), &selected);
     let vanilla_off = std::fs::read(world.join("datapacks.json"))
         .ok()
         .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
         .and_then(|v| v["disabled"].as_array().cloned())
         .is_some_and(|a| a.iter().any(|id| id.as_str() == Some("vanilla")));
     if !vanilla_off {
-        selected.insert(0, "vanilla".into());
+        selected.insert(below, "vanilla".into());
     }
     if packs.is_empty() {
         return (None, selected);
@@ -895,8 +898,13 @@ impl DataStore {
                 // Preserve JSON stacks independently of the command views
                 // below. World-table readers evaluate the winning resource's
                 // conditions using their captured server inventory.
-                if !builtin
-                    && let Some(id) = content_id(&f)
+                // The tables read the built-in pack from the resource root,
+                // under every pack. A pack selected below it still loses to
+                // it, so its file for a path the built-in pack has is
+                // followed by the built-in one (`MultiPackResourceManager`
+                // opens the selected packs lowest first).
+                if let Some(id) = content_id(&f)
+                    && (!builtin || s.files.contains_key(&id))
                     && let Some(bytes) = pack.read(&f)
                 {
                     s.files.entry(id).or_default().push(bytes);
@@ -1368,6 +1376,33 @@ pub fn enabled_ids(world: &Path, packs: &[DataPack], enabled_features: &[String]
     selected_ids(packs.iter(), &enabled)
 }
 
+/// The selection `<world>/datapacks.json` saved, lowest priority first, the
+/// built-in `vanilla` pack included where it sits (`WorldDataConfiguration`'s
+/// `DataPacks.Enabled`). Empty without the file.
+pub fn saved_selection(world: &Path) -> Vec<String> {
+    std::fs::read(world.join("datapacks.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+        .and_then(|v| v["enabled"].as_array().cloned())
+        .map(|a| {
+            a.iter()
+                .filter_map(|id| id.as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// How many of `enabled` (a world's packs, lowest priority first) sit below
+/// the built-in pack: the leading ones `selection` lists before `vanilla`.
+/// None when `selection` has no `vanilla`, which then sits under them all.
+pub fn below_builtin(selection: &[String], enabled: &[String]) -> usize {
+    let Some(at) = selection.iter().position(|id| id == "vanilla") else {
+        return 0;
+    };
+    let below = &selection[..at];
+    enabled.iter().take_while(|id| below.contains(id)).count()
+}
+
 /// Rebuild a data-pack selection, preserving its order and inserting required packs.
 pub fn selected_ids<'a>(
     packs: impl Iterator<Item = &'a DataPack>,
@@ -1483,6 +1518,39 @@ pub fn worldgen_overrides_over(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A pack selected below the built-in one loses its shared paths to it:
+    /// the built-in file follows the pack's, while a path only the pack has
+    /// and the built-in files no pack shares stay out of the overlay (the
+    /// tables read those from the resource root).
+    #[test]
+    fn the_builtin_pack_follows_a_pack_below_it_on_shared_paths() {
+        let root = tempfile::tempdir().unwrap();
+        let file = |pack: &str, path: &str, body: &str| {
+            let path = root.path().join(pack).join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, body).unwrap();
+        };
+        file("below", "data/minecraft/recipe/stick.json", "below");
+        file("below", "data/test/recipe/own.json", "own");
+        file("vanilla", "data/minecraft/recipe/stick.json", "vanilla");
+        file("vanilla", "data/minecraft/recipe/torch.json", "torch");
+        let below = DataPack::from_source(
+            "file/below".into(),
+            ResourceSource::directory(root.path().join("below")),
+        );
+        let builtin = DataPack::from_source(
+            "vanilla".into(),
+            ResourceSource::directory(root.path().join("vanilla")),
+        );
+        let files = DataStore::load(&[&below, &builtin]).files;
+        assert_eq!(
+            files["recipe/minecraft:stick"],
+            [b"below".to_vec(), b"vanilla".to_vec()]
+        );
+        assert_eq!(files["recipe/test:own"], [b"own".to_vec()]);
+        assert!(!files.contains_key("recipe/minecraft:torch"));
+    }
 
     /// A winning definition that cannot be read fails the load: the lower pack's is no fallback.
     #[cfg(unix)]
