@@ -1589,6 +1589,13 @@ impl Game<'_> {
 
     fn send_through_portal(&mut self, id: u32, entry: BlockPos) {
         let arrivals = self.portals.arrivals.len();
+        // The entities that leave with it, whose spectators follow them
+        // (`Entity.teleportSpectators` for each passenger and the vehicle).
+        let travellers = if self.cmds.guest_cameras.is_empty() {
+            Vec::new()
+        } else {
+            self.passenger_tree(id)
+        };
         // `Entity.handlePortal`: setPortalCooldown before the teleport, which
         // restoreFrom copies to the arriving entity.
         let cooldown = self.dimension_changing_delay(id);
@@ -1687,8 +1694,20 @@ impl Game<'_> {
             {
                 c.insert("PortalCooldown".into(), Tag::Int(cooldown));
             }
+            if let Some(a) = self.portals.arrivals.last() {
+                let (plan, uuid) = (a.plan, horizon_client::entity_nbt::uuid(&a.tag));
+                self.queue_portal_spectators(&travellers, plan, uuid);
+            }
             self.native_entity_portal(self.dim.id(), id, [entry.x, entry.y, entry.z]);
         }
+    }
+    /// Whether the entity with this UUID still waits in `portals.arrivals`
+    /// for its exit.
+    pub(super) fn arrival_pending(&self, uuid: [i32; 4]) -> bool {
+        self.portals
+            .arrivals
+            .iter()
+            .any(|a| horizon_client::entity_nbt::uuid(&a.tag) == Some(uuid))
     }
     /// The chunks of the arrivals still waiting to land in `dim`, for the
     /// streaming `extra` areas that light them: vanilla's portal ticket
@@ -1786,6 +1805,9 @@ impl Game<'_> {
             };
             set_arrival_pose(&mut tag, at, motion, [yaw, pitch], yaw - was_yaw);
             preserve_arrival_cooldown(&mut tag);
+            if let Some(uuid) = horizon_client::entity_nbt::uuid(&tag) {
+                self.spectators_landed(uuid, at, yaw);
+            }
             // ServerLevel.addDuringTeleport: a fresh add, not loaded from disk.
             if let Some(TransferredArrivalState::VehicleTree(state)) = transferred {
                 let key = Self::chunk_of(at);

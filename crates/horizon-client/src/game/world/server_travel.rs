@@ -90,6 +90,9 @@ pub(super) struct Trip {
     /// The level the player left for another one: the mods are told they
     /// changed dimension when the trip ends (`tell_mods_changed_dimension`).
     pub(super) left: Option<Dim>,
+    /// A spectator taken along by the entity it watched (`Entity.teleportSpectators`):
+    /// it lands where that traveller lands.
+    with: Option<spectators::With>,
 }
 
 /// A vehicle a player rides: an animal, a boat or a minecart. It travels
@@ -290,6 +293,7 @@ impl Game<'_> {
             hold: true,
             missing: None,
             left: None,
+            with: None,
         });
     }
     /// A command hold follows the player where a mod sent them (`native_player_teleport` may
@@ -904,6 +908,7 @@ impl Game<'_> {
         let g = &host.hub.guests[i];
         let from = Vec3::new(g.position[0], g.position[1], g.position[2]);
         let yaw = g.yaw;
+        let entity_id = g.entity_id;
         // The vehicle the player rides travels with it: the player is its
         // passenger, and the vehicle is recreated in the other dimension,
         // where they ride it again (`Entity.teleportCrossDimension`). It
@@ -994,9 +999,30 @@ impl Game<'_> {
             placed: false,
             hold: false,
             left: Some(source),
+            with: None,
         });
         if let Err(e) = self.enter_level(source) {
             log::error!("could not reopen {}: {e}", source.id());
+            return;
+        }
+        // ServerPlayer.teleport: the spectators watching through the player, or through the
+        // vehicle it carries along, go through the same portal and land where it lands. The
+        // credits are no teleport (`PlayerList.respawn` makes a new player).
+        if !credits_respawn {
+            let along = Along {
+                to: target,
+                at: Some(at),
+                rotation: None,
+                portal: Some(spectators::Portal {
+                    leader: spectators::With::Player(conn),
+                    end,
+                    plan,
+                }),
+            };
+            self.teleport_spectators(entity_id, &along);
+            if let Some(vehicle) = vehicle.and_then(|id| i32::try_from(id).ok()) {
+                self.teleport_spectators(vehicle, &along);
+            }
         }
     }
 
@@ -1021,6 +1047,7 @@ impl Game<'_> {
             placed: false,
             hold: false,
             left: None,
+            with: None,
         });
     }
 
@@ -1093,6 +1120,7 @@ impl Game<'_> {
             placed: false,
             hold: false,
             left: None,
+            with: None,
         });
     }
 
@@ -1152,6 +1180,7 @@ impl Game<'_> {
             placed: false,
             hold: false,
             left: None,
+            with: None,
         });
     }
 
@@ -1187,6 +1216,7 @@ impl Game<'_> {
                     .gateway
                     .and_then(GatewayJob::source_chunk)
                     .is_some_and(|c| !self.world.chunks.contains_key(&c))
+                || self.spectator_waits(trip)
             {
                 k += 1;
                 continue;
@@ -1203,7 +1233,9 @@ impl Game<'_> {
                 return;
             };
             let yaw = host.hub.guests[i].yaw;
-            let (position, yaw) = if let Some(config) = trip.respawn {
+            let (position, yaw) = if let Some(with) = trip.with {
+                self.spectator_landing(with, trip.target, yaw)
+            } else if let Some(config) = trip.respawn {
                 let (conn, consume) = (trip.conn, trip.consume);
                 let found = self.as_guest(conn, |g| g.resolve_server_respawn(config, consume));
                 match found {
@@ -1364,7 +1396,8 @@ impl Game<'_> {
             let Some(host) = self.lan.as_mut() else {
                 return;
             };
-            if !trip.hold {
+            // A spectator taken along used no portal itself.
+            if !trip.hold && trip.with.is_none() {
                 host.play.entry(trip.conn).or_default().portal.cooldown = 10;
             }
             host.hub.guests.update(i, |g| {
@@ -1571,9 +1604,27 @@ impl Game<'_> {
                 // its chunks load can strand this trip and freeze its damage cooldown indefinitely.
                 hold: true,
                 left: Some(source),
+                with: None,
             });
             if let Err(e) = self.enter_level(source) {
                 log::error!("could not reopen {}: {e}", source.id());
+                continue;
+            }
+            // ServerPlayer.teleport: the spectators watching through the player come along, to
+            // the same point with the rotation the command sets.
+            let own = self
+                .lan
+                .as_ref()
+                .and_then(|host| host.hub.guests.iter().find(|g| g.conn == t.conn))
+                .map(|g| g.entity_id);
+            if let Some(own) = own {
+                let along = Along {
+                    to: t.dim,
+                    at: Some(t.at),
+                    rotation: t.rotation,
+                    portal: None,
+                };
+                self.teleport_spectators(own, &along);
             }
         }
     }
@@ -2545,6 +2596,14 @@ mod credits_respawn_tests {
         std::fs::remove_dir_all(scratch).unwrap();
     }
 }
+
+#[path = "server_travel/spectators.rs"]
+mod spectators;
+pub(super) use spectators::{Along, CameraTravel};
+
+#[cfg(test)]
+#[path = "server_travel/spectator_tests.rs"]
+mod spectator_tests;
 
 #[cfg(test)]
 #[path = "server_travel/hold_tests.rs"]
