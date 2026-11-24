@@ -1389,6 +1389,11 @@ impl Game<'_> {
             Some(Arg::Str(n)) => Some(n.clone()),
             _ => None,
         };
+        if id == "datapack.list" {
+            // `DataPackCommand.listEnabledPacks`/`listAvailablePacks` start
+            // with `repository.reload()`; enable and disable do not.
+            self.rescan_pack_repository();
+        }
         let selected = self.selected_packs();
         let previous_enabled = self.fns.enabled.clone();
         let previous_vanilla_disabled = self.cmds.vanilla_disabled;
@@ -1546,6 +1551,31 @@ impl Game<'_> {
                 Ok(self.selected_packs().len() as i32)
             }
         }
+    }
+    /// `PackRepository.reload`: find the world's packs again
+    /// (`discoverAvailable`, every pack finder) and keep the selected ones
+    /// that are still there, with any required pack added
+    /// (`rebuildSelected`). The loaded data stays until the next reload, so
+    /// a selected pack keeps the copy it was loaded from.
+    fn rescan_pack_repository(&mut self) {
+        let additional = super::pack_finders::data_packs(&self.mods);
+        let packs: Vec<Arc<DataPack>> = super::pack_finders::data_repository(
+            &self.world_root,
+            &self.options.resources,
+            &additional,
+        )
+        .into_iter()
+        .map(|pack| {
+            self.fns
+                .packs
+                .iter()
+                .find(|loaded| loaded.id == pack.id && self.fns.enabled.contains(&loaded.id))
+                .cloned()
+                .unwrap_or_else(|| Arc::new(pack))
+        })
+        .collect();
+        self.fns.enabled = datapack::selected_ids(packs.iter().map(Arc::as_ref), &self.fns.enabled);
+        self.fns.packs = packs;
     }
     /// `ReloadCommand.reloadPacks`: no message of its own. It reloads the
     /// server's data as `/reload` does (`reload_datapacks`), the content
