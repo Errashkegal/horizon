@@ -163,9 +163,10 @@ impl Game<'_> {
         }
     }
 
-    /// `SleepStatus.update`'s counts over the host's player and the guests:
-    /// the players not in spectator mode, how many are in bed, and how many
-    /// of those have slept 100 ticks.
+    /// `SleepStatus.update`'s counts over the level in place's players (the
+    /// host's player and the guests placed in it, `ServerLevel.players`): the
+    /// players not in spectator mode, how many are in bed, and how many of
+    /// those have slept 100 ticks. A player in another level counts there only.
     pub(in crate::game) fn sleep_counts(&self) -> (i64, i64, i64) {
         let (mut active, mut sleeping, mut deep) = (0i64, 0i64, 0i64);
         let mut count = |in_bed: bool, timer: u32| {
@@ -186,7 +187,7 @@ impl Game<'_> {
                 .hub
                 .guests
                 .iter()
-                .filter(|g| self.guest_counts_for_sleep(g))
+                .filter(|g| host.hub.here(g) && self.guest_counts_for_sleep(g))
             {
                 count(g.bed.is_some(), g.sleep_timer);
             }
@@ -194,8 +195,9 @@ impl Game<'_> {
         (active, sleeping, deep)
     }
 
-    /// Whether `SleepStatus.update` counts the guest: placed and playing, not
-    /// a spectator, and, when a native mod ignored them, only once in bed.
+    /// Whether `SleepStatus.update` counts the guest in their own level: placed
+    /// and playing, not a spectator, and, when a native mod ignored them, only
+    /// once in bed. `sleep_counts` asks it of the level in place's guests only.
     pub(in crate::game) fn guest_counts_for_sleep(
         &self,
         g: &horizon_client::lan::guest::Guest,
@@ -232,10 +234,19 @@ impl Game<'_> {
     }
 
     /// `ServerLevel.updateSleepingPlayerList` and `announceSleepStatus`: when
-    /// the players or the sleepers change, a published or dedicated world
-    /// shows everyone "n/m players sleeping", or "Sleeping through this
-    /// night" once enough are in bed, on the action bar.
+    /// the level's players or sleepers change, a published or dedicated world
+    /// shows that level's players "n/m players sleeping", or "Sleeping through
+    /// this night" once enough are in bed, on the action bar.
     pub(in crate::game) fn announce_sleep_status(&mut self) {
+        // `!this.players.isEmpty()`: a level without players keeps its counts.
+        let host_here = self.player.is_some() && !self.lan_acting_fake;
+        let guests_here = self
+            .lan
+            .as_ref()
+            .is_some_and(|host| host.hub.guests.simulation_iter().any(|g| host.hub.here(g)));
+        if !host_here && !guests_here {
+            return;
+        }
         let (active, sleeping, _) = self.sleep_counts();
         let (old_active, old_sleeping) = self.sleep_seen;
         self.sleep_seen = (active, sleeping);
@@ -268,20 +279,36 @@ impl Game<'_> {
         };
         if let Some(host) = self.lan.as_ref() {
             host.hub
-                .overlay_message(horizon_client::lan::data::component_nbt(&text.component()));
+                .overlay_message_here(horizon_client::lan::data::component_nbt(&text.component()));
         }
         if self.options.dedicated.is_none() {
             self.titles.set_overlay(text, false);
         }
     }
 
-    /// `ServerLevel.wakeUpAllPlayers` for the guests.
+    /// `ServerLevel.wakeUpAllPlayers` for the guests of the level in place:
+    /// a sleeper in another level stays in bed.
     pub(in crate::game) fn wake_guests(&mut self) {
         let Some(host) = self.lan.as_ref() else {
             return;
         };
-        let count = host.hub.guests.len();
-        for i in 0..count {
+        // A bed-leave listener may change the list: wake whom the level held
+        // when the wake began, found again by UUID.
+        let here: Vec<u128> = host
+            .hub
+            .guests
+            .iter()
+            .filter(|g| host.hub.here(g))
+            .map(|g| g.uuid)
+            .collect();
+        for uuid in here {
+            let Some(i) = self
+                .lan
+                .as_ref()
+                .and_then(|host| host.hub.guests.iter().position(|g| g.uuid == uuid))
+            else {
+                continue;
+            };
             self.wake_guest(i, false, false);
         }
     }
@@ -303,3 +330,7 @@ impl Game<'_> {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "tests/sleep_level_tests.rs"]
+mod sleep_level_tests;
