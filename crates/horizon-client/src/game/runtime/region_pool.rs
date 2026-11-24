@@ -14,8 +14,8 @@ struct Pool {
     started: AtomicUsize,
 }
 
-/// Runs `job` on a pool thread; a new thread starts only when every one is busy (a region that runs past the
-/// tick's deadline keeps its thread). Returns false if no thread could start.
+/// Runs `job` on a pool thread; a new thread starts only when every one is busy (each resident region's loop keeps
+/// its thread until the region is let go: `region_cell.rs`). Returns false if no thread could start.
 pub(super) fn run(job: impl FnOnce() + Send + 'static) -> bool {
     static POOL: OnceLock<Pool> = OnceLock::new();
     let pool = POOL.get_or_init(|| {

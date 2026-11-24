@@ -137,7 +137,6 @@ enabled = true               # false pauses it and keeps the webhook
 # (docs/hosting.md). Not vanilla's serial tick, so off. To turn it on:
 # [regions]
 # enabled = true
-# deadline_ms = 50           # how long a tick waits for its regions
 "##;
 
 /// Each typed setting: its section, its name, and the vanilla key it writes.
@@ -247,32 +246,24 @@ pub struct Config {
 
 /// `[regions]`: `enabled = true` ticks the world by resident regions on threads of their own (the game's
 /// `game/runtime/regions.rs`): players in separate areas of a level are ticked in parallel. Off by default; with it off the
-/// tick is vanilla's serial one. `deadline_ms` is how long a tick waits for its regions. A region stays on its own
-/// thread and splits and merges by itself: `resident_ticks`, the ticks before it came home, is gone, and a file that
-/// still has it loads and ignores it. `[engine] parallel_tick` alone never turns it on. The
+/// tick is vanilla's serial one. A region stays on its own thread, ticks on its own schedule and splits and merges by
+/// itself: `resident_ticks`, the ticks before it came home, and `deadline_ms`, how long a tick waited for its
+/// regions, are gone, and a file that still has them loads and ignores them. `[engine] parallel_tick` alone never turns it on. The
 /// environment variables `HORIZON_REGIONS=0`, `HORIZON_PARALLEL_TICK=0` and `HORIZON_REGION_THREADS=0` still override it.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Regions {
     pub enabled: bool,
-    pub deadline_ms: u32,
+    /// Removed: read so an older `server.toml` still loads, never used or written.
+    #[serde(skip_serializing)]
+    pub deadline_ms: Option<u32>,
     /// Removed: read so an older `server.toml` still loads, never used or written.
     #[serde(skip_serializing)]
     pub resident_ticks: Option<u32>,
 }
-impl Default for Regions {
-    fn default() -> Self {
-        // The default matches `region_deadline` in horizon-client's game/runtime/regions.rs.
-        Self {
-            enabled: false,
-            deadline_ms: 50,
-            resident_ticks: None,
-        }
-    }
-}
 impl Regions {
     fn is_default(&self) -> bool {
-        self.enabled == Self::default().enabled && self.deadline_ms == Self::default().deadline_ms
+        self.enabled == Self::default().enabled
     }
 }
 

@@ -763,7 +763,10 @@ impl Slot {
     }
 
     /// Posts `work` for the region's next tick (or runs it now when the server's thread holds the game).
-    pub(super) fn post(&mut self, work: impl for<'a, 'b> FnOnce(&'a mut Game<'b>) + Send + 'static) {
+    pub(super) fn post(
+        &mut self,
+        work: impl for<'a, 'b> FnOnce(&'a mut Game<'b>) + Send + 'static,
+    ) {
         match self.game.as_deref_mut() {
             Some(w) => work(w),
             None => self.cell.post(work),
@@ -1813,19 +1816,19 @@ impl Game<'_> {
             }
             None => {
                 if let Some(host) = self.lan.as_mut() {
-                    let gone: Vec<(u32, u128, i32, String, horizon_client::lan::PlayerSender)> = slot
-                        .players
-                        .iter()
-                        .map(|p| {
-                            let name = slot
-                                .status
-                                .iter()
-                                .find(|s| s.uuid == p.uuid)
-                                .map(|s| s.name.clone())
-                                .unwrap_or_default();
-                            (p.conn, p.uuid, p.id as i32, name, p.sender.clone())
-                        })
-                        .collect();
+                    let gone: Vec<(u32, u128, i32, String, horizon_client::lan::PlayerSender)> =
+                        slot.players
+                            .iter()
+                            .map(|p| {
+                                let name = slot
+                                    .status
+                                    .iter()
+                                    .find(|s| s.uuid == p.uuid)
+                                    .map(|s| s.name.clone())
+                                    .unwrap_or_default();
+                                (p.conn, p.uuid, p.id as i32, name, p.sender.clone())
+                            })
+                            .collect();
                     kicked = gone.len();
                     host.hub.drop_away_players(gone, &reason);
                 }
@@ -2041,7 +2044,9 @@ impl Game<'_> {
         while k < set.games.len() {
             match set.games[k].home(Some(until)) {
                 Ok(true) => k += 1,
-                Ok(false) => self.let_region_go(&mut set, k, None, "it did not end its tick to come home"),
+                Ok(false) => {
+                    self.let_region_go(&mut set, k, None, "it did not end its tick to come home")
+                }
                 Err(e) => {
                     let game = match set.games[k].cell.watch() {
                         Watch::Failed(_, game) => game,
@@ -2238,7 +2243,11 @@ impl Game<'_> {
             .games
             .iter()
             .filter(|s| !s.landed)
-            .map(|s| s.game.as_ref().map_or(s.entities, |w| w.live_entity_ids().len()))
+            .map(|s| {
+                s.game
+                    .as_ref()
+                    .map_or(s.entities, |w| w.live_entity_ids().len())
+            })
             .sum();
         Some(self.live_entity_ids().len() + lent)
     }
@@ -2267,7 +2276,12 @@ impl Game<'_> {
 
     /// Whether resident regions hold part of a level now (on their threads or home between ticks).
     pub(super) fn regions_hold_levels(&self) -> bool {
-        !self.regions.worker && self.regions.resident.values().any(|set| !set.games.is_empty())
+        !self.regions.worker
+            && self
+                .regions
+                .resident
+                .values()
+                .any(|set| !set.games.is_empty())
     }
 
     /// Whether `dim` has resident regions (lent players, entities and chunks).
@@ -2552,7 +2566,7 @@ impl Game<'_> {
         let Some(shell) = self.lan.as_mut() else {
             return;
         };
-        report.chat.extend(shell.hub.region_chat_out.drain(..));
+        report.chat.append(&mut shell.hub.region_chat_out);
         let hub = &shell.hub;
         report.conns = Some(hub.guests.iter().map(|g| g.conn).collect());
         report.seen = Some(Seen {
@@ -2595,12 +2609,11 @@ impl Game<'_> {
     ) {
         let mut back = Vec::new();
         for (uuid, packet, horizon) in packets {
-            let Some(g) = self.lan.as_ref().and_then(|h| {
-                h.hub
-                    .guests
-                    .iter()
-                    .find(|g| g.placed && g.uuid == uuid)
-            }) else {
+            let Some(g) = self
+                .lan
+                .as_ref()
+                .and_then(|h| h.hub.guests.iter().find(|g| g.placed && g.uuid == uuid))
+            else {
                 back.push((uuid, packet, horizon));
                 continue;
             };
@@ -2614,7 +2627,9 @@ impl Game<'_> {
         if !back.is_empty() {
             self.regions
                 .tasks
-                .region(super::region_tasks::SERVER, move |w| w.regions.away_out.extend(back));
+                .region(super::region_tasks::SERVER, move |w| {
+                    w.regions.away_out.extend(back)
+                });
         }
     }
 

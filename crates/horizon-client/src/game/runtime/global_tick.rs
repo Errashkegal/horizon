@@ -556,7 +556,16 @@ impl Game<'_> {
         let Some(s) = self.regions.global.snapshot(self.dim) else {
             return;
         };
+        // Each region ticks on its own schedule: a tick before the global tick published another snapshot, or after
+        // it published two, still moves the region's clock on by one tick, never back and never twice to one time.
+        let runs = self.clock.world_runs();
+        let read_before = self.regions.global_seen.is_some();
+        let (time, ticks) = (self.world.game_time, self.ticks);
         if self.regions.global_seen == Some(s.tick) && self.regions.unacked.is_empty() {
+            if runs {
+                self.world.game_time += 1;
+                self.ticks += 1;
+            }
             return;
         }
         self.regions.global_seen = Some(s.tick);
@@ -566,6 +575,10 @@ impl Game<'_> {
         self.world.weather = s.weather;
         self.clock.clone_from(&s.step);
         self.ticks = s.ticks;
+        if read_before && runs {
+            self.world.game_time = self.world.game_time.max(time + 1);
+            self.ticks = self.ticks.max(ticks + 1);
+        }
         if self.ui.rules != *s.rules {
             self.ui.rules.clone_from(&s.rules);
             self.sync_rules();

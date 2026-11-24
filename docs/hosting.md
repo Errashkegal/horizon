@@ -903,8 +903,19 @@ is on: that setting alone never splits the world into regions.
 ```toml
 [regions]
 enabled = true
-deadline_ms = 50             # how long a tick waits for its regions; a slower one keeps going and comes home later
 ```
+
+Each region ticks on its own schedule, with its own tick count and a budget of 50 ms a tick: the server thread
+never waits for one. A region whose ticks take longer falls behind alone, as a whole vanilla server does when it
+can't keep up (more than two seconds behind, it skips the ticks it missed), and the other regions and the server
+thread keep their 20 ticks a second. `/tps` shows each region's own ticks a second. `deadline_ms`, how long a tick
+waited for its regions, is gone: a `server.toml` that still sets it loads and ignores it.
+
+A watchdog looks after each region alone. A region whose tick panics, or runs for longer than a minute
+(`HORIZON_REGION_WATCHDOG_MS`), is let go: its players are disconnected (their files stay as the last save left
+them), its part of the level is freed, and its chunks and entities are read again from disk by the next region or
+the server thread that needs them, so what changed there since the last save is lost. The other regions tick on,
+and the log tells which region it was and why.
 
 A region stays on its thread. It owns the part of the level its players are in, and it splits and merges by itself:
 when its players walk apart, it hands the far ones' chunks, entities and players to a region of its own at the end of
@@ -916,7 +927,7 @@ that still sets it loads and ignores it).
 always has them (operators only), whether or not `horizon-pregen` is on.
 
 The environment variables still override it: `HORIZON_PARALLEL_TICK=0` keeps every tick serial, `HORIZON_REGIONS=0` or
-`HORIZON_REGION_THREADS=0` keep the older parallel tick without regions (`HORIZON_REGIONS=1` is what `enabled = true` sets), and `HORIZON_REGION_DEADLINE_MS` sets the deadline.
+`HORIZON_REGION_THREADS=0` keep the older parallel tick without regions (`HORIZON_REGIONS=1` is what `enabled = true` sets).
 
 #### What changes with regions on
 

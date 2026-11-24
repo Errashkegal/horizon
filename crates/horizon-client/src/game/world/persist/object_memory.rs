@@ -658,7 +658,9 @@ impl Game<'_> {
             (VehicleTreeKind::Mob, self.mob_object_nbt(object))
         } else if self.boat_object(root).is_some() {
             let uuid = self.uuid_for(root);
-            let mut tag = self.boat_object(root)?.to_nbt(uuid, self.persist.raw.get(&root));
+            let mut tag = self
+                .boat_object(root)?
+                .to_nbt(uuid, self.persist.raw.get(&root));
             if let Some(index) = self.boats.iter().position(|boat| boat.id == root) {
                 self.write_boat_leash(&mut tag, index);
             }
@@ -666,7 +668,9 @@ impl Game<'_> {
             (VehicleTreeKind::Boat, tag)
         } else if self.cart_object(root).is_some() {
             let uuid = self.uuid_for(root);
-            let mut tag = self.cart_object(root)?.to_nbt(uuid, self.persist.raw.get(&root));
+            let mut tag = self
+                .cart_object(root)?
+                .to_nbt(uuid, self.persist.raw.get(&root));
             self.save_portal_cooldown(root, &mut tag);
             (VehicleTreeKind::Cart, tag)
         } else {
@@ -820,15 +824,13 @@ impl Game<'_> {
             Some(index) => index.mob_first(id),
             None => self.mobs.iter().position(|mob| mob.id == id),
         };
-        first
-            .map(MobObject::Resident)
-            .or_else(|| {
-                self.persist
-                    .off_level
-                    .get(&id)
-                    .and_then(OffLevel::as_mob)
-                    .map(|_| MobObject::OffLevel(id))
-            })
+        first.map(MobObject::Resident).or_else(|| {
+            self.persist
+                .off_level
+                .get(&id)
+                .and_then(OffLevel::as_mob)
+                .map(|_| MobObject::OffLevel(id))
+        })
     }
 
     pub(super) fn mob_object_slots(&self) -> impl Iterator<Item = MobObject> + '_ {

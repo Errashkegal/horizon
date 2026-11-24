@@ -987,8 +987,10 @@ pub struct AwayInbox {
 impl AwayInbox {
     fn lock(
         &self,
-    ) -> std::sync::MutexGuard<'_, crate::fast_hash::FxHashMap<u32, std::collections::VecDeque<HeldEvent>>>
-    {
+    ) -> std::sync::MutexGuard<
+        '_,
+        crate::fast_hash::FxHashMap<u32, std::collections::VecDeque<HeldEvent>>,
+    > {
         self.conns
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1025,7 +1027,9 @@ impl AwayInbox {
     }
     /// How many events wait for connection `conn`.
     pub fn held(&self, conn: u32) -> usize {
-        self.lock().get(&conn).map_or(0, std::collections::VecDeque::len)
+        self.lock()
+            .get(&conn)
+            .map_or(0, std::collections::VecDeque::len)
     }
     /// What `f` makes of the events waiting for connection `conn`, in order.
     #[cfg(test)]
@@ -3373,7 +3377,8 @@ impl Hub {
         let n = self.guests.len();
         while !self.guests.is_empty() {
             let i = self.guests.len() - 1;
-            self.guests.update(i, |g| g.sender.disconnect(reason.clone()));
+            self.guests
+                .update(i, |g| g.sender.disconnect(reason.clone()));
             let _ = self.remove_guest(i, "its region was let go");
         }
         n
