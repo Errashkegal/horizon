@@ -917,6 +917,7 @@ pub fn build_overlay(vanilla: &Path, packs: &[Pack], out: &Path) -> io::Result<(
 struct ResolvedPacks {
     files: BTreeMap<String, (usize, Provided)>,
     stacks: BTreeMap<String, Vec<(usize, Provided)>>,
+    all_stacks: BTreeMap<String, Vec<crate::resource_source::Resource>>,
     hidden: BTreeSet<String>,
 }
 
@@ -929,11 +930,17 @@ fn resolve(packs: &[Pack]) -> io::Result<ResolvedPacks> {
     let mut files: BTreeMap<String, (usize, Provided)> = BTreeMap::new();
     // Every pack's copy of the files vanilla reads as a resource stack.
     let mut stacks: BTreeMap<String, Vec<(usize, Provided)>> = BTreeMap::new();
+    // Every pack's copy of every file, for `ResourceSource::read_stack` (lowest priority first).
+    let mut all_stacks: BTreeMap<String, Vec<crate::resource_source::Resource>> = BTreeMap::new();
     for (i, (p, source)) in packs.iter().zip(&sources).enumerate() {
         // A pack's filter hides what the packs below it provide.
         files.retain(|name, _| !p.filter.iter().any(|f| f.blocks(name)));
         stacks.retain(|name, _| !p.filter.iter().any(|f| f.blocks(name)));
+        all_stacks.retain(|name, _| !p.filter.iter().any(|f| f.blocks(name)));
         for (name, provided) in pack_files(p, source)? {
+            all_stacks.entry(name.clone()).or_default().push(
+                crate::resource_source::Resource::file(provided.1.clone(), provided.2.clone()),
+            );
             if merge_kind(&name).is_some() {
                 stacks
                     .entry(name.clone())
@@ -977,10 +984,13 @@ fn resolve(packs: &[Pack]) -> io::Result<ResolvedPacks> {
     }
     for name in &hidden {
         files.remove(name);
+        all_stacks.remove(name);
     }
+    all_stacks.retain(|_, entries| entries.len() > 1);
     Ok(ResolvedPacks {
         files,
         stacks,
+        all_stacks,
         hidden,
     })
 }
@@ -999,6 +1009,7 @@ pub fn resources(
     let ResolvedPacks {
         mut files,
         stacks,
+        all_stacks,
         mut hidden,
     } = resolve(packs)?;
     let filters: Vec<_> = packs.iter().flat_map(|pack| &pack.filter).collect();
@@ -1022,8 +1033,12 @@ pub fn resources(
     }
     // The overlay remembers the layer it resolved over: what a file a pack
     // replaces shadows (the atlas falls back to it when a pack texture cannot
-    // be decoded, #15523).
-    Ok(ResourceSource::layered(index, base))
+    // be decoded, #15523), plus any multi-pack stacks for `read_stack`.
+    Ok(if all_stacks.is_empty() {
+        ResourceSource::layered(index, base)
+    } else {
+        ResourceSource::layered_with_stacks(index, base, all_stacks)
+    })
 }
 
 fn merged_resources(
@@ -1078,6 +1093,7 @@ fn build_overlay_uncached(
     let ResolvedPacks {
         mut files,
         stacks,
+        all_stacks: _,
         mut hidden,
     } = resolve(packs)?;
     // Vanilla sits below every pack, so filters hide its files too.

@@ -68,9 +68,13 @@ enum Storage {
         source: ResourceSource,
         prefix: String,
     },
-    /// Resolved files, and the layer they were resolved over: what a file the
-    /// index replaces shadows.
-    Index(BTreeMap<String, Resource>, Option<ResourceSource>),
+    /// Resolved files, the layer they were resolved over (what a file the index replaces shadows),
+    /// and any multi-pack resource stacks (lowest priority first) for `read_stack`.
+    Index(
+        BTreeMap<String, Resource>,
+        Option<ResourceSource>,
+        BTreeMap<String, Vec<Resource>>,
+    ),
 }
 
 /// A winning resource keeps its source alive; merged resources keep only their
@@ -335,7 +339,7 @@ impl ResourceSource {
             Storage::Archive(archive) => {
                 collect(archive.names().filter(|name| stays_inside(name)), top)
             }
-            Storage::Index(files, _) => collect(files.keys().map(String::as_str), top),
+            Storage::Index(files, _, _) => collect(files.keys().map(String::as_str), top),
             _ => collect(
                 self.list(&format!("{top}/")).iter().map(String::as_str),
                 top,
@@ -343,19 +347,29 @@ impl ResourceSource {
         }
     }
     pub fn indexed(files: BTreeMap<String, Resource>) -> Self {
-        Self(Arc::new(Storage::Index(files, None)))
+        Self(Arc::new(Storage::Index(files, None, BTreeMap::new())))
     }
     /// An index of the files `base` was resolved into layers above (`packs::
     /// resources`): `underlay` names the layer a file the index replaces
     /// shadows, for a reader that cannot decode the winning one.
     pub fn layered(files: BTreeMap<String, Resource>, base: ResourceSource) -> Self {
-        Self(Arc::new(Storage::Index(files, Some(base))))
+        Self(Arc::new(Storage::Index(files, Some(base), BTreeMap::new())))
+    }
+    /// Like [`layered`](Self::layered), additionally preserving per-pack copies (lowest priority
+    /// first) for resources supplied by multiple packs so [`read_stack`](Self::read_stack) yields
+    /// every active pack's copy.
+    pub fn layered_with_stacks(
+        files: BTreeMap<String, Resource>,
+        base: ResourceSource,
+        stacks: BTreeMap<String, Vec<Resource>>,
+    ) -> Self {
+        Self(Arc::new(Storage::Index(files, Some(base), stacks)))
     }
     /// The layer this index was resolved over, when a caller said: the source
     /// of every file the index replaces. None for an index of one layer.
     pub fn underlay(&self) -> Option<&Self> {
         match self.0.as_ref() {
-            Storage::Index(_, base) => base.as_ref(),
+            Storage::Index(_, base, _) => base.as_ref(),
             _ => None,
         }
     }
@@ -410,7 +424,7 @@ impl ResourceSource {
             #[cfg(not(target_arch = "wasm32"))]
             Storage::Archive(archive) => archive.read(name),
             Storage::Prefix { source, prefix } => source.read(&format!("{prefix}{name}")),
-            Storage::Index(files, _) => files
+            Storage::Index(files, _, _) => files
                 .get(name)
                 .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, name.to_owned()))?
                 .read(),
@@ -427,7 +441,7 @@ impl ResourceSource {
             #[cfg(not(target_arch = "wasm32"))]
             Storage::Archive(_) => None,
             Storage::Prefix { source, prefix } => source.folder_of(&format!("{prefix}{name}")),
-            Storage::Index(files, _) => match &files.get(name)?.0 {
+            Storage::Index(files, _, _) => match &files.get(name)?.0 {
                 ResourceStorage::File { source, name } => source.folder_of(name),
                 ResourceStorage::Bytes(_) => None,
             },
@@ -452,7 +466,7 @@ impl ResourceSource {
             Storage::Prefix { source, prefix } => {
                 source.copy_to(&format!("{prefix}{name}"), out, budget)
             }
-            Storage::Index(files, _) => match &files
+            Storage::Index(files, _, _) => match &files
                 .get(name)
                 .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, name.to_owned()))?
                 .0
@@ -479,17 +493,23 @@ impl ResourceSource {
             return Vec::new();
         }
         match self.0.as_ref() {
-            Storage::Index(files, base) => {
+            Storage::Prefix { source, prefix } => source.read_stack(&format!("{prefix}{name}")),
+            Storage::Index(files, base, stacks) => {
                 let mut stack = base
                     .as_ref()
                     .map_or_else(Vec::new, |underlay| underlay.read_stack(name));
+                if let Some(entries) = stacks.get(name) {
+                    for entry in entries {
+                        if let Ok(bytes) = entry.read() {
+                            stack.push(bytes);
+                        }
+                    }
+                    return stack;
+                }
                 if let Some(resource) = files.get(name) {
-                    let forwards_underlay = matches!(
-                        &resource.0,
-                        ResourceStorage::File { source, name: target }
-                            if target == name
-                                && base.as_ref().is_some_and(|underlay| underlay.same_generation(source))
-                    );
+                    let forwards_underlay = base
+                        .as_ref()
+                        .is_some_and(|underlay| forwards_to_underlay(resource, name, underlay));
                     if !forwards_underlay && let Ok(bytes) = resource.read() {
                         stack.push(bytes);
                     }
@@ -514,7 +534,7 @@ impl ResourceSource {
             #[cfg(not(target_arch = "wasm32"))]
             Storage::Archive(archive) => archive.read_head(name, max),
             Storage::Prefix { source, prefix } => source.read_head(&format!("{prefix}{name}"), max),
-            Storage::Index(files, _) => match &files
+            Storage::Index(files, _, _) => match &files
                 .get(name)
                 .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, name.to_owned()))?
                 .0
@@ -543,7 +563,7 @@ impl ResourceSource {
             #[cfg(not(target_arch = "wasm32"))]
             Storage::Archive(archive) => archive.contains(name),
             Storage::Prefix { source, prefix } => source.contains(&format!("{prefix}{name}")),
-            Storage::Index(files, _) => files.contains_key(name),
+            Storage::Index(files, _, _) => files.contains_key(name),
         }
     }
     /// Read only when the complete resource fits the limit. Bounds actual bytes
@@ -564,7 +584,7 @@ impl ResourceSource {
             Storage::Prefix { source, prefix } => {
                 return source.read_limited(&format!("{prefix}{name}"), max);
             }
-            Storage::Index(files, _) => match &files
+            Storage::Index(files, _, _) => match &files
                 .get(name)
                 .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, name.to_owned()))?
                 .0
@@ -620,7 +640,7 @@ impl ResourceSource {
                 .into_iter()
                 .filter_map(|name| name.strip_prefix(base).map(str::to_owned))
                 .collect(),
-            Storage::Index(files, _) => files
+            Storage::Index(files, _, _) => files
                 .range(prefix.to_owned()..)
                 .map_while(|(name, _)| name.starts_with(prefix).then(|| name.clone()))
                 .collect(),
@@ -708,7 +728,7 @@ impl ResourceSource {
             Storage::Prefix { source, prefix } => {
                 source.file_fingerprint(&format!("{prefix}{name}"), archives)
             }
-            Storage::Index(files, _) => match &files.get(name)?.0 {
+            Storage::Index(files, _, _) => match &files.get(name)?.0 {
                 ResourceStorage::File { source, name } => source.file_fingerprint(name, archives),
                 ResourceStorage::Bytes(bytes) => {
                     let mut hash = DefaultHasher::new();
@@ -718,6 +738,30 @@ impl ResourceSource {
             },
         }
     }
+}
+
+/// Whether `resource` forwards directly (or through any chain of pass-through `Storage::Index`
+/// wrappers) to `underlay` for `name`. Preserves provenance without deduplicating by bytes.
+fn forwards_to_underlay(resource: &Resource, name: &str, underlay: &ResourceSource) -> bool {
+    let ResourceStorage::File {
+        source,
+        name: target,
+    } = &resource.0
+    else {
+        return false;
+    };
+    if target != name {
+        return false;
+    }
+    if underlay.same_generation(source) {
+        return true;
+    }
+    if let Storage::Index(inner_files, _, _) = source.0.as_ref()
+        && let Some(inner) = inner_files.get(name)
+    {
+        return forwards_to_underlay(inner, name, underlay);
+    }
+    false
 }
 
 #[cfg(test)]
@@ -1058,5 +1102,52 @@ mod tests {
         assert!(before.list("data/").is_empty());
         assert_eq!(after.list("data/"), ["data/demo/new.json"]);
         assert!(!fixture.0.join("assets").exists());
+    }
+
+    #[test]
+    fn read_stack_handles_prefix_nested_passthrough_and_multi_pack_layers() {
+        let base = ResourceSource::indexed(BTreeMap::from([(
+            "p/x.txt".to_owned(),
+            Resource::bytes(b"base".to_vec()),
+        )]));
+        // Pass-through through two nested runtime wrappers does not duplicate base bytes.
+        let wrap1 = ResourceSource::layered(
+            BTreeMap::from([(
+                "p/x.txt".to_owned(),
+                Resource::file(base.clone(), "p/x.txt".to_owned()),
+            )]),
+            base.clone(),
+        );
+        let wrap2 = ResourceSource::layered(
+            BTreeMap::from([
+                (
+                    "p/x.txt".to_owned(),
+                    Resource::file(wrap1.clone(), "p/x.txt".to_owned()),
+                ),
+                ("p/other.txt".to_owned(), Resource::bytes(b"other".to_vec())),
+            ]),
+            base.clone(),
+        );
+        assert_eq!(wrap2.read_stack("p/x.txt"), vec![b"base".to_vec()]);
+
+        // Multi-pack stack preserves every intermediate pack copy in priority order, including
+        // through `subdirectory("p")`.
+        let multi = ResourceSource::layered_with_stacks(
+            BTreeMap::from([("p/x.txt".to_owned(), Resource::bytes(b"pack2".to_vec()))]),
+            base,
+            BTreeMap::from([(
+                "p/x.txt".to_owned(),
+                vec![
+                    Resource::bytes(b"pack1".to_vec()),
+                    Resource::bytes(b"pack2".to_vec()),
+                ],
+            )]),
+        );
+        let expected = vec![b"base".to_vec(), b"pack1".to_vec(), b"pack2".to_vec()];
+        assert_eq!(multi.read_stack("p/x.txt"), expected);
+        assert_eq!(
+            multi.subdirectory("p").unwrap().read_stack("x.txt"),
+            expected
+        );
     }
 }

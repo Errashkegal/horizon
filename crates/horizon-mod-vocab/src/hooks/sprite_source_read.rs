@@ -10,14 +10,6 @@ pub trait Hooks {
     /// active client resource packs for the duration of the callback. Push `SpriteSourceOutput`s
     /// (`Texture`, `Pixels`, `Remove`) to `output` only for a source your mod owns; they apply in
     /// order once every mod has answered.
-    #[notes = r#"## Built-in atlas sprite sources and scoped `ResourceReader`
-
-Mod-registered sprite sources (`register_sprite_sources`) run for the game's built-in
-`minecraft:blocks` and `minecraft:items` atlases as well as mod-registered atlases
-(`register_texture_atlases`). Alongside `sprite_source`, `sprite_source_read` passes a scoped
-`ResourceReader` (`read`, `read_stack`, `list`) over the active client resource packs for the
-duration of the callback so a source can inspect textures, metadata, or custom pack files and emit
-`SpriteSourceOutput::Texture`, `SpriteSourceOutput::Pixels`, or `SpriteSourceOutput::Remove`."#]
     #[hook(
         side = "client",
         contract = "collect",

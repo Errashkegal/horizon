@@ -115,6 +115,16 @@ fn stage_builtin_atlases(
     blocks: &mut Vec<String>,
     sprites: &mut usize,
 ) {
+    struct BuiltinPass {
+        atlas: Identifier,
+        is_blocks: bool,
+        has_registered: bool,
+        baseline: BTreeMap<String, SpriteOrigin>,
+        resolved: BTreeMap<String, SpriteOrigin>,
+    }
+
+    let mut passes = Vec::new();
+    let mut kept_paths = BTreeSet::new();
     for (atlas_name, is_blocks) in [("minecraft:blocks", true), ("minecraft:items", false)] {
         let Ok(atlas) = Identifier::parse(atlas_name) else {
             continue;
@@ -130,29 +140,49 @@ fn stage_builtin_atlases(
                 continue;
             }
         };
-        if !sources
+        let has_registered = sources
             .iter()
-            .any(|entry| matches!(entry, SpriteSource::Registered { .. }))
-        {
+            .any(|entry| matches!(entry, SpriteSource::Registered { .. }));
+        let baseline = atlas_sources::list(&sources, textures, &mut atlas_sources::unasked);
+        let resolved = if has_registered {
+            let mut ask = mod_sprite_sources::ask_with_resources(&atlas, reader);
+            atlas_sources::list(&sources, textures, &mut ask)
+        } else {
+            baseline.clone()
+        };
+        for id in resolved.keys() {
+            kept_paths.insert(atlas_sources::texture_resource(id, "textures"));
+        }
+        passes.push(BuiltinPass {
+            atlas,
+            is_blocks,
+            has_registered,
+            baseline,
+            resolved,
+        });
+    }
+
+    for pass in passes {
+        if !pass.has_registered {
             continue;
         }
-        let baseline = atlas_sources::list(&sources, textures, &mut atlas_sources::unasked);
-        let mut ask = mod_sprite_sources::ask_with_resources(&atlas, reader);
-        let resolved = atlas_sources::list(&sources, textures, &mut ask);
-        for id in baseline.keys() {
-            if !resolved.contains_key(id) {
+        for id in pass.baseline.keys() {
+            if !pass.resolved.contains_key(id) {
                 let path = atlas_sources::texture_resource(id, "textures");
-                files.remove(&path);
-                files.remove(&format!("{path}.mcmeta"));
-                removed.insert(format!("{path}.mcmeta"));
-                removed.insert(path);
-                if is_blocks {
+                if pass.is_blocks {
                     blocks.retain(|entry| entry != id);
+                }
+                // Keep a texture in the shared root when the other built-in atlas still resolves it.
+                if !kept_paths.contains(&path) {
+                    files.remove(&path);
+                    files.remove(&format!("{path}.mcmeta"));
+                    removed.insert(format!("{path}.mcmeta"));
+                    removed.insert(path);
                 }
             }
         }
-        for (id, origin) in &resolved {
-            let changed = match baseline.get(id) {
+        for (id, origin) in &pass.resolved {
+            let changed = match pass.baseline.get(id) {
                 Some(before) => before != origin,
                 None => true,
             };
@@ -160,19 +190,30 @@ fn stage_builtin_atlases(
                 continue;
             }
             if *sprites == MAX_SPRITES {
-                log::warn!("Horizon: texture atlas {atlas}: sprites past {MAX_SPRITES} skipped");
+                log::warn!(
+                    "Horizon: texture atlas {}: sprites past {MAX_SPRITES} skipped",
+                    pass.atlas
+                );
                 break;
             }
             let path = atlas_sources::texture_resource(id, "textures");
+            let mcmeta_path = format!("{path}.mcmeta");
             if stage_sprite(source, origin, &path, files) {
                 removed.remove(&path);
-                removed.remove(&format!("{path}.mcmeta"));
-                if is_blocks && !blocks.iter().any(|entry| entry == id) {
+                if files.contains_key(&mcmeta_path) {
+                    removed.remove(&mcmeta_path);
+                } else {
+                    removed.insert(mcmeta_path);
+                }
+                if pass.is_blocks && !blocks.iter().any(|entry| entry == id) {
                     blocks.push(id.clone());
                 }
                 *sprites += 1;
             } else {
-                log::warn!("Horizon: texture atlas {atlas}: sprite {id} could not be loaded");
+                log::warn!(
+                    "Horizon: texture atlas {}: sprite {id} could not be loaded",
+                    pass.atlas
+                );
             }
         }
     }
@@ -204,17 +245,16 @@ fn stage_sprite(
     path: &str,
     files: &mut BTreeMap<String, Resource>,
 ) -> bool {
+    let mcmeta_dest = format!("{path}.mcmeta");
     if let SpriteOrigin::File(texture) = origin {
         let file = atlas_sources::texture_resource(texture, "textures");
         if !source.contains(&file) {
             return false;
         }
+        files.remove(&mcmeta_dest);
         let mcmeta = format!("{file}.mcmeta");
         if source.contains(&mcmeta) {
-            files.insert(
-                format!("{path}.mcmeta"),
-                Resource::file(source.clone(), mcmeta),
-            );
+            files.insert(mcmeta_dest, Resource::file(source.clone(), mcmeta));
         }
         files.insert(path.to_owned(), Resource::file(source.clone(), file));
         return true;
@@ -226,6 +266,7 @@ fn stage_sprite(
     let Some(png) = atlas_sources::generate(origin, &load).and_then(encode) else {
         return false;
     };
+    files.remove(&mcmeta_dest);
     files.insert(path.to_owned(), Resource::bytes(png));
     true
 }
@@ -818,6 +859,108 @@ mod tests {
                     .iter()
                     .any(|id| id == "builtin_mod:item/aliased"),
                 "items atlas sprite does not pollute runtime_block_sprites"
+            );
+        });
+    }
+
+    #[test]
+    fn builtin_remove_keeps_shared_item_texture_and_replace_clears_old_mcmeta() {
+        struct ReplaceAndRemoveMod;
+        #[mod_api::__subscriptions]
+        impl mod_api::Hooks for ReplaceAndRemoveMod {
+            fn register_sprite_sources(
+                &self,
+                _: &mod_api::RegistrationContext,
+                event: &mut mod_api::RegisterSpriteSourcesEvent<'_>,
+            ) {
+                event.sources.push("shared_mod:edit".into());
+            }
+            fn sprite_source_read(
+                &self,
+                _: &mod_api::RegistrationContext,
+                event: &mut mod_api::SpriteSourceReadEvent<'_>,
+            ) {
+                if event.source != "shared_mod:edit" {
+                    return;
+                }
+                if event.atlas.to_string() == "minecraft:blocks" {
+                    // Remove a sprite that `minecraft:items` still lists, and replace an animated
+                    // sprite with a generated `Pixels` image (no `.mcmeta`).
+                    event.output.push(mod_api::SpriteSourceOutput::Remove {
+                        sprite: Identifier::parse("shared_mod:shared").unwrap(),
+                    });
+                    event.output.push(mod_api::SpriteSourceOutput::Pixels {
+                        sprite: Identifier::parse("shared_mod:animated").unwrap(),
+                        width: 1,
+                        height: 1,
+                        rgba: vec![10, 20, 30, 255],
+                    });
+                }
+            }
+        }
+
+        let png = encode((1, 1, vec![200, 100, 50, 255])).unwrap();
+        let blocks_def = r#"{"sources":[
+            {"type":"single","resource":"shared_mod:shared"},
+            {"type":"single","resource":"shared_mod:animated"},
+            {"type":"shared_mod:edit"}
+        ]}"#;
+        let items_def = r#"{"sources":[
+            {"type":"single","resource":"shared_mod:shared"}
+        ]}"#;
+        let base = ResourceSource::indexed(BTreeMap::from([
+            (
+                "assets/minecraft/atlases/blocks.json".into(),
+                Resource::bytes(blocks_def.as_bytes().to_vec()),
+            ),
+            (
+                "assets/minecraft/atlases/items.json".into(),
+                Resource::bytes(items_def.as_bytes().to_vec()),
+            ),
+            (
+                "assets/shared_mod/textures/shared.png".into(),
+                Resource::bytes(png.clone()),
+            ),
+            (
+                "assets/shared_mod/textures/animated.png".into(),
+                Resource::bytes(png.clone()),
+            ),
+            (
+                "assets/shared_mod/textures/animated.png.mcmeta".into(),
+                Resource::bytes(br#"{"animation":{"frametime":2}}"#.to_vec()),
+            ),
+        ]));
+        let input = ResourceRoot::new("prepared".into(), "cache".into(), base);
+        let mods: mod_api::Mods = vec![mod_api::ModEntry::new(
+            "shared_mod",
+            Box::new(ReplaceAndRemoveMod),
+        )]
+        .into();
+        mod_platform::testing::with_mods(mods, || {
+            let mut types = Vec::new();
+            Game::native_register_sprite_sources(&mod_api::RegistrationContext::new(), &mut types);
+            horizon_client_render::mod_sprite_sources::register(types);
+
+            let staged = stage_texture_atlases(input, &[]);
+            assert!(
+                staged
+                    .source()
+                    .contains("assets/shared_mod/textures/shared.png"),
+                "texture still listed by minecraft:items must not be hidden when minecraft:blocks removes it"
+            );
+            assert!(
+                !staged
+                    .source()
+                    .contains("assets/shared_mod/textures/animated.png.mcmeta"),
+                "old .mcmeta must be removed when a generated Pixels sprite replaces an animated texture"
+            );
+            let replaced = staged
+                .source()
+                .read("assets/shared_mod/textures/animated.png")
+                .unwrap();
+            assert_eq!(
+                horizon_client::hud::decode_bytes(&replaced).unwrap(),
+                (1, 1, vec![10, 20, 30, 255])
             );
         });
     }
