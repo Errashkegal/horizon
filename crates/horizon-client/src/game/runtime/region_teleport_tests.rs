@@ -431,6 +431,16 @@ fn open_flat<'a>(
     root: &std::path::Path,
     home: &std::path::Path,
 ) -> Game<'a> {
+    open_flat_with(resources, root, home, true)
+}
+
+/// [`open_flat`]; `create` false opens the world `home` saved before instead of making one.
+fn open_flat_with<'a>(
+    resources: &'a mut Option<Arc<Resources>>,
+    root: &std::path::Path,
+    home: &std::path::Path,
+    create: bool,
+) -> Game<'a> {
     use crate::game::{Audio, Options, Progress, Settings, load_resources};
     let settings = Settings::default();
     let loading = crate::game::native_entity_refs::tests::resource_load_lock();
@@ -468,7 +478,7 @@ fn open_flat<'a>(
     .unwrap();
     game.build_registries();
     let rules = Arc::new(horizon_client::gamerules::RuleRegistry::vanilla());
-    let create = horizon_client::title::WorldOptions {
+    let options = horizon_client::title::WorldOptions {
         world_type: horizon_client::save::WorldPreset::Flat,
         rules: horizon_client::gamerules::GameRules::with_registry(rules.clone(), &[]),
         ..Default::default()
@@ -478,7 +488,7 @@ fn open_flat<'a>(
         Some("regions"),
         Some(1),
         true,
-        Some(&create),
+        create.then_some(&options),
         rules,
     )
     .unwrap();
@@ -1897,6 +1907,125 @@ fn an_autosave_brings_no_region_home_and_each_region_writes_its_own_chunks_and_e
         readable(&format!("{chunk:?}")).contains("minecraft:gold_block"),
         "the region's block is in its saved chunk"
     );
+}
+
+/// Two players walk together until their regions merge, and apart until the region splits again, with a block and
+/// a named armor stand on the moving player's ground; then the server stops and the world opens again. Nothing is
+/// lost or doubled: the block is in its chunk, there is one stand, and both players come back where they stood.
+#[test]
+#[ignore = "daily"]
+fn two_players_walk_together_until_their_regions_merge_and_apart_until_they_split_and_the_world_reopens_whole() {
+    let mut resources = None;
+    let (mut game, port) = serve_by_regions(&mut resources, "region-merge-split", 2);
+    let alpha = join_bot(&mut game, port, "Alpha");
+    let bravo = join_bot(&mut game, port, "Bravo");
+    until(&mut game, "the bots in the world", 120, |g| {
+        find(g, "Alpha").is_some() && find(g, "Bravo").is_some() && bravo.position().is_some()
+    });
+    let y = find(&mut game, "Alpha").unwrap().position[1];
+    // Bravo 480 blocks east (more than seven sections): two regions.
+    let far = 480.5;
+    game.teleport_to(Target::Guest(guest_conn(&game, "Bravo")), [far, y, 0.5], None, true);
+    until(&mut game, "two regions of the Overworld", 240, |g| {
+        regions_of(g, Dim::Overworld) == 2
+            && region_of_player(g, "Alpha").is_some()
+            && region_of_player(g, "Bravo").is_some()
+            && region_of_player(g, "Alpha") != region_of_player(g, "Bravo")
+    });
+    until(&mut game, "Bravo told where it stands", 60, |_| {
+        is(bravo.position(), [far, y, 0.5])
+    });
+    // On Bravo's ground, in Bravo's region: a block, and an armor stand with a name.
+    let (bx, bz, yi) = (470, 4, y.floor() as i32);
+    let (cx, cz) = (bx >> 4, bz >> 4);
+    until(&mut game, "the chunk loaded in Bravo's region", 120, |g| {
+        in_region(g, "Bravo", |w| w.world.chunks.contains_key(&(cx, cz))) == Some(true)
+    });
+    let made = in_region(&mut game, "Bravo", |w| {
+        [
+            format!("setblock {bx} {yi} {bz} minecraft:gold_block"),
+            format!(
+                "summon minecraft:armor_stand {bx} {} {bz} {{CustomName:\"walker\",NoGravity:1b}}",
+                yi + 1
+            ),
+        ]
+        .map(|line| w.native_run_command_with_output(&line))
+    })
+    .expect("Bravo's region");
+    assert!(made.iter().all(|r| r.success), "made in Bravo's region: {made:?}");
+    // A flying player's pace (a block every 100 ms, each region on its own schedule) from `from` to `to` on x.
+    let walk = |game: &mut Game<'_>, from: f64, to: f64, what: &str| {
+        let start = Instant::now();
+        let blocks = (to - from).abs().ceil() as u32;
+        let step = (to - from).signum();
+        let mut stepped = 0u32;
+        until(game, what, 240, |_| {
+            let due = ((start.elapsed().as_millis() / 100) as u32).min(blocks);
+            while stepped < due {
+                stepped += 1;
+                bravo.step_to(from + step * f64::from(stepped), y, 0.5);
+            }
+            stepped >= blocks
+        });
+    };
+    let regions_made = game.regions.ids.load(std::sync::atomic::Ordering::Relaxed);
+    walk(&mut game, far, 24.5, "the walk together");
+    until(&mut game, "one region for both", 120, |g| {
+        regions_of(g, Dim::Overworld) == 1
+            && region_of_player(g, "Alpha").is_some()
+            && region_of_player(g, "Alpha") == region_of_player(g, "Bravo")
+    });
+    walk(&mut game, 24.5, far, "the walk apart");
+    until(&mut game, "two regions again", 240, |g| {
+        regions_of(g, Dim::Overworld) == 2
+            && region_of_player(g, "Alpha").is_some()
+            && region_of_player(g, "Bravo").is_some()
+            && region_of_player(g, "Alpha") != region_of_player(g, "Bravo")
+    });
+    assert!(
+        game.regions.ids.load(std::sync::atomic::Ordering::Relaxed) > regions_made,
+        "the split made a new region"
+    );
+    // None of it came home: the merge and the split were the regions' own.
+    for why in ["region wants", "no host"] {
+        assert_eq!(game.regions.prof.landed_for(why), 0, "landed for {why}");
+    }
+    let alpha_at = find(&mut game, "Alpha").unwrap().position;
+    let bravo_at = find(&mut game, "Bravo").unwrap().position;
+    assert!(bravo_at[0] > 400.0, "Bravo walked back east: {bravo_at:?}");
+
+    // The server stops (every region comes home, the players and the level are saved), and the world opens again.
+    game.stop_dedicated(false).expect("the stop's save");
+    drop(game);
+    drop((alpha, bravo));
+    let root = std::path::PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
+    let home = std::path::PathBuf::from(std::env::var_os("HORIZON_HOME").unwrap()).join("region-merge-split");
+    let mut resources = None;
+    let mut game = open_flat_with(&mut resources, &root, &home, false);
+    let port = serve(&mut game);
+    let chunk = game.save.raw_chunk(cx, cz).expect("Bravo's chunk is saved");
+    assert!(
+        readable(&format!("{chunk:?}")).contains("minecraft:gold_block"),
+        "the block made in Bravo's region is in its saved chunk"
+    );
+    let stands: Vec<String> = game
+        .save
+        .load_entities(cx, cz)
+        .iter()
+        .map(|t| readable(&format!("{t:?}")))
+        .filter(|t| t.contains("minecraft:armor_stand") && t.contains("walker"))
+        .collect();
+    assert_eq!(stands.len(), 1, "one armor stand, neither lost nor doubled: {stands:?}");
+    let _alpha = join_bot(&mut game, port, "Alpha");
+    let _bravo = join_bot(&mut game, port, "Bravo");
+    until(&mut game, "the bots back in the world", 120, |g| {
+        find(g, "Alpha").is_some() && find(g, "Bravo").is_some()
+    });
+    for (name, at) in [("Alpha", alpha_at), ("Bravo", bravo_at)] {
+        let now = find(&mut game, name).unwrap().position;
+        let off = (0..3).map(|i| (now[i] - at[i]).abs()).fold(0.0, f64::max);
+        assert!(off < 1.5, "{name} came back where they stood: {at:?} then {now:?}");
+    }
 }
 
 /// The cell of the region that holds the player `name` (its game home a moment, then left for the next turn).

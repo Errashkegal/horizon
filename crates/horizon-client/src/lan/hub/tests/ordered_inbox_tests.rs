@@ -101,10 +101,6 @@ fn an_away_players_packets_reach_their_region_in_order_with_a_native_mod_loaded(
     );
     publish_packet(&hub, S::ClientTickEnd(horizon_protocol::packets::Empty));
     with_input_context(|ctx| drop(hub.poll(ctx)));
-    assert!(matches!(
-        hub.away_needs_server(),
-        crate::lan::hub::AwayNeed::Conns(conns) if conns.is_empty()
-    ));
     let mut region = hub.region_shell();
     region.guests.push(hub.guests.remove(0));
     with_input_context(|ctx| drop(region.poll_region(ctx)));
@@ -143,7 +139,6 @@ fn a_line_said_in_a_region_stays_there_and_is_kept_for_the_others() {
     hub.away.insert(conn);
     publish_packet(&hub, say("hello"));
     with_input_context(|ctx| drop(hub.poll(ctx)));
-    assert!(matches!(hub.away_needs_server(), AwayNeed::Conns(c) if c.is_empty()));
     let mut region = hub.region_shell();
     region.guests.push(hub.guests.remove(0));
     with_input_context(|ctx| {
@@ -209,9 +204,10 @@ fn a_line_said_in_a_region_stays_there_and_is_kept_for_the_others() {
     ));
     assert!(region.chat_filter_matches("a badword here"));
 
-    // A command is the player's region's too: nothing comes home for it.
+    // A command is the player's region's too: the server's hub holds it for the region.
     let (mut hub, _out) = hub_with_a_guest();
-    hub.away.insert(hub.guests[0].conn);
+    let conn = hub.guests[0].conn;
+    hub.away.insert(conn);
     publish_packet(
         &hub,
         S::ChatCommand(horizon_protocol::packets::play::ChatCommand {
@@ -219,7 +215,7 @@ fn a_line_said_in_a_region_stays_there_and_is_kept_for_the_others() {
         }),
     );
     with_input_context(|ctx| drop(hub.poll(ctx)));
-    assert!(matches!(hub.away_needs_server(), AwayNeed::Conns(c) if c.is_empty()));
+    assert_eq!(hub.away_inbox.held(conn), 1);
 }
 
 /// The timer's balance is given a player's own time since it was last ticked, by whichever hub ticks it: a player

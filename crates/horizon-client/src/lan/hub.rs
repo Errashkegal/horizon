@@ -360,14 +360,6 @@ fn take_tracking(
     }
 }
 
-/// What of the events held for away players the server's thread has to see ([`Hub::away_needs_server`]).
-pub enum AwayNeed {
-    /// Every region comes home, for the reason.
-    All(&'static str),
-    /// The regions of these connections come home, each for the reason.
-    Conns(Vec<(u32, &'static str)>),
-}
-
 pub struct Hub {
     packet_drain: Option<PacketDrain>,
     deferred_payloads: std::collections::HashMap<Option<u32>, DeferredPayload>,
@@ -517,9 +509,6 @@ pub struct Hub {
     /// The players whose region keeps them on its thread between ticks: their packets and leaves wait in
     /// `away_inbox` for it (a resident region, `regions.rs`).
     pub away: std::collections::HashSet<u32>,
-    /// What belongs to no connection and came while players were away (a duplicate login): the server's thread
-    /// handles it once they are home.
-    away_events: Vec<(NetEvent, crate::net::ingress::ReceiveLease<NetEvent>)>,
     /// Players who logged in again from another place while a region holds them: the server's game asks their
     /// region to kick them (`Game::kick_away_duplicates`).
     pub away_duplicates: Vec<u128>,
@@ -1190,7 +1179,6 @@ impl Hub {
             away: Default::default(),
             away_sleep: (0, 0, 0),
             wake_request: false,
-            away_events: Vec::new(),
             away_duplicates: Vec::new(),
             away_inbox: Arc::default(),
             region_shell: false,
@@ -2939,11 +2927,9 @@ impl Hub {
                 // them (`away_duplicates`).
                 NetEvent::Duplicate(_) | NetEvent::Joined(_) => false,
             };
-            if for_away {
-                match event_conn(&event) {
-                    Some(conn) => self.away_inbox.push(conn, (event, credit)),
-                    None => self.away_events.push((event, credit)),
-                }
+            // Only an event of a connection is for an away player.
+            if for_away && let Some(conn) = event_conn(&event) {
+                self.away_inbox.push(conn, (event, credit));
                 continue;
             }
             self.handle_net_event(event, credit, ctx, &mut events, &mut credits);
@@ -3606,37 +3592,6 @@ impl Hub {
         }
     }
 
-    /// What of the held events of away players the server's thread has to see: the connections with a packet a
-    /// region does not handle (their region only), or an event that belongs to no connection (a duplicate login).
-    pub fn away_needs_server(&self) -> AwayNeed {
-        let mut conns: Vec<(u32, &'static str)> = Vec::new();
-        let mut add = |conn: u32, why: &'static str| {
-            if !conns.iter().any(|c| c.0 == conn) {
-                conns.push((conn, why));
-            }
-        };
-        let inbox = self.away_inbox.lock();
-        for (event, _) in self
-            .away_events
-            .iter()
-            .chain(inbox.values().flat_map(|q| q.iter()))
-        {
-            if self.region_handles_event(event) {
-                continue;
-            }
-            match event {
-                NetEvent::Packet(conn, _, _) | NetEvent::Left(conn, _) => add(*conn, "packet"),
-                NetEvent::RawPayload(delivery) => match delivery.conn {
-                    Some(conn) => add(conn, "payload"),
-                    None => return AwayNeed::All("payload"),
-                },
-                // Never held for away players: the server's hub sees them at once (`Hub::poll`).
-                NetEvent::Duplicate(_) | NetEvent::Joined(_) => {}
-            }
-        }
-        AwayNeed::Conns(conns)
-    }
-
     /// The region's own network: the events the server's hub held for its players ([`AwayInbox`]), taken at the
     /// region's own tick, in order for each player, up to the first one the server's thread has to see (a
     /// command): that one and every later event of its connection wait for it. A join never comes this way (the
@@ -3684,10 +3639,6 @@ impl Hub {
         }
         let mine = self.away_inbox.take_all(conns);
         self.replay.extend(mine);
-        // A duplicate login belongs to no connection: it waits for the last region to be home.
-        if self.away.is_empty() {
-            self.replay.append(&mut self.away_events);
-        }
     }
 
     /// The players are back: what waited for them is for the next poll.
@@ -3695,7 +3646,6 @@ impl Hub {
         let conns: Vec<u32> = self.away.drain().collect();
         let mine = self.away_inbox.take_all(&conns);
         self.replay.extend(mine);
-        self.replay.append(&mut self.away_events);
     }
 
     fn update_chunks_in(&mut self, world: &World, streaming: Option<&crate::streaming::Streaming>) {

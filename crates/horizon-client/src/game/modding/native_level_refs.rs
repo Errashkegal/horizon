@@ -1093,7 +1093,7 @@ impl Game<'_> {
             return false;
         }
         match self.map(id) {
-            Some(map) => {
+            Some(mut map) => {
                 map.set_locked(locked);
                 true
             }

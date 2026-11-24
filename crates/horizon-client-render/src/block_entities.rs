@@ -671,7 +671,7 @@ impl BlockEntities {
             }
         }
         for pos in moving {
-            let Some(entity) = self.map.remove(&pos) else {
+            let Some((entity, revision)) = self.map.take(&pos) else {
                 continue;
             };
             let r = region_of(pos).expect("extracted for its region");
@@ -697,7 +697,7 @@ impl BlockEntities {
             index_chunk(&mut part.by_chunk, pos);
             forget_listed(&mut self.listed, &pos);
             note_listed(&mut part.listed, pos, Some(&entity));
-            part.map.insert(pos, entity);
+            part.map.put(pos, entity, revision);
         }
         self.on_load.retain(|&(pos, generation)| {
             if let Some(r) = region_of(pos).filter(|&r| r < regions) {
@@ -768,7 +768,7 @@ impl BlockEntities {
         for pos in region.borrowed.drain(..) {
             self.lent.remove(&pos);
         }
-        self.map.extend(region.map.drain());
+        self.map.absorb(&mut region.map);
         self.generations.extend(region.generations.drain());
         self.attachments.extend(region.attachments.drain());
         self.on_load.append(&mut region.on_load);

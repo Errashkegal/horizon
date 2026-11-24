@@ -472,7 +472,7 @@ impl Game<'_> {
         }
         // A native mod's own title page asked for a button's work (`request_title`).
         if let Err(error) = self.drain_native_title_request(event_loop) {
-            self.error = Some(error);
+            self.error = Some(error.into());
             event_loop.exit();
             return;
         }

@@ -34,7 +34,6 @@ use super::region_profile::Step;
 use super::{Dim, Game, Mob, Resources};
 use horizon_client::Result;
 use horizon_client::join_seq::{JoinList, Joined, ResidentList};
-use horizon_client::lan::hub::AwayNeed;
 use horizon_core::fast_hash::{FxHashMap, FxHashSet};
 use horizon_core::position::ChunkPos;
 use std::collections::HashMap;
@@ -876,12 +875,6 @@ const SHRINK_SLACK: usize = 24;
 /// Region games kept ready for a region to split off into.
 const SPARE_GAMES: usize = 1;
 
-/// Which resident regions have to come home: all of them, or those named (with the reason).
-enum Land {
-    All(&'static str),
-    Slots(Vec<(usize, &'static str)>),
-}
-
 /// Whether region game `w` has nothing left to tick: no player, no chunk, no entity, and its streamer has nothing in
 /// flight (the unloaded chunks are written).
 fn region_is_spent(w: &Game<'_>) -> bool {
@@ -1469,7 +1462,7 @@ impl Game<'_> {
             .keys()
             .copied()
             .filter(|&(x, z)| levels.block_ticking(x, z));
-        // One chunk wider than a player's view, as `residents_must_land` asks for: a player standing still
+        // One chunk wider than a player's view: a player standing still
         // never counts as having left its region.
         let regions = Regions::with_anchors(ticking, &players, view + 1, &anchors);
         if regions.count < 2 {
@@ -1680,32 +1673,28 @@ impl Game<'_> {
                 self.land_resident_set(set);
                 return None;
             }
-            match self.residents_must_land(&set) {
-                Some(Land::All(why)) => {
-                    self.regions.prof.landed_because(why);
-                    let landing = std::time::Instant::now();
-                    horizon_client::spans::time("regions_land", || self.land_resident_set(set));
-                    self.regions.prof.add(Step::Land, landing);
-                    return None;
-                }
-                Some(Land::Slots(list)) => {
-                    let landing = std::time::Instant::now();
-                    for (k, why) in list {
-                        // A region in its tick is asked to park after it and lands at a later turn: the server's
-                        // thread does not wait for its tick.
-                        if !set.games[k].at_rest() {
-                            continue;
-                        }
-                        self.regions.prof.landed_because(why);
-                        self.land_slot(&mut set, k);
+            if self.lan.is_none() {
+                self.regions.prof.landed_because("no host");
+                horizon_client::spans::time("regions_land", || self.land_resident_set(set));
+                return None;
+            }
+            let wanting = Self::regions_wanting_home(&set);
+            if !wanting.is_empty() {
+                let landing = std::time::Instant::now();
+                for k in wanting {
+                    // A region in its tick is asked to park after it and lands at a later turn: the server's
+                    // thread does not wait for its tick.
+                    if !set.games[k].at_rest() {
+                        continue;
                     }
-                    self.regions.prof.add(Step::Land, landing);
-                    // The players that came home alone are not away for the request the launch clears.
-                    if self.lan.as_ref().is_some_and(|h| h.hub.wake_request) {
-                        self.wake_guests();
-                    }
+                    self.regions.prof.landed_because("region wants");
+                    self.land_slot(&mut set, k);
                 }
-                None => {}
+                self.regions.prof.add(Step::Land, landing);
+                // The players that came home alone are not away for the request the launch clears.
+                if self.lan.as_ref().is_some_and(|h| h.hub.wake_request) {
+                    self.wake_guests();
+                }
             }
             // Regions within the merge radius of each other, both between two ticks: one absorbs the other.
             let merging = std::time::Instant::now();
@@ -2037,42 +2026,15 @@ impl Game<'_> {
         true
     }
 
-    /// Whether resident regions have to come back before the next tick: all of them, or only some. No timer is
-    /// among the reasons: a region comes home because the server's thread has something to do with it.
-    fn residents_must_land(&self, set: &ResidentSet) -> Option<Land> {
-        let Some(host) = self.lan.as_ref() else {
-            return Some(Land::All("no host"));
-        };
-        let slot_of = |conn: u32| set.games.iter().position(|s| s.conns.contains(&conn));
-        let mut slots: Vec<(usize, &'static str)> = Vec::new();
-        let mut add = |k: usize, why: &'static str| {
-            if !slots.iter().any(|s| s.0 == k) {
-                slots.push((k, why));
-            }
-        };
-        match host.hub.away_needs_server() {
-            AwayNeed::All(why) => return Some(Land::All(why)),
-            AwayNeed::Conns(conns) => {
-                for (c, why) in conns {
-                    match slot_of(c) {
-                        Some(k) => add(k, why),
-                        None => return Some(Land::All(why)),
-                    }
-                }
-            }
-        }
-        for (k, s) in set.games.iter().enumerate() {
-            if s.landed {
-                continue;
-            }
-            let Some(w) = s.game.as_ref() else {
-                continue;
-            };
-            if wants_land(w) {
-                add(k, "region wants");
-            }
-        }
-        (!slots.is_empty()).then_some(Land::Slots(slots))
+    /// The resident regions that have something for the server's thread ([`wants_land`]): each comes home alone
+    /// for this tick and is lent again at the next. No timer is among the reasons.
+    fn regions_wanting_home(set: &ResidentSet) -> Vec<usize> {
+        set.games
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| !s.landed && s.game.as_ref().is_some_and(|w| wants_land(w)))
+            .map(|(k, _)| k)
+            .collect()
     }
 
     /// Region `k` alone back in the server's level: it ticks there with the server's thread this tick, and is
