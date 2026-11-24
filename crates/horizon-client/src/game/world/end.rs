@@ -28,9 +28,6 @@ const PORTAL_TICKET: u32 = 300;
 
 /// ServerLevel.END_SPAWN_POINT.
 pub(super) const END_SPAWN: [i32; 3] = [100, 50, 0];
-/// EnderDragonFight gateway ring radius and height.
-const GATEWAY_RADIUS: f64 = 96.0;
-const GATEWAY_Y: i32 = 75;
 
 /// A gateway teleport waiting for its destination chunks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -661,6 +658,7 @@ impl Game<'_> {
         self.tick_eyes();
         if self.dimension_type().has_ender_dragon_fight {
             self.ensure_exit_portal()?;
+            self.place_deferred_gateways()?;
         }
         Ok(())
     }
@@ -790,18 +788,18 @@ impl Game<'_> {
     }
 
     /// EnderDragonFight without a dragon: once the centre of the main island
-    /// is loaded, place the active exit portal (EndPodiumFeature) and the
-    /// first gateway (spawnNewGateway) if the portal is not there yet. Like
-    /// scanState and spawnExitPortal, only while the fight has no exit portal
-    /// location: a podium that is later broken stays broken.
-    fn ensure_exit_portal(&mut self) -> Result<()> {
+    /// is loaded, place the exit portal (EndPodiumFeature) if it is not there
+    /// yet. Like scanState and spawnExitPortal, only while the fight has no
+    /// exit portal location: a podium that is later broken stays broken. No
+    /// gateway: vanilla places one only when the dragon dies
+    /// (`setDragonKilled` → `spawnNewGateway`), and a removed one stays removed.
+    pub(super) fn ensure_exit_portal(&mut self) -> Result<()> {
         if !(-1..=0).all(|cz| (-1..=0).all(|cx| self.streaming.is_lit(cx, cz)))
             || !self.fight_ready()
         {
             return Ok(());
         }
         let won = self.fight.previously_killed;
-        let gateway = self.first_gateway();
         if self.exit_portal().is_none() {
             // findExitPortal remembers the location of a podium that is already there.
             if let Some(level) = self.podium_level() {
@@ -809,15 +807,6 @@ impl Game<'_> {
             }
         }
         if self.exit_portal().is_some() {
-            // The gateway may have been out of range when it was placed.
-            if won
-                && self.world.loaded(gateway[0], gateway[2])
-                && &*self.block_name(gateway) != "minecraft:end_gateway"
-                && &*self.block_name([gateway[0], gateway[1] + 2, gateway[2]])
-                    != "minecraft:bedrock"
-            {
-                self.place_gateway(gateway)?;
-            }
             return Ok(());
         }
         // getHeightmapPos(MOTION_BLOCKING_NO_LEAVES, podium location).below()
@@ -835,9 +824,6 @@ impl Game<'_> {
         let origin = [0, y.max(1), 0];
         self.set_exit_portal(origin);
         self.place_podium(origin, won)?;
-        if won && self.world.loaded(gateway[0], gateway[2]) {
-            self.place_gateway(gateway)?;
-        }
         Ok(())
     }
     /// The portal level of the podium around the centre column, read from the
@@ -878,26 +864,42 @@ impl Game<'_> {
         };
         self.place_podium(origin, true)
     }
+    /// `spawnNewGateway(pos)`: `END_GATEWAY_DELAYED` at `pos`. Vanilla's level
+    /// loads the chunks it writes; Horizon's drops a write to an unloaded
+    /// chunk, so a gateway whose chunks are not loaded waits in the fight
+    /// until they are.
     pub(super) fn place_gateway_at(&mut self, pos: [i32; 3]) -> Result<()> {
+        if !self.gateway_chunks_loaded(pos) {
+            if !self.fight.deferred_gateways.contains(&pos) {
+                self.fight.deferred_gateways.push(pos);
+                self.fight.dirty = true;
+            }
+            return Ok(());
+        }
         self.place_gateway(pos)
     }
 
-    /// The first gateway of the shuffled ring (EnderDragonFight constructor
-    /// and spawnNewGateway).
-    fn first_gateway(&self) -> [i32; 3] {
-        let mut gateways: Vec<i32> = (0..20).collect();
-        let mut random = LegacyRandom::new(self.level.seed);
-        for i in (2..=gateways.len()).rev() {
-            let j = random.next_int_bound(i as i32).unwrap_or(0) as usize;
-            gateways.swap(i - 1, j);
+    /// The gateways `spawnNewGateway` deferred, placed once their chunks load.
+    pub(super) fn place_deferred_gateways(&mut self) -> Result<()> {
+        if self.fight.deferred_gateways.is_empty() {
+            return Ok(());
         }
-        let index = f64::from(gateways[gateways.len() - 1]);
-        let angle = 2.0 * (-std::f64::consts::PI + std::f64::consts::PI / 20.0 * index);
-        [
-            (GATEWAY_RADIUS * angle.cos()).floor() as i32,
-            GATEWAY_Y,
-            (GATEWAY_RADIUS * angle.sin()).floor() as i32,
-        ]
+        for pos in std::mem::take(&mut self.fight.deferred_gateways) {
+            if self.gateway_chunks_loaded(pos) {
+                self.place_gateway(pos)?;
+                self.fight.dirty = true;
+            } else {
+                self.fight.deferred_gateways.push(pos);
+            }
+        }
+        Ok(())
+    }
+
+    /// Every chunk under the gateway's 3×3 footprint is loaded.
+    fn gateway_chunks_loaded(&self, pos: [i32; 3]) -> bool {
+        [-1, 1]
+            .into_iter()
+            .all(|dx| [-1, 1].into_iter().all(|dz| self.world.loaded(pos[0] + dx, pos[2] + dz)))
     }
 
     /// EndPodiumFeature(active).place at `origin` (the portal level).

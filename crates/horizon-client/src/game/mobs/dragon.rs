@@ -135,6 +135,10 @@ pub(super) struct Fight {
     /// (`updateDragon`); at 1200 the fight looks for another one.
     dragon_unseen: i32,
     gateways: Vec<i32>,
+    /// Gateways `spawnNewGateway` placed while their chunks were not loaded.
+    /// Vanilla's level loads a chunk to write it; Horizon's drops the write,
+    /// so the gateway waits here until its chunks load (`place_deferred_gateways`).
+    pub(super) deferred_gateways: Vec<[i32; 3]>,
     exit_portal: Option<[i32; 3]>,
     pub(super) alive_crystals: i32,
     crystal_scan: i32,
@@ -156,7 +160,7 @@ pub(super) struct Fight {
     /// `player_killed_entity` trigger's `killing_blow`): its damage type and
     /// whether a player was behind it.
     last_blow: Option<(DamageKind, bool)>,
-    dirty: bool,
+    pub(super) dirty: bool,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Respawn {
@@ -1207,6 +1211,10 @@ impl Game<'_> {
                     .collect(),
                 _ => Vec::new(),
             },
+            deferred_gateways: match data.and_then(|d| d.get("horizon_deferred_gateways")) {
+                Some(Tag::IntArray(v)) => v.as_chunks::<3>().0.to_vec(),
+                _ => Vec::new(),
+            },
             exit_portal: match data.and_then(|d| d.get("exit_portal_location")) {
                 Some(Tag::IntArray(v)) if v.len() == 3 => Some([v[0], v[1], v[2]]),
                 _ => None,
@@ -1265,6 +1273,12 @@ impl Game<'_> {
         ];
         if let Some(p) = f.exit_portal {
             data.push(("exit_portal_location", Tag::IntArray(p.to_vec())));
+        }
+        if !f.deferred_gateways.is_empty() {
+            data.push((
+                "horizon_deferred_gateways",
+                Tag::IntArray(f.deferred_gateways.concat()),
+            ));
         }
         if let Some(u) = f.dragon_uuid {
             data.push(("dragon_uuid", Tag::IntArray(u.to_vec())));
@@ -5177,6 +5191,10 @@ mod tests;
 #[cfg(test)]
 #[path = "dragon/egg_tests.rs"]
 mod egg_tests;
+
+#[cfg(test)]
+#[path = "dragon/gateway_tests.rs"]
+mod gateway_tests;
 #[cfg(test)]
 #[path = "dragon/residency_tests.rs"]
 mod residency_tests;
