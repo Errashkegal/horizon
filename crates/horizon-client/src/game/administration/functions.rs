@@ -3120,13 +3120,25 @@ mod tests {
         with_game(|game| {
             game.world_root = root.clone();
             game.level = Level::read(&root).unwrap();
+            game.set_allow_commands(true);
             game.reload_datapacks(false, &[]).unwrap();
             assert_eq!(game.fns.enabled, ids(&["file/a"]), "file/b stays off");
             assert!(!game.cmds.vanilla_disabled);
             assert!(game.run_command("datapack disable \"file/a\""));
             assert!(game.run_command("datapack enable \"file/b\""));
             assert!(game.run_command("datapack disable vanilla"));
-            let selection = (ids(&["file/b"]), ids(&["file/a", "vanilla"]));
+            // `getSelectedPacks(repo, true)`: every other available pack is disabled, the
+            // feature packs the world leaves off among them.
+            let selection = (
+                ids(&["file/b"]),
+                ids(&[
+                    "file/a",
+                    "minecart_improvements",
+                    "redstone_experiments",
+                    "trade_rebalance",
+                    "vanilla",
+                ]),
+            );
             assert_eq!(game.level.data_packs, Some(selection.clone()));
             game.level.write(&root).unwrap();
             assert_eq!(data_pack_selection(&root), Some(selection));
