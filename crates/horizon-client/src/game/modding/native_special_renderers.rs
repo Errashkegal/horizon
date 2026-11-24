@@ -43,7 +43,10 @@ pub(super) fn register(renderers: Vec<(String, Arc<dyn SpecialModelRenderer>)>) 
         .set(
             renderers
                 .into_iter()
-                .map(|(kind, renderer)| (kind, SpecialModelContext::STACK, Resolved::new(renderer)))
+                .map(|(kind, renderer)| {
+                    let context = renderer.context();
+                    (kind, context, Resolved::new(renderer))
+                })
                 .collect(),
         )
         .is_ok()
@@ -79,12 +82,26 @@ pub(in crate::game) fn parts(
     prepare: impl FnOnce(&[SpecialPart]) -> PreparedParts,
 ) -> Option<PreparedParts> {
     let (kind, context, resolved) = REGISTERED.get()?.get(slot.0 as usize)?;
+    parts_with(kind, *context, resolved, &ANSWERS, host, config, stack, prepare)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn parts_with(
+    kind: &str,
+    context: SpecialModelContext,
+    resolved: &Resolved<dyn SpecialModelRenderer>,
+    store: &Mutex<Answers>,
+    host: &dyn ClientHost,
+    config: &Arc<Tag>,
+    stack: &StackView,
+    prepare: impl FnOnce(&[SpecialPart]) -> PreparedParts,
+) -> Option<PreparedParts> {
     if resolved.failed.load(Ordering::Relaxed) {
         return None;
     }
-    let cache_across_frames = *context == SpecialModelContext::STACK;
+    let cache_across_frames = context == SpecialModelContext::STACK;
     answer(
-        &ANSWERS,
+        store,
         Arc::as_ptr(config) as usize,
         stack,
         cache_across_frames,
@@ -516,41 +533,91 @@ mod tests {
 
     #[test]
     fn frame_policy_reextracts_each_frame_and_preserves_layer_item_transform() {
-        const VIEW: usize = 1;
-        let answers = Mutex::<Answers>::default();
-        let stack = StackView::new("t:animated", 1);
-        let asked = std::cell::Cell::new(0_i32);
-        let draw = || {
-            let prepared = answer(&answers, 1, &stack, false, || {
-                let next = asked.get() + 1;
-                asked.set(next);
-                Some(PreparedParts(Arc::new(next)))
-            })
-            .unwrap();
-            *prepared.0.downcast_ref::<i32>().unwrap()
-        };
-        assert_eq!(draw(), 1);
-        assert_eq!(draw(), 1, "reused within the same frame");
-        answers.lock().unwrap().begin_frame(VIEW);
-        assert_eq!(draw(), 2, "re-extracted on the next frame");
-        answers.lock().unwrap().begin_frame(VIEW);
-        assert_eq!(draw(), 3, "re-extracted on every subsequent frame");
+        use std::sync::atomic::AtomicU32;
 
-        let layer = mod_api::ItemModelLayer::new("t:item/blade").with_item_transform(
-            mod_api::ItemModelTransform::new([15.0, 30.0, 45.0], [0.1, 0.2, 0.3], [0.5; 3]),
-        );
-        let parts = checked_layers(&[layer]).unwrap();
-        let transform = parts[0]
+        struct Animated {
+            calls: AtomicU32,
+        }
+        impl SpecialModelRenderer for Animated {
+            fn context(&self) -> SpecialModelContext {
+                SpecialModelContext::FRAME
+            }
+            fn extract(
+                &self,
+                _: &dyn ClientHost,
+                _: &mod_api::ItemStack,
+                _: &Tag,
+            ) -> Result<Vec<SpecialModelPart>, String> {
+                let n = self.calls.fetch_add(1, Ordering::Relaxed) + 1;
+                let transform = mod_api::ItemModelTransform::new(
+                    [15.0 * n as f32, 30.0, 45.0],
+                    [0.1, 0.2, 0.3],
+                    [0.5; 3],
+                );
+                Ok(vec![
+                    SpecialModelPart::new("t:item/blade").with_item_transform(transform),
+                ])
+            }
+        }
+
+        crate::game::api_values::prepare_stack_boundary_tests();
+        const VIEW: usize = 1;
+        let renderer: Arc<dyn SpecialModelRenderer> = Arc::new(Animated {
+            calls: AtomicU32::new(0),
+        });
+        assert_eq!(renderer.context(), SpecialModelContext::FRAME);
+        let context = renderer.context();
+        let resolved = Resolved::new(renderer);
+        let store = Mutex::<Answers>::default();
+        let config = Arc::new(Tag::Compound(Default::default()));
+        let stack = StackView::new("minecraft:stick", 1);
+        let host = mod_api::testing::FakeHost::default();
+
+        let draw = || {
+            let prepared = parts_with(
+                "t:animated",
+                context,
+                &resolved,
+                &store,
+                &host,
+                &config,
+                &stack,
+                |parts| PreparedParts(Arc::new(parts.to_vec())),
+            )
+            .unwrap();
+            prepared.0.downcast_ref::<Vec<SpecialPart>>().unwrap().clone()
+        };
+
+        let frame1 = draw();
+        assert_eq!(frame1.len(), 1);
+        let t1 = frame1[0]
             .item_transform
             .as_ref()
             .expect("layer item transform");
-        assert_eq!(transform.rotation, [15.0, 30.0, 45.0]);
-        assert_eq!(transform.translation, [0.1, 0.2, 0.3]);
-        assert_eq!(transform.scale, [0.5; 3]);
+        assert_eq!(t1.rotation, [15.0, 30.0, 45.0]);
+        assert_eq!(t1.translation, [0.1, 0.2, 0.3]);
+        assert_eq!(t1.scale, [0.5; 3]);
+        assert_eq!(draw(), frame1, "reused within the same frame");
 
-        let bad = mod_api::ItemModelLayer::new("t:item/blade").with_item_transform(
+        store.lock().unwrap().begin_frame(VIEW);
+        let frame2 = draw();
+        assert_eq!(
+            frame2[0].item_transform.as_ref().unwrap().rotation,
+            [30.0, 30.0, 45.0],
+            "re-extracted on the next frame"
+        );
+
+        store.lock().unwrap().begin_frame(VIEW);
+        let frame3 = draw();
+        assert_eq!(
+            frame3[0].item_transform.as_ref().unwrap().rotation,
+            [45.0, 30.0, 45.0],
+            "re-extracted on every subsequent frame"
+        );
+
+        let bad = SpecialModelPart::new("t:item/blade").with_item_transform(
             mod_api::ItemModelTransform::new([f32::NAN, 0.0, 0.0], [0.0; 3], [1.0; 3]),
         );
-        assert!(checked_layers(&[bad]).is_err());
+        assert!(checked(&[bad]).is_err());
     }
 }

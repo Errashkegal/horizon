@@ -72,6 +72,9 @@ pub struct SpecialModelPart {
     /// ARGB per tint index, as an item model's `tints`: a quad with a tint index past them, or
     /// none, draws white.
     pub tints: Vec<u32>,
+    /// Optional per-layer item display transform; when `None`, inherits the special model's
+    /// `base` display transform for the active display context.
+    pub item_transform: Option<ItemModelTransform>,
 }
 
 impl SpecialModelPart {
@@ -84,6 +87,7 @@ impl SpecialModelPart {
             model: model.into(),
             transform: Self::IDENTITY,
             tints: Vec::new(),
+            item_transform: None,
         }
     }
 
@@ -104,6 +108,12 @@ impl SpecialModelPart {
     /// The part tinted per tint index (ARGB).
     pub fn with_tints(mut self, tints: Vec<u32>) -> Self {
         self.tints = tints;
+        self
+    }
+
+    /// Gives this part its own item display transform instead of inheriting the base model's.
+    pub fn with_item_transform(mut self, item_transform: ItemModelTransform) -> Self {
+        self.item_transform = Some(item_transform);
         self
     }
 }
@@ -167,7 +177,7 @@ impl From<SpecialModelPart> for ItemModelLayer {
             model: part.model,
             transform: part.transform,
             tints: part.tints,
-            item_transform: None,
+            item_transform: part.item_transform,
         }
     }
 }
@@ -180,6 +190,13 @@ pub const MAX_SPECIAL_MODEL_PARTS: usize = 256;
 /// differs between them comes from the model object (`config`) and the stack.
 /// Renderer answers depend only on stack and configuration. Host-state changes do not invalidate a continuously drawn unchanged stack. Answers drop after all views stop drawing the stack or resources reload.
 pub trait SpecialModelRenderer: Send + Sync + 'static {
+    /// Caching policy for this renderer's answers. Defaults to [`SpecialModelContext::STACK`],
+    /// caching answers across frames while the stack is unchanged. Return
+    /// [`SpecialModelContext::FRAME`] for renderers whose output depends on per-frame state.
+    fn context(&self) -> SpecialModelContext {
+        SpecialModelContext::STACK
+    }
+
     /// `extractArgument` and `submit` in one: the models to draw for `stack`, in order, from the
     /// special model's `model` object (`config`, its JSON as NBT, converted once at load). Asked
     /// on the client's main thread when an item of such a model is drawn and its stack differs
@@ -341,5 +358,11 @@ mod tests {
         let converted = ItemModelLayer::from(SpecialModelPart::new("a:item/hilt"));
         assert_eq!(converted.model, "a:item/hilt");
         assert_eq!(converted.item_transform, None);
+
+        let converted_with_t = ItemModelLayer::from(
+            SpecialModelPart::new("a:item/hilt").with_item_transform(transform),
+        );
+        assert_eq!(converted_with_t.item_transform, Some(transform));
+        assert_eq!(Nothing.context(), SpecialModelContext::STACK);
     }
 }
