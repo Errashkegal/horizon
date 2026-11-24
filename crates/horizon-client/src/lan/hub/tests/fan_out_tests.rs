@@ -59,3 +59,20 @@ fn commands_that_name_blocks_areas_scores_or_storage_come_home() {
         assert!(!fans_out(line), "{line:?} needs the whole level");
     }
 }
+
+/// `/locate` is answered by the region of the player who typed it: a structure or a biome from the shared
+/// generator, a point of interest from the region's chunks.
+#[test]
+fn locate_stays_in_the_region() {
+    use super::super::looks_up_the_level;
+    for line in [
+        "locate structure minecraft:village_plains",
+        "/locate biome minecraft:plains",
+        "minecraft:locate poi minecraft:bell",
+    ] {
+        assert!(looks_up_the_level(line), "{line} runs in the region");
+    }
+    for line in ["locatex", "fill 0 0 0 1 1 1 stone", ""] {
+        assert!(!looks_up_the_level(line), "{line:?} is not /locate");
+    }
+}
