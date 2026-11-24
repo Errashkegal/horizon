@@ -3161,9 +3161,10 @@ impl Hub {
         events
     }
 
-    /// After every level: `PlayerList.tick`.
-    pub fn end_tick(&mut self) {
-        // Where this hub's players stand, for the other hubs' commands (the roster's places).
+    /// Where this hub's players stand, health and game mode included, in the shared roster: what the other hubs read
+    /// of them (a command's target, a native mod's far players). The server's hub at its tick's end, a region's
+    /// at the end of its own tick.
+    pub fn publish_places(&self) {
         let places: Vec<_> = self
             .guests
             .iter()
@@ -3182,6 +3183,11 @@ impl Hub {
             })
             .collect();
         self.lan.shared.roster_set_places(&places);
+    }
+
+    /// After every level: `PlayerList.tick`.
+    pub fn end_tick(&mut self) {
+        self.publish_places();
         // Players placed since the roster last saw them, and every 601 ticks all, with their current entries.
         if self.ticks.is_multiple_of(601)
             || self

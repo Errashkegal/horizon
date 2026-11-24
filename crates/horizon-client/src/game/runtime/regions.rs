@@ -2583,6 +2583,11 @@ impl Game<'_> {
         if let Some(level) = level {
             self.native_level_tick_post(level);
         }
+        // Where its players stand now, for the other games: a command's target, a native mod's far players (the
+        // server's hub does this at its own tick's end, which a region's pass never is).
+        if let Some(h) = self.lan.as_ref() {
+            h.hub.publish_places();
+        }
         // The light its block changes made is worked out by its own streamer at the start of the next tick
         // (`update_world`), as the server's is for the chunks it holds: small edits at once, a big batch (a
         // `/fill`) by the workers.

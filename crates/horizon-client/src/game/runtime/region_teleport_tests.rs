@@ -2894,6 +2894,15 @@ fn a_native_mod_reaches_players_in_every_region_and_its_tasks_run_where_their_pl
                     .all(|n| find(g, n).is_some_and(|h| h.region.is_some()))
         });
         let base = connection_landings(&game);
+        // Delta's client loaded (their far terrain may still be on its way: before it, a player's moves and input
+        // count for nothing, as in vanilla), and they step on in their own region: the global tick reads where they
+        // are now, not where they were handed over.
+        delta.send(S::PlayerLoaded(Empty));
+        let west = [west[0] + 2.0, y, west[2]];
+        delta.step_to(west[0], west[1], west[2]);
+        until(&mut game, "Delta's step in their region", 60, |g| {
+            find(g, "Delta").is_some_and(|h| is(Some(h.position), west))
+        });
 
         heard.lock().unwrap().go = true;
         let (delta_uuid, bravo_uuid) = (offline_uuid("Delta"), offline_uuid("Bravo"));
@@ -2952,9 +2961,7 @@ fn a_native_mod_reaches_players_in_every_region_and_its_tasks_run_where_their_pl
                     .iter()
                     .any(|l| l.contains("from the global tick"))
         });
-        // Delta's client loaded (their far terrain may still be on its way), then they sneak: their region tells
-        // the mod of the input and the sneak. Before the load a player's input tells no one, as in vanilla.
-        delta.send(S::PlayerLoaded(Empty));
+        // Delta sneaks: their region tells the mod of the input and the sneak.
         delta.send(S::PlayerInput(play::PlayerInput { flags: 0x20 }));
         until(&mut game, "Delta's input and sneak heard", 60, |_| {
             let h = heard.lock().unwrap();
