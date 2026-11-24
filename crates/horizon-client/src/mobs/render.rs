@@ -370,12 +370,14 @@ pub fn body<'a>(m: &'a Mob) -> (Cow<'static, str>, Cow<'a, str>) {
             baby_or(m, "cat#main", "cat_baby#main"),
             super::tame::cat_texture(m).into(),
         ),
+        // FrogRenderer.extractRenderState: the entry's `asset_id`.
         S::Frog => (
             "frog#main".into(),
-            match m.extra.variant {
-                1 => "entity/frog/frog_warm",
-                2 => "entity/frog/frog_cold",
-                _ => "entity/frog/frog_temperate",
+            match (super::finalize::variant_look(m), m.extra.variant) {
+                (Some(look), _) => look.texture(false, 0),
+                (None, 1) => "entity/frog/frog_warm",
+                (None, 2) => "entity/frog/frog_cold",
+                (None, _) => "entity/frog/frog_temperate",
             }
             .into(),
         ),
@@ -494,14 +496,21 @@ pub fn body<'a>(m: &'a Mob) -> (Cow<'static, str>, Cow<'a, str>) {
             }
             .into(),
         ),
+        // PigRenderer.submit and getTextureLocation: the entry's model type
+        // (the babies share one) and its `asset_id` or `baby_asset_id`.
         S::Pig => {
+            let look = super::finalize::variant_look(m);
+            let cold = look.map_or(m.extra.variant == 2, |l| l.model == "cold");
             let model = if baby {
                 "pig_baby#main".into()
-            } else if m.extra.variant == 2 {
+            } else if cold {
                 "cold_pig#main".into()
             } else {
                 "pig#main".into()
             };
+            if let Some(look) = look {
+                return (model, look.texture(baby, 0).into());
+            }
             let tex = match (m.extra.variant, baby) {
                 (1, true) => "entity/pig/pig_warm_baby",
                 (1, false) => "entity/pig/pig_warm",
@@ -512,8 +521,16 @@ pub fn body<'a>(m: &'a Mob) -> (Cow<'static, str>, Cow<'a, str>) {
             };
             (model, tex.into())
         }
+        // CowRenderer: the model pair of the entry's model type, its textures.
         S::Cow => {
-            let model = match (m.extra.variant, baby) {
+            let look = super::finalize::variant_look(m);
+            let climate = match look.map(|l| l.model) {
+                Some("warm") => 1,
+                Some("cold") => 2,
+                Some(_) => 0,
+                None => m.extra.variant,
+            };
+            let model = match (climate, baby) {
                 (1, false) => "warm_cow#main",
                 (1, true) => "warm_cow_baby#main",
                 (2, false) => "cold_cow#main",
@@ -521,6 +538,9 @@ pub fn body<'a>(m: &'a Mob) -> (Cow<'static, str>, Cow<'a, str>) {
                 (_, true) => "cow_baby#main",
                 _ => "cow#main",
             };
+            if let Some(look) = look {
+                return (model.into(), look.texture(baby, 0).into());
+            }
             let tex = match (m.extra.variant, baby) {
                 (1, true) => "entity/cow/cow_warm_baby",
                 (1, false) => "entity/cow/cow_warm",
@@ -539,14 +559,20 @@ pub fn body<'a>(m: &'a Mob) -> (Cow<'static, str>, Cow<'a, str>) {
                 "entity/cow/mooshroom_red"
             }),
         ),
+        // ChickenRenderer: as the pig's.
         S::Chicken => {
+            let look = super::finalize::variant_look(m);
+            let cold = look.map_or(m.extra.variant == 2, |l| l.model == "cold");
             let model = if baby {
                 "chicken_baby#main"
-            } else if m.extra.variant == 2 {
+            } else if cold {
                 "cold_chicken#main"
             } else {
                 "chicken#main"
             };
+            if let Some(look) = look {
+                return (model.into(), look.texture(baby, 0).into());
+            }
             let tex = match (m.extra.variant, baby) {
                 (1, true) => "entity/chicken/chicken_warm_baby",
                 (1, false) => "entity/chicken/chicken_warm",
@@ -4919,6 +4945,86 @@ mod texture_table_tests {
         let mut kind = (*crate::mobs::sensor_scan_tests::kind()).clone();
         kind.species = species;
         Mob::new(1, Arc::new(kind), horizon_core::geometry::Vec3::ZERO, 0.0)
+    }
+
+    /// #21100: a server's pack variant draws with the textures and model its
+    /// synchronized entry names (`WolfRenderer`, `PigRenderer`, `CowRenderer`,
+    /// `ZombieNautilusRenderer`), as a vanilla client draws it.
+    #[test]
+    fn a_synced_pack_variant_draws_its_entrys_textures_and_model() {
+        use horizon_core::json_nbt::json_to_tag;
+        use serde_json::json;
+        let mut registries = horizon_protocol::registry::Dynamic::default();
+        let mut sync = |registry: &str, name: &str, data: serde_json::Value| {
+            registries.registries.insert(
+                format!("minecraft:{registry}"),
+                vec![(name.to_owned(), Some(json_to_tag(&data).unwrap()))],
+            );
+        };
+        let wolf = |stem: &str| {
+            json!({"wild": format!("looks:entity/wolf/{stem}"),
+                "tame": format!("looks:entity/wolf/{stem}_tame"),
+                "angry": format!("looks:entity/wolf/{stem}_angry")})
+        };
+        sync(
+            "wolf_variant",
+            "looks:ghost",
+            json!({"assets": wolf("ghost"), "baby_assets": wolf("ghost_baby")}),
+        );
+        sync(
+            "pig_variant",
+            "looks:frost",
+            json!({"asset_id": "looks:entity/pig/frost",
+                "baby_asset_id": "looks:entity/pig/frost_baby", "model": "cold"}),
+        );
+        sync(
+            "cow_variant",
+            "looks:sand",
+            json!({"asset_id": "minecraft:entity/cow/sand",
+                "baby_asset_id": "minecraft:entity/cow/sand_baby", "model": "warm"}),
+        );
+        sync(
+            "zombie_nautilus_variant",
+            "looks:reef",
+            json!({"asset_id": "looks:entity/nautilus/reef", "model": "warm"}),
+        );
+        sync(
+            "cat_variant",
+            "looks:void",
+            json!({"asset_id": "looks:entity/cat/void",
+                "baby_asset_id": "looks:entity/cat/void_baby"}),
+        );
+        crate::mobs::pack_variants::install_synced_looks(&registries);
+        let of = |species, name| {
+            let mut m = mob_of_species(species);
+            m.extra.variant = crate::mobs::finalize::add_variant(species, name);
+            m
+        };
+        let mut wolf = of(Species::Wolf, "looks:ghost");
+        assert_eq!(body(&wolf).1, "looks:entity/wolf/ghost");
+        wolf.extra.tame = true;
+        assert_eq!(body(&wolf).1, "looks:entity/wolf/ghost_tame");
+        wolf.extra.age = -24_000;
+        assert_eq!(body(&wolf).1, "looks:entity/wolf/ghost_baby_tame");
+        let mut pig = of(Species::Pig, "looks:frost");
+        assert_eq!(body(&pig), ("cold_pig#main".into(), "looks:entity/pig/frost".into()));
+        pig.extra.age = -24_000;
+        assert_eq!(
+            body(&pig),
+            ("pig_baby#main".into(), "looks:entity/pig/frost_baby".into())
+        );
+        let cow = of(Species::Cow, "looks:sand");
+        assert_eq!(body(&cow), ("warm_cow#main".into(), "entity/cow/sand".into()));
+        let cat = of(Species::Cat, "looks:void");
+        assert_eq!(body(&cat).1, "looks:entity/cat/void");
+        let reef = of(Species::ZombieNautilus, "looks:reef");
+        assert_eq!(
+            body(&reef),
+            (
+                "zombie_nautilus_coral#main".into(),
+                "looks:entity/nautilus/reef".into()
+            )
+        );
     }
 
     #[test]

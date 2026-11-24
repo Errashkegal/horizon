@@ -2745,6 +2745,14 @@ pub fn variant_sound(m: &Mob, kind: &str) -> Option<&'static str> {
             .or_insert_with_key(|k| Box::leak(k.clone().into_boxed_str())),
     )
 }
+/// The look its variant registry entry gives `m` (`PigRenderer.extractRenderState`
+/// reads `entity.getVariant().value()`): the textures and model the server's
+/// registry names for it, None before a server sent the registry or for a
+/// species without one.
+pub fn variant_look(m: &Mob) -> Option<super::pack_variants::VariantLook> {
+    let (registry, _) = variant_registry(m.species())?;
+    super::pack_variants::look(registry, variant_name(m.species(), m.extra.variant))
+}
 /// The registry name of the game's variant index.
 pub fn variant_name(s: Species, index: u8) -> &'static str {
     let i = index as usize;

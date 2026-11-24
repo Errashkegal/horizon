@@ -960,7 +960,7 @@ pub fn tint(m: &Mob, partial: f32) -> u32 {
     let c = (shade * 255.0) as u32;
     0xFF00_0000 | c << 16 | c << 8 | c
 }
-/// `Wolf.getTexture`.
+/// `Wolf.getTexture`: the variant's baby or adult assets, tame, angry or wild.
 pub fn texture(m: &Mob) -> &'static str {
     const WILD: [&str; 9] = [
         "entity/wolf/wolf",
@@ -1028,6 +1028,18 @@ pub fn texture(m: &Mob) -> &'static str {
         "entity/wolf/wolf_chestnut_angry_baby",
         "entity/wolf/wolf_striped_angry_baby",
     ];
+    // The server's entry: a pack's wolf draws its own textures.
+    if let Some(look) = super::finalize::variant_look(m) {
+        use super::pack_variants::VariantLook;
+        let kind = if m.extra.tame {
+            VariantLook::TAME
+        } else if angry(m) {
+            VariantLook::ANGRY
+        } else {
+            VariantLook::WILD
+        };
+        return look.texture(m.is_baby(), kind);
+    }
     let i = (m.extra.variant as usize).min(8);
     match (m.extra.tame, angry(m), m.is_baby()) {
         (true, _, true) => TAME_BABY[i],
@@ -1698,7 +1710,12 @@ pub fn cat_variant(w_moon_full: bool, r: &mut impl RandomSource) -> u8 {
     let n = if w_moon_full { 11 } else { 10 };
     r.next_int_bound(n).unwrap_or(0) as u8
 }
+/// `CatVariant.assetInfo`: the server's entry's texture, else the game's own
+/// entry's.
 pub fn cat_texture(m: &Mob) -> &'static str {
+    if let Some(look) = super::finalize::variant_look(m) {
+        return look.texture(m.is_baby(), 0);
+    }
     const ADULT: [&str; 11] = [
         "entity/cat/cat_tabby",
         "entity/cat/cat_black",

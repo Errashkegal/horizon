@@ -203,6 +203,126 @@ pub fn sound_names(registry: &str) -> Option<Vec<String>> {
     all.get(registry).map(|r| r.names.clone())
 }
 
+/// The variant registries whose entries name the textures and model a mob is
+/// drawn with (`*Variant.NETWORK_CODEC`).
+pub const LOOK_REGISTRIES: [&str; 7] = [
+    "pig_variant",
+    "cow_variant",
+    "chicken_variant",
+    "cat_variant",
+    "wolf_variant",
+    "frog_variant",
+    "zombie_nautilus_variant",
+];
+
+/// What a variant entry tells its renderer (`PigRenderer`, `WolfRenderer`...): its
+/// textures (`ClientAsset.ResourceTexture`, as atlas names: the path alone in
+/// `minecraft`, else `namespace:path`) and its model type.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VariantLook {
+    /// `asset_id`, or a wolf's `assets`: wild, tame, angry.
+    pub adult: [&'static str; 3],
+    /// `baby_asset_id`, or a wolf's `baby_assets`; None for a variant that has
+    /// none (the frog's, the zombie nautilus's).
+    pub baby: Option<[&'static str; 3]>,
+    /// `ModelAndTexture.model`: `normal` when the entry names none.
+    pub model: &'static str,
+}
+impl VariantLook {
+    /// Wild, in [`Self::texture`].
+    pub const WILD: usize = 0;
+    /// Tame, in [`Self::texture`].
+    pub const TAME: usize = 1;
+    /// Angry, in [`Self::texture`].
+    pub const ANGRY: usize = 2;
+    /// An entry's data as its codec reads it; None when it names no texture.
+    pub fn from_json(value: &Value) -> Option<Self> {
+        let id = |v: &Value| v.as_str().map(|s| intern(short(s)));
+        let wolf = |v: &Value| Some([id(&v["wild"])?, id(&v["tame"])?, id(&v["angry"])?]);
+        if let Some(assets) = value.get("assets") {
+            return Some(Self {
+                adult: wolf(assets)?,
+                baby: value.get("baby_assets").and_then(wolf),
+                model: "normal",
+            });
+        }
+        let adult = id(value.get("asset_id")?)?;
+        Some(Self {
+            adult: [adult; 3],
+            baby: value.get("baby_asset_id").and_then(id).map(|b| [b; 3]),
+            model: value
+                .get("model")
+                .and_then(Value::as_str)
+                .map_or("normal", intern),
+        })
+    }
+    /// The texture of an adult or a baby: `kind` is [`Self::WILD`], [`Self::TAME`]
+    /// or [`Self::ANGRY`] (`Wolf.getTexture`); the others have one. An entry
+    /// without baby textures draws its babies with the adult's.
+    pub fn texture(&self, baby: bool, kind: usize) -> &'static str {
+        let set = self.baby.filter(|_| baby).unwrap_or(self.adult);
+        set[kind.min(2)]
+    }
+}
+
+/// One copy of each texture and model name the looks name, for the rest of the process.
+fn intern(name: &str) -> &'static str {
+    static NAMES: RwLock<std::collections::BTreeSet<&'static str>> =
+        RwLock::new(std::collections::BTreeSet::new());
+    if let Some(n) = NAMES
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(name)
+    {
+        return n;
+    }
+    let mut names = NAMES.write().unwrap_or_else(PoisonError::into_inner);
+    if let Some(n) = names.get(name) {
+        return n;
+    }
+    let n: &'static str = Box::leak(name.to_owned().into_boxed_str());
+    names.insert(n);
+    n
+}
+
+/// The looks of the registries the client last received, by registry, then entry name.
+static LOOKS: RwLock<BTreeMap<&'static str, HashMap<String, VariantLook>>> =
+    RwLock::new(BTreeMap::new());
+
+/// Puts the looks of `registry`'s entries in place of the last server's.
+pub fn install_looks(registry: &'static str, looks: HashMap<String, VariantLook>) {
+    let mut all = LOOKS.write().unwrap_or_else(PoisonError::into_inner);
+    all.insert(registry, looks);
+}
+
+/// The looks of the variant registries a server synchronized
+/// (`ClientboundRegistryDataPacket`): every entry with data (the client fills
+/// a known pack's from its own resources), by name. A registry the server
+/// didn't send keeps what it had.
+pub fn install_synced_looks(registries: &horizon_protocol::registry::Dynamic) {
+    for dir in LOOK_REGISTRIES {
+        let registry = format!("minecraft:{dir}");
+        if !registries.registries.contains_key(&registry) {
+            continue;
+        }
+        let looks = (0..registries.len(&registry))
+            .filter_map(|i| {
+                let id = i32::try_from(i).ok()?;
+                let name = registries.name(&registry, id)?;
+                let look = VariantLook::from_json(&registries.entry_json(&registry, id)?)?;
+                Some((short(name).to_owned(), look))
+            })
+            .collect();
+        install_looks(dir, looks);
+    }
+}
+
+/// The look of the entry `name` of `registry`, when the server's registry has its data.
+pub fn look(registry: &str, name: &str) -> Option<VariantLook> {
+    let all = LOOKS.read().unwrap_or_else(PoisonError::into_inner);
+    all.get(registry)?.get(short(name)).copied()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

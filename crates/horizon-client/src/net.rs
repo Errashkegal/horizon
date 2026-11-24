@@ -1912,6 +1912,8 @@ fn configure(
                 }
                 crate::datapack_net::finish_transfer().map_err(Reason::plain)?;
                 registries.custom_components = content_verified;
+                // The renderers draw each mob variant with its entry's textures and model.
+                crate::mobs::pack_variants::install_synced_looks(&registries);
                 payloads
                     .finish_configuration_with(|| {
                         let mut w = writer.lock().unwrap_or_else(|e| e.into_inner());
