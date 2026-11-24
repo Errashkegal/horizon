@@ -4507,7 +4507,11 @@ impl Mob {
     /// MOVEMENT_SPEED including effects (speed +20%/level, slowness -15%/level).
     pub fn movement_speed(&self) -> f64 {
         // Soul Speed's `add_value` modifier adds to the base before the multipliers.
-        let soul = self.extra.location_effects.as_ref().map_or(0.0, |l| l.speed);
+        let soul = self
+            .extra
+            .location_effects
+            .as_ref()
+            .map_or(0.0, |l| l.speed);
         let mut v = strider::movement_speed(self, witch::speed(self, self.attrs.speed + soul))
             * self.speed_bonus();
         // LivingEntity.SPEED_MODIFIER_SPRINTING: 0.3F, ADD_MULTIPLIED_TOTAL.
