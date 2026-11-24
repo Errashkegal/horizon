@@ -176,7 +176,9 @@ def restart(args):
     import subprocess
     import threading
     crowd = subprocess.Popen([*bots, '--server', f'127.0.0.1:{port}', '--bots', str(args.bots), '--name', 'Bot',
-                              '--behaviour', 'stand', '--join-every', '0.25', '--seconds', str(args.minutes * 60 + 900),
+                              '--behaviour', 'stand', '--join-every', '0.25',
+                              # The server's own view distance: a bot that asks for more waits for chunks never sent.
+                              '--view-distance', props.get('view-distance', '10'), '--seconds', str(args.minutes * 60 + 900),
                               '--stdin-stop', '--report', str(out / 'restart-bots.json')],
                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
                              env=lab.game_env())
