@@ -484,7 +484,7 @@ impl Launcher {
                 flip.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     if native && !on && this.settings.native_mods_allowed_at.is_none() {
                         this.pending_consent = Some(PendingConsent::Local(
-                            native_consent::NamedMod::new(id.clone(), display_name.clone()),
+                            native_consent::NamedMod::untracked(id.clone(), &display_name),
                         ));
                         cx.notify();
                         return;
@@ -525,7 +525,7 @@ impl Launcher {
                     .on_click(cx.listener(
                         move |this, _: &ClickEvent, _, cx| {
                             this.pending_consent = Some(PendingConsent::Local(
-                                native_consent::NamedMod::new(id.clone(), display_name.clone()),
+                                native_consent::NamedMod::untracked(id.clone(), &display_name),
                             ));
                             cx.notify();
                         },

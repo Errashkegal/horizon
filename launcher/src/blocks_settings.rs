@@ -304,41 +304,41 @@ impl Launcher {
             .children(self.agents_section(cx))
     }
 
-    pub(crate) fn native_mod_display_name(&self, mod_id: &str) -> String {
+    pub(crate) fn native_mod_named(
+        &self,
+        mod_id: &str,
+        manifest_name: Option<&str>,
+    ) -> native_consent::NamedMod {
         if let Some(entry) = self.mods.installed.iter().find(|e| {
             horizon_launcher::browser::horizon::mod_id(e) == Some(mod_id)
                 && !e.title.trim().is_empty()
         }) {
-            return entry.title.clone();
+            return native_consent::NamedMod::new(mod_id, &entry.title);
+        }
+        if let Some(name) = manifest_name.map(str::trim).filter(|n| !n.is_empty()) {
+            return native_consent::NamedMod::untracked(mod_id, name);
         }
         if let Some(row) = self
             .instance_mods
             .list
             .iter()
-            .find(|r| r.native_id() == Some(mod_id) && !r.name.trim().is_empty())
+            .find(|r| r.native_id() == Some(mod_id))
         {
-            return row.name.clone();
+            let name = row
+                .native
+                .as_ref()
+                .map(|n| n.display_name())
+                .unwrap_or(row.name.as_str());
+            return native_consent::NamedMod::untracked(mod_id, name);
         }
-        mod_id.to_owned()
+        native_consent::NamedMod::untracked(mod_id, mod_id)
     }
 
     pub(crate) fn request_native_build_consent(&mut self) {
         self.native_consent_build = None;
         let mods = native_status::enabled_names(&self.mods.home())
             .into_iter()
-            .map(|(id, manifest_name)| {
-                let name = self
-                    .mods
-                    .installed
-                    .iter()
-                    .find(|e| {
-                        horizon_launcher::browser::horizon::mod_id(e) == Some(id.as_str())
-                            && !e.title.trim().is_empty()
-                    })
-                    .map(|e| e.title.clone())
-                    .unwrap_or(manifest_name);
-                native_consent::NamedMod::new(id, name)
-            })
+            .map(|(id, manifest_name)| self.native_mod_named(&id, Some(&manifest_name)))
             .collect();
         self.pending_consent = Some(PendingConsent::Build(mods));
     }
@@ -389,7 +389,7 @@ impl Launcher {
             .child(plate(&t).w(px(520.)).p(px(28.)).bg(t.surface).rounded(px(16.)).border_1().border_color(t.rule).shadow_lg().flex().flex_col().gap(px(18.))
                 .child(div().size(px(48.)).rounded(px(12.)).bg(t.warn.opacity(0.12)).flex().items_center().justify_center().child(crate::glass_ui::icon("information-circle", 26., t.warn)))
                 .child(div().text_size(px(24.)).font_weight(FontWeight::BOLD).child(tr("Allow native mods?")))
-                .children(name.map(|name| div().font_weight(FontWeight::BOLD).child(name)))
+                .children(name.map(|name| div().w_full().font_weight(FontWeight::BOLD).child(name)))
                 .child(tr("These mods are programs that run inside your game. Like any program you install, they can read and change your files. Allow them only if you trust who made them."))
                 .children(horizon_launcher::rust_toolchain::installed().is_none().then(|| trf("Horizon will first download a compiler ({size}) to build them.", &[("size", &size)])))
                 .child(tr("You can take this permission back in Settings > Storage."))

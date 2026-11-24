@@ -15,11 +15,26 @@ pub(super) struct NamedMod {
 impl NamedMod {
     pub(super) fn new(id: impl Into<String>, name: impl Into<String>) -> Self {
         let id = id.into();
-        let name = name.into();
-        let name = if name.trim().is_empty() {
+        let raw = name.into();
+        let trimmed = raw.trim();
+        let name = if trimmed.is_empty() {
             id.clone()
         } else {
-            name
+            trimmed.to_owned()
+        };
+        Self { id, name }
+    }
+
+    /// For a side-loaded / untracked `.hmod` whose manifest `name` is not
+    /// maintainer-reviewed, keep the id visible alongside the manifest name
+    /// (`"Name (id)"`) so two untracked files cannot impersonate a registry mod.
+    pub(super) fn untracked(id: impl Into<String>, manifest_name: impl AsRef<str>) -> Self {
+        let id = id.into();
+        let trimmed = manifest_name.as_ref().trim();
+        let name = if trimmed.is_empty() || trimmed == id {
+            id.clone()
+        } else {
+            format!("{trimmed} ({id})")
         };
         Self { id, name }
     }
@@ -144,8 +159,14 @@ mod tests {
         ));
         assert_eq!(installed.name(), "fast_ore");
 
-        let local = PendingConsent::Local(NamedMod::new("fast_ore", "Fast Ore"));
+        let local = PendingConsent::Local(NamedMod::new("fast_ore", "  Fast Ore  "));
         assert_eq!(local.name(), "Fast Ore");
+
+        let untracked = PendingConsent::Local(NamedMod::untracked("side_mod", "  Fast Ore  "));
+        assert_eq!(untracked.name(), "Fast Ore (side_mod)");
+
+        let untracked_same = PendingConsent::Local(NamedMod::untracked("side_mod", "side_mod"));
+        assert_eq!(untracked_same.name(), "side_mod");
 
         let local_fallback = PendingConsent::Local(NamedMod::new("fast_ore", ""));
         assert_eq!(local_fallback.name(), "fast_ore");
@@ -153,9 +174,9 @@ mod tests {
         let build = PendingConsent::Build(vec![
             NamedMod::new("fast_ore", "Fast Ore"),
             NamedMod::new("greeter", "   "),
-            NamedMod::new("hitbox_plus", "Hitbox Plus"),
+            NamedMod::untracked("hitbox_plus", "Hitbox Plus"),
         ]);
-        assert_eq!(build.name(), "Fast Ore, greeter, Hitbox Plus");
+        assert_eq!(build.name(), "Fast Ore, greeter, Hitbox Plus (hitbox_plus)");
     }
 
     #[test]

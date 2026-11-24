@@ -138,13 +138,7 @@ pub fn horizon_label(version: &str) -> String {
     }
 }
 
-/// The native mods turned on in game folder `home`, read from their `.hmod`s. One that can't be
-/// read always counts, with its file name and no version, so it needs a build (which says why):
-/// the on/off list is keyed by the manifest id, which an unreadable file can't give. One that
-/// declares the removed `[[inject]]` gives its id ([`retired_inject`]) and counts only when on. One
-/// in the format from before the SDK never counts: no build can take it
-/// (`native_mods::stage_installed`).
-pub fn enabled(home: &Path) -> Vec<Mod> {
+fn enabled_entries(home: &Path) -> Vec<(Mod, String)> {
     let mut out = Vec::new();
     for path in hmods(home) {
         match horizon_platform::mod_package::index::native::Bundle::read(&path) {
@@ -152,48 +146,50 @@ pub fn enabled(home: &Path) -> Vec<Mod> {
                 if java::is_enabled(home, &b.manifest.id) {
                     let digest =
                         archive_digest(b.files.iter().map(|(n, d)| (n.as_str(), d.as_slice())));
-                    out.push((b.manifest.id, b.manifest.version, Some(digest)));
+                    let name = if b.manifest.name.trim().is_empty() {
+                        b.manifest.id.clone()
+                    } else {
+                        b.manifest.name.trim().to_owned()
+                    };
+                    out.push(((b.manifest.id, b.manifest.version, Some(digest)), name));
                 }
             }
             Err(_) if legacy_format(&path) => {}
             Err(_) => match retired_inject(&path) {
-                Some(id) if java::is_enabled(home, &id) => out.push((id, String::new(), None)),
+                Some(id) if java::is_enabled(home, &id) => {
+                    out.push(((id.clone(), String::new(), None), id));
+                }
                 Some(_) => {}
-                None => out.push((stem(&path), String::new(), None)),
+                None => {
+                    let id = stem(&path);
+                    out.push(((id.clone(), String::new(), None), id));
+                }
             },
         }
     }
     out
 }
 
+/// The native mods turned on in game folder `home`, read from their `.hmod`s. One that can't be
+/// read always counts, with its file name and no version, so it needs a build (which says why):
+/// the on/off list is keyed by the manifest id, which an unreadable file can't give. One that
+/// declares the removed `[[inject]]` gives its id ([`retired_inject`]) and counts only when on. One
+/// in the format from before the SDK never counts: no build can take it
+/// (`native_mods::stage_installed`).
+pub fn enabled(home: &Path) -> Vec<Mod> {
+    enabled_entries(home)
+        .into_iter()
+        .map(|(entry, _)| entry)
+        .collect()
+}
+
 /// The native mods turned on in game folder `home` as `(id, display_name)` pairs.
 /// Uses each readable manifest's `name` when non-empty, falling back to its `id`.
 pub fn enabled_names(home: &Path) -> Vec<(String, String)> {
-    let mut out = Vec::new();
-    for path in hmods(home) {
-        match horizon_platform::mod_package::index::native::Bundle::read(&path) {
-            Ok(b) => {
-                if java::is_enabled(home, &b.manifest.id) {
-                    let name = if b.manifest.name.trim().is_empty() {
-                        b.manifest.id.clone()
-                    } else {
-                        b.manifest.name
-                    };
-                    out.push((b.manifest.id, name));
-                }
-            }
-            Err(_) if legacy_format(&path) => {}
-            Err(_) => match retired_inject(&path) {
-                Some(id) if java::is_enabled(home, &id) => out.push((id.clone(), id)),
-                Some(_) => {}
-                None => {
-                    let id = stem(&path);
-                    out.push((id.clone(), id));
-                }
-            },
-        }
-    }
-    out
+    enabled_entries(home)
+        .into_iter()
+        .map(|((id, _, _), name)| (id, name))
+        .collect()
 }
 
 /// The native mods turned on in game folder `home` that pin Horizon commit `revision`.
@@ -1244,5 +1240,32 @@ capabilities = ['registries']
         assert!(s.native_mods_allowed_at.is_none());
         let saved = serde_json::to_string(&s).unwrap();
         assert!(!saved.contains("native_mods"), "{saved}");
+    }
+
+    #[test]
+    fn enabled_names_matches_enabled_ids() {
+        let home = tempfile::tempdir().unwrap();
+        write_hmod(home.path(), "a_readable", "'tick_mod'", false);
+        write_hmod(home.path(), "b_retired", "'retired_mod'", true);
+        java::set_enabled(home.path(), "tick_mod", true).unwrap();
+        java::set_enabled(home.path(), "retired_mod", true).unwrap();
+        let folder = home.path().join(native_mods::INSTALLED);
+        fs::write(folder.join("c_garbage.hmod"), b"not a zip").unwrap();
+
+        let enabled_ids: Vec<String> = enabled(home.path())
+            .into_iter()
+            .map(|(id, _, _)| id)
+            .collect();
+        let names = enabled_names(home.path());
+        let name_ids: Vec<String> = names.iter().map(|(id, _)| id.clone()).collect();
+        assert_eq!(name_ids, enabled_ids);
+        assert_eq!(
+            names,
+            vec![
+                ("tick_mod".into(), "Tick".into()),
+                ("retired_mod".into(), "retired_mod".into()),
+                ("c_garbage".into(), "c_garbage".into()),
+            ]
+        );
     }
 }
