@@ -70,7 +70,8 @@ impl Game<'_> {
                 riding.push(false);
             }
         }
-        if riding.len() as i64 <= i64::from(limit) - 1 {
+        // `size > maxCramming - 1`, with `maxCramming` above 0.
+        if (riding.len() as i64) < i64::from(limit) {
             return;
         }
         let Some(p) = self.player.as_mut() else {
@@ -80,7 +81,7 @@ impl Game<'_> {
             return;
         }
         let counted = riding.iter().filter(|&&r| !r).count();
-        if counted as i64 > i64::from(limit) - 1 {
+        if counted as i64 >= i64::from(limit) {
             self.hurt_player_by("minecraft:cramming", 6.0);
         }
     }
