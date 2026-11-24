@@ -59,7 +59,8 @@ impl Game<'_> {
     /// inventory lines joined (`CommonComponents.joinLines`), then the
     /// five days' note.
     fn demo_intro_texts(&self) -> (Text, [Text; 2]) {
-        let keys = |names: &[&str]| -> Vec<Text> { names.iter().map(|m| self.key_text(m)).collect() };
+        let keys =
+            |names: &[&str]| -> Vec<Text> { names.iter().map(|m| self.key_text(m)).collect() };
         let lines = [
             Text::translate(
                 "demo.help.movementShort",
@@ -169,4 +170,3 @@ impl Game<'_> {
         self.capture(true);
     }
 }
-
