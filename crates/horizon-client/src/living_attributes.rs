@@ -319,6 +319,21 @@ impl LivingAttributes {
         self.worn = None;
     }
 
+    /// Whether a map not built yet would hold something of `name` past the
+    /// type's default: a loaded entry or a mod's transient modifier names it.
+    /// A read that finds neither can take the default without building.
+    pub fn unbuilt_names(&self, name: &str) -> bool {
+        self.saved
+            .iter()
+            .flat_map(|s| s.iter())
+            .any(|entry| text(entry.get("id")).as_deref() == Some(name))
+            || self
+                .transient
+                .iter()
+                .flat_map(|t| t.iter())
+                .any(|(n, _)| &**n == name)
+    }
+
     /// The map, if it is built.
     pub fn built(&self) -> Option<&Live> {
         self.map.get().map(|map| &**map)
