@@ -1590,10 +1590,11 @@ fn plan_install_resolves_transitively_skips_installed_handles_cycles_and_enforce
         }]
     );
 
-    // 2. Skip already-installed dependency whose file is present.
+    // 2. Skip already-installed dependency only when version, digest, and file match.
     let core_file = home.join("horizon-mods/core.hmod");
     fs::create_dir_all(core_file.parent().unwrap()).unwrap();
     fs::write(&core_file, b"ok").unwrap();
+    let core_sha = index.project("core").unwrap().versions[0].file.sha256.clone();
     let already = installed::Installed {
         entries: vec![installed::Entry {
             source: SourceId::Horizon,
@@ -1604,7 +1605,7 @@ fn plan_install_resolves_transitively_skips_installed_handles_cycles_and_enforce
             version: "1.0.0".into(),
             number: "1.0.0".into(),
             file: "horizon-mods/core.hmod".into(),
-            checksum: String::new(),
+            checksum: format!("SHA-256:{core_sha}"),
             page: String::new(),
             dependency: false,
             verdict: None,
@@ -1624,6 +1625,58 @@ fn plan_install_resolves_transitively_skips_installed_handles_cycles_and_enforce
             .collect()
     };
     assert_eq!(planned, [("mid".into(), true), ("app".into(), false)]);
+
+    // Mismatched installed version or digest is NOT skipped.
+    let mut wrong_ver = installed::Installed {
+        entries: already.entries.clone(),
+    };
+    wrong_ver.entries[0].version = "0.9.0".into();
+    let planned_wrong_ver: Vec<(String, bool)> = {
+        let app = index.project("app").unwrap();
+        let mut planner = InstallPlanner::new(&index, &home, &wrong_ver);
+        planner.add(app, &app.versions[0], false, 0).unwrap();
+        planner
+            .steps
+            .iter()
+            .map(|s| (s.project.id.clone(), s.dependency))
+            .collect()
+    };
+    assert_eq!(
+        planned_wrong_ver,
+        [
+            ("core".into(), true),
+            ("mid".into(), true),
+            ("app".into(), false)
+        ]
+    );
+
+    // Conflicting versions of the same dependency (app -> left -> core 1.0, app -> right -> core 2.0) are rejected.
+    let mut core_multi = make_mod("core", "Core Lib", &[]);
+    let mut core_v2 = core_multi.versions[0].clone();
+    core_v2.version = "2.0.0".into();
+    core_multi.versions.push(core_v2);
+    let left = make_mod("left", "Left", &["core"]);
+    let mut right = make_mod("right", "Right", &["core"]);
+    right.versions[0].requires[0].version = "2.0.0".into();
+    let app_conflict = make_mod("app", "App", &["left", "right"]);
+    let mut conflict_index = base.clone();
+    conflict_index.projects = vec![app_conflict, left, right, core_multi];
+    let err = {
+        let app = conflict_index.project("app").unwrap();
+        let mut planner = InstallPlanner::new(&conflict_index, &home, &empty);
+        planner.add(app, &app.versions[0], false, 0).unwrap_err()
+    };
+    assert!(err.contains("conflicting versions"), "{err}");
+
+    // Exact sha256 pin mismatch fails without falling back to a version-only match.
+    let mut bad_pin = index.clone();
+    bad_pin.projects[0].versions[0].requires[0].sha256 = "0".repeat(64);
+    let err = {
+        let app = bad_pin.project("app").unwrap();
+        let mut planner = InstallPlanner::new(&bad_pin, &home, &empty);
+        planner.add(app, &app.versions[0], false, 0).unwrap_err()
+    };
+    assert!(err.contains("isn't in Horizon's registry"), "{err}");
 
     // 3. Cycle protection: a -> b -> a terminates cleanly.
     index.projects = vec![

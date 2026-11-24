@@ -729,11 +729,7 @@ pub fn entry_required_deps(home: &Path, entry: &Entry) -> Vec<String> {
     if entry.source == SourceId::Horizon {
         if let Some(index) = super::horizon::known_index() {
             if let Some(proj) = index.project(&entry.project) {
-                let ver = proj
-                    .versions
-                    .iter()
-                    .find(|v| v.version == entry.version)
-                    .or_else(|| proj.versions.first());
+                let ver = proj.versions.iter().find(|v| v.version == entry.version);
                 if let Some(v) = ver {
                     for req in &v.requires {
                         if !deps.contains(&req.id) {

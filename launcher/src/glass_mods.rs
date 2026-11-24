@@ -563,6 +563,8 @@ impl Launcher {
         if p.source != SourceId::Horizon {
             self.mods_ensure_details(&p);
         }
+        let details_failed = p.source != SourceId::Horizon
+            && self.mods.browse.details_failed(p.source, &p.id);
         let deps = if p.source == SourceId::Horizon {
             browser::horizon::project_dependencies(&p.id)
         } else {
@@ -619,8 +621,35 @@ impl Launcher {
                 )
             })
         });
-        let deps_section =
-            (!deps.is_empty()).then(|| self.glass_detail_dependencies(&deps, entry.is_some()));
+        let deps_section = if !deps.is_empty() {
+            Some(self.glass_detail_dependencies(p.source, &deps, entry.is_some()))
+        } else if details_failed {
+            let retry_project = p.clone();
+            Some(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        ui::text(12., FontWeight::NORMAL, 0.55)
+                            .child(tr("Couldn't load dependencies.")),
+                    )
+                    .child(
+                        ui::link(
+                            SharedString::from(format!("mods-detail-retry-deps-{}", p.id)),
+                            tr("Retry"),
+                        )
+                        .on_click(cx.listener(
+                            move |this, _: &ClickEvent, _, cx| {
+                                this.mods_retry_details(&retry_project);
+                                cx.notify();
+                            },
+                        )),
+                    ),
+            )
+        } else {
+            None
+        };
 
         // The action: Remove (then Remove for good), Install or Import, or why not.
         let button: AnyElement = if let Some(e) = &entry {
@@ -792,6 +821,7 @@ impl Launcher {
 
     fn glass_detail_dependencies(
         &self,
+        source: SourceId,
         deps: &[browser::Dependency],
         project_installed: bool,
     ) -> Div {
@@ -803,7 +833,7 @@ impl Launcher {
         ];
         let has_uninstalled_required = !project_installed
             && deps.iter().any(|d| {
-                d.kind == DependencyKind::Required && !self.dependency_is_installed(&d.id)
+                d.kind == DependencyKind::Required && !self.dependency_is_installed(source, &d.id)
             });
         let pill = |label: &str, color: Hsla| {
             div()
@@ -833,7 +863,7 @@ impl Launcher {
         }
         for (kind, color) in groups {
             for dep in deps.iter().filter(|d| d.kind == kind) {
-                let is_installed = self.dependency_is_installed(&dep.id);
+                let is_installed = self.dependency_is_installed(source, &dep.id);
                 let label = dep.name.as_deref().unwrap_or(&dep.id).to_owned();
                 let mut row = div()
                     .flex()

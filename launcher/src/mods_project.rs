@@ -151,6 +151,13 @@ impl Browse {
             .and_then(|r| r.as_ref().ok())
     }
 
+    pub(super) fn details_failed(&self, source: SourceId, id: &str) -> bool {
+        matches!(
+            self.details_cache.get(&(source, id.to_owned())),
+            Some(Err(_))
+        )
+    }
+
     fn load_versions(&mut self, request: u64, versions: Result<Vec<ProjectVersion>, String>) {
         if let Some(open) = self.open.as_mut().filter(|o| o.request == request) {
             open.versions = Some(versions.map(Arc::from));
@@ -282,10 +289,19 @@ impl Launcher {
         });
     }
 
-    /// Whether a dependency id is already installed in the current instance.
-    pub(super) fn dependency_is_installed(&self, dep_id: &str) -> bool {
+    /// Retries a previously failed project details preview fetch.
+    pub(super) fn mods_retry_details(&mut self, project: &Project) {
+        let key = (project.source, project.id.clone());
+        self.mods.browse.details_cache.remove(&key);
+        self.mods.browse.details_asked.remove(&key);
+        self.mods_ensure_details(project);
+    }
+
+    /// Whether a dependency id is already installed in the current instance for `source`.
+    pub(super) fn dependency_is_installed(&self, source: SourceId, dep_id: &str) -> bool {
         self.mods.installed.iter().any(|e| {
-            e.project == dep_id || e.slug == dep_id || browser::horizon::mod_id(e) == Some(dep_id)
+            (e.source == source && (e.project == dep_id || e.slug == dep_id))
+                || (source == SourceId::Horizon && browser::horizon::mod_id(e) == Some(dep_id))
         })
     }
 
@@ -1081,8 +1097,40 @@ impl Launcher {
             page = page.child(what);
         }
         if let Some(Ok(d)) = &details {
-            if !d.dependencies.is_empty() {
-                page = page.child(self.mods_dependencies_section(&d.dependencies, installed));
+            // For Java instances, prefer the dependencies of the version the instance will
+            // actually install once versions have loaded, enriching names from `d.dependencies`.
+            let effective_deps: Vec<Dependency> = if let (Some(target), Some(Ok(list))) =
+                (self.mods.java.as_ref(), versions.as_ref())
+            {
+                let raw: Vec<browser::Version> = list.iter().map(|v| v.version.clone()).collect();
+                if let Some(picked) = target.pick(p.kind, &raw) {
+                    picked
+                        .dependencies
+                        .iter()
+                        .map(|dep| {
+                            let mut dep = dep.clone();
+                            if dep.name.is_none() {
+                                dep.name = d
+                                    .dependencies
+                                    .iter()
+                                    .find(|known| known.id == dep.id)
+                                    .and_then(|known| known.name.clone());
+                            }
+                            dep
+                        })
+                        .collect()
+                } else {
+                    d.dependencies.clone()
+                }
+            } else {
+                d.dependencies.clone()
+            };
+            if !effective_deps.is_empty() {
+                page = page.child(self.mods_dependencies_section(
+                    p.source,
+                    &effective_deps,
+                    installed,
+                ));
             }
             let mut links = div().flex().flex_wrap().gap(px(8.));
             let page_url = p.page.clone();
@@ -1180,7 +1228,12 @@ impl Launcher {
     }
 
     /// Dependencies section for the full project page, grouped by Required / Optional / Incompatible.
-    fn mods_dependencies_section(&self, deps: &[Dependency], project_installed: bool) -> Div {
+    fn mods_dependencies_section(
+        &self,
+        source: SourceId,
+        deps: &[Dependency],
+        project_installed: bool,
+    ) -> Div {
         let t = self.theme;
         let groups = [
             (DependencyKind::Required, t.accent),
@@ -1189,7 +1242,7 @@ impl Launcher {
         ];
         let has_uninstalled_required = !project_installed
             && deps.iter().any(|d| {
-                d.kind == DependencyKind::Required && !self.dependency_is_installed(&d.id)
+                d.kind == DependencyKind::Required && !self.dependency_is_installed(source, &d.id)
             });
         let mut section = div()
             .flex()
@@ -1206,7 +1259,7 @@ impl Launcher {
         let mut list = div().flex().flex_wrap().gap(px(8.));
         for (kind, color) in groups {
             for dep in deps.iter().filter(|d| d.kind == kind) {
-                let is_installed = self.dependency_is_installed(&dep.id);
+                let is_installed = self.dependency_is_installed(source, &dep.id);
                 let label = dep.name.as_deref().unwrap_or(&dep.id).to_owned();
                 let mut chip = plate(&t)
                     .flex()

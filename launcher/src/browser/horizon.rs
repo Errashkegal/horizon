@@ -894,6 +894,7 @@ struct InstallPlanner<'a> {
     index: &'a Index,
     home: &'a Path,
     installed: &'a installed::Installed,
+    selected: HashMap<String, (&'a str, &'a str)>,
     visiting: HashSet<String>,
     steps: Vec<InstallStep<'a>>,
 }
@@ -904,6 +905,7 @@ impl<'a> InstallPlanner<'a> {
             index,
             home,
             installed,
+            selected: HashMap::new(),
             visiting: HashSet::new(),
             steps: Vec::new(),
         }
@@ -916,7 +918,20 @@ impl<'a> InstallPlanner<'a> {
         dependency: bool,
         depth: usize,
     ) -> Result<(), String> {
-        if self.steps.iter().any(|s| s.project.id == p.id) || self.visiting.contains(&p.id) {
+        if let Some(&(prev_ver, prev_sha)) = self.selected.get(&p.id) {
+            if prev_ver == v.version && prev_sha == v.file.sha256 {
+                return Ok(());
+            }
+            return Err(trf(
+                "{dep} is required at conflicting versions ({first} and {second}).",
+                &[
+                    ("dep", &p.name),
+                    ("first", prev_ver),
+                    ("second", &v.version),
+                ],
+            ));
+        }
+        if self.visiting.contains(&p.id) {
             return Ok(());
         }
         if depth > MAX_DEPTH {
@@ -925,11 +940,15 @@ impl<'a> InstallPlanner<'a> {
                 &[("pack", &p.name)],
             ));
         }
+        self.selected
+            .insert(p.id.clone(), (v.version.as_str(), v.file.sha256.as_str()));
+        let expected_checksum = format!("SHA-256:{}", v.file.sha256);
         if dependency
-            && self
-                .installed
-                .find(SourceId::Horizon, &p.id)
-                .is_some_and(|e| !installed::file_missing(self.home, e))
+            && self.installed.find(SourceId::Horizon, &p.id).is_some_and(|e| {
+                !installed::file_missing(self.home, e)
+                    && e.version == v.version
+                    && (v.file.sha256.is_empty() || e.checksum == expected_checksum)
+            })
         {
             return Ok(());
         }
@@ -951,7 +970,6 @@ impl<'a> InstallPlanner<'a> {
                             w.version == req.version
                                 && (req.sha256.is_empty() || w.file.sha256 == req.sha256)
                         })
-                        .or_else(|| dep.versions.iter().find(|w| w.version == req.version))
                         .ok_or_else(|| {
                             trf(
                                 "{pack} needs {dep} {version}, which isn't in Horizon's registry.",
@@ -1296,7 +1314,10 @@ fn install_version_guarded(
     guard: &dyn Fn(&Path) -> Result<(), String>,
     progress: &dyn Fn(&str, f32),
 ) -> Result<installed::Entry, String> {
-    install_version_guarded_with_dep(index, local, p, v, false, home, guard, progress)
+    let as_dependency = installed::Installed::load(home)
+        .find(SourceId::Horizon, &p.id)
+        .is_some_and(|e| e.dependency);
+    install_version_guarded_with_dep(index, local, p, v, as_dependency, home, guard, progress)
 }
 
 #[allow(clippy::too_many_arguments)]

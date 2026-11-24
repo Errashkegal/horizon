@@ -486,10 +486,19 @@ impl Index {
         self.left_out = left_out;
     }
 
-    /// Each mod a modpack version names is in the index, with the same file.
+    /// Each mod a modpack or mod version names is in the index, with the same file when pinned.
     fn check_requires(&self, p: &Project, v: &Version) -> Result<(), String> {
         let at = |e: String| format!("{} {}: {e}", p.id, v.version);
         for r in &v.requires {
+            if r.version.is_empty()
+                && r.sha256.is_empty()
+                && matches!(p.kind, Kind::Mod | Kind::NativeMod)
+            {
+                if self.project(&r.id).is_none() {
+                    return Err(at(format!("{}: not in the index", r.id)));
+                }
+                continue;
+            }
             let found = self
                 .project(&r.id)
                 .and_then(|q| q.versions.iter().find(|w| w.version == r.version));
@@ -852,6 +861,15 @@ impl Facts {
         );
         caps.sort();
         listed.sort();
+        let requires_differ = if matches!(project.kind, Kind::Mod | Kind::NativeMod) {
+            let mut manifest_ids: Vec<&str> = self.requires.iter().map(|r| r.id.as_str()).collect();
+            let mut index_ids: Vec<&str> = version.requires.iter().map(|r| r.id.as_str()).collect();
+            manifest_ids.sort_unstable();
+            index_ids.sort_unstable();
+            manifest_ids != index_ids
+        } else {
+            self.requires != version.requires
+        };
         let differs = self.id.as_ref().is_some_and(|id| *id != project.id)
             || self.version.as_ref().is_some_and(|v| *v != version.version)
             || self.api != version.api
@@ -859,7 +877,7 @@ impl Facts {
             || caps != listed
             || !version.capabilities.unknown().is_empty()
             || self.game.as_ref().is_some_and(|g| *g != version.game)
-            || self.requires != version.requires;
+            || requires_differ;
         if !differs {
             return Ok(());
         }
@@ -885,6 +903,20 @@ impl Facts {
     }
 }
 
+/// Required (non-optional) dependencies from a mod's `horizon-mod.toml`, in sorted key order.
+pub(crate) fn manifest_requirements(manifest: &crate::manifest::Manifest) -> Vec<Requirement> {
+    manifest
+        .dependencies
+        .iter()
+        .filter(|(_, dep)| !dep.details().optional)
+        .map(|(id, _)| Requirement {
+            id: id.clone(),
+            version: String::new(),
+            sha256: String::new(),
+        })
+        .collect()
+}
+
 /// Reads and checks a file as its kind: a mod's manifest and content, a
 /// modpack's manifest and overrides, a resource pack's `pack.mcmeta` and
 /// paths, a shader pack's `horizon_shader_api::check` (the game's own). Kinds
@@ -903,12 +935,14 @@ pub fn inspect(kind: &Kind, path: &Path) -> Result<Facts, String> {
             }
             let m = package.manifest;
             crate::Content::read(path, &m)?;
+            let requires = manifest_requirements(&m);
             Ok(Facts {
                 capabilities: m.capabilities,
                 id: Some(m.id),
                 version: Some(m.version),
                 api: m.api,
                 side: Some(m.side),
+                requires,
                 ..Facts::default()
             })
         }
