@@ -1032,7 +1032,14 @@ mod tests {
                 });
                 let window = if table_window {
                     game.lan_open_crafting(12, [1, 64, 1]);
-                    let crafting = &mut game.lan.as_mut().unwrap().menus.get_mut(&12).unwrap().crafting;
+                    let crafting = &mut game
+                        .lan
+                        .as_mut()
+                        .unwrap()
+                        .menus
+                        .get_mut(&12)
+                        .unwrap()
+                        .crafting;
                     let (window, _, menu, _) = crafting.table.as_mut().unwrap();
                     menu.load_slot(1, Some(log.clone()));
                     *window
