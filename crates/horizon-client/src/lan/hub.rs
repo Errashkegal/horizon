@@ -3348,7 +3348,7 @@ impl Hub {
 
     /// `ParticleTypes.STREAM_CODEC`'s value for `options`: the type's
     /// network id and the data it carries (`state` for the block particles).
-    /// None for a particle whose data isn't sent from here (items).
+    /// None for a particle whose data isn't sent from here (items, trails).
     pub fn particle(
         &self,
         options: &crate::particles::ParticleOptions,
@@ -3409,12 +3409,7 @@ impl Hub {
                     ticks: *ticks,
                 })
             }
-            T::Item => return item_particles::encode(self, id, options),
-            // `TrailParticleOption(target, color, duration)`.
-            T::Trail => {
-                let (target, duration) = options.trail?;
-                Some(ParticleData::Trail(target, rgb, duration))
-            }
+            T::Item | T::Trail => return item_particles::encode(self, id, options),
             _ => None,
         };
         Some(Particle { id, data })
