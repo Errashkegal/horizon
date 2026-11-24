@@ -39,7 +39,11 @@ fn the_border_hurts_on_the_first_tick_out_and_deeper_steps_hurt_by_the_differenc
     assert_eq!(health(&game), 18.0, "the first tick outside hurts at once");
     game.ticks = 2;
     game.border_damage(false);
-    assert_eq!(health(&game), 18.0, "the same amount waits out the cooldown");
+    assert_eq!(
+        health(&game),
+        18.0,
+        "the same amount waits out the cooldown"
+    );
     step_to(&mut game, 9.5);
     game.ticks = 3;
     game.border_damage(false);
