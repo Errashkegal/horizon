@@ -20,9 +20,6 @@ impl<T: Copy> Cell<T> {
     fn set(&self, value: T) {
         *self.0.lock().unwrap() = value;
     }
-    fn replace(&self, value: T) -> T {
-        std::mem::replace(&mut *self.0.lock().unwrap(), value)
-    }
 }
 
 /// Counts what it builds; each source counts its own frames.

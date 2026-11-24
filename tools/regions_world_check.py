@@ -23,6 +23,20 @@ and checks, in order:
    error; the server starts again on the same folder, the bots stand where they were saved, and every player's
    dimension, position and inventory must be the same after a second save as before the stop.
 
+With `--more`, a third operator bot (Tester2, on a cloned overworld player's place) also types, in its own region,
+and the server checks what came of it, before the stop and again after the restart (where it must have been kept):
+
+5. **Border terrain.** A 129-block line of glass laid across two 64-block region sections, read back at every
+   16 blocks.
+6. **A chest** set with five diamonds in its first slot.
+7. **A furnace** set with three raw iron and a coal, ticked by the region until it holds three iron ingots.
+8. **A villager's trade.** A farmer summoned with one offer (an emerald for six bread), kept with its offer. The bots
+   cannot open a merchant's window, so no trade is made: what is checked is that the villager and its offer are kept.
+9. **A nether portal**, built of obsidian and lit with fire by the tester, who then stands in it and must be taken to
+   the Nether; a typed `execute in` brings them back.
+
+The `smp` native mod is not covered here: it needs an engine exported for it (docs/native-mods.md).
+
 The report (`report.json` in --out) has every check's outcome and numbers: the time the bots took to hold their
 chunks, MSPT, the landing ticks and their reasons, the problems the log showed. The exit code is 1 when a check
 failed. A check that could not run (the world has no player in the End, say) fails, it is not skipped.
@@ -67,6 +81,9 @@ DEAD_LANDINGS_ALLOWED = 5
 POS = re.compile(r'has the following entity data: \[(-?[0-9.eE+-]+)d, (-?[0-9.eE+-]+)d, (-?[0-9.eE+-]+)d\]')
 DIM = re.compile(r'has the following entity data: "([a-z_:]+)"')
 COUNT = re.compile(r'#n has (\d+) \[chk\]')
+BLOCK_DATA = re.compile(r'has the following block data: (\S+)')
+ENTITY_DATA = re.compile(r'has the following entity data: (\S+)')
+PASSED = re.compile(r'Test passed')
 
 
 class Check:
@@ -234,9 +251,11 @@ def check(args):
     minutes = args.minutes
     # Nothing starts before the copy is made and the players cloned.
     command, report['world_copy_seconds'] = prepare(directory, args.world, port, args.view, args.seed, args.regions == 'on',
-                                                    ops=('Tester0', 'Tester1'))
+                                                    ops=('Tester0', 'Tester1') + (('Tester2',) if args.more else ()))
     world = directory / 'world'
     extras = [('Tester0', OVERWORLD), ('Tester1', END), ('Dead0', OVERWORLD), ('Dead1', OVERWORLD)]
+    if args.more:
+        extras.append(('Tester2', OVERWORLD))
     cloned = wp.assign(world, args.bots, 'Bot', extras)
     report['players'] = {'bots': len([n for n in cloned if n.startswith('Bot')]),
                          'dimensions': {d: sum(e['dim'] == d for e in cloned.values()) for d in {e['dim'] for e in cloned.values()}}}
@@ -310,6 +329,11 @@ def check(args):
             for who in testers:
                 stop_bots(testers[who][0])
 
+        # 5-9. What a player builds and uses in their own region (--more).
+        site = None
+        if args.more:
+            site = more_steps(args, port, server, checks, report, out, cloned['Tester2']['pos'])
+
         # 3. The run: no id exhaustion, panic or failed region.
         while time.time() - run_start < watch:
             time.sleep(30)
@@ -346,6 +370,12 @@ def check(args):
             checks.add('after the restart every bot holds its chunks', False, str(e))
             return finish(checks, report, out, server, [crowd2], directory)
         after_count = entity_count(server)
+        if site:
+            tester, _ = start_bots(args, port, 'Tester', 1, 'stand', 300, out / 'Tester2-restart.json', first=2, join_every=1)
+            time.sleep(30)
+            for name, ok, detail in kept_checks(server, site):
+                checks.add(f'after the restart: {name}', ok, detail)
+            stop_bots(tester)
         server.console('save-all flush')
         time.sleep(15)
         stop_bots(crowd2)
@@ -364,6 +394,91 @@ def check(args):
         checks.add('the check ran to its end', False, f'{type(e).__name__}: {e}')
         failed = True
     return finish(checks, report, out, server, [], directory)
+
+
+def more_site(pos):
+    """Where Tester2 builds: 30 blocks above its saved place (in the air, clear of what players built), the glass line
+    from x - 64 to x + 64, which crosses at least two 64-block region sections."""
+    x, y, z = (int(v // 1) for v in pos)
+    y = min(y + 30, 300)
+    return {'x': x, 'y': y, 'z': z, 'line': [(x + dx, y, z) for dx in range(-64, 65, 16)],
+            'chest': (x, y + 1, z + 2), 'furnace': (x + 2, y + 1, z + 2), 'villager': (x - 3, y + 1, z + 2),
+            'frame': (x - 2, y + 1, z + 6)}
+
+
+def kept_checks(server, site):
+    """(name, ok, detail) for what Tester2 left: the glass line, the chest, the furnace and the villager."""
+    rows = []
+    missing = [p for p in site['line'] if not read_console(server, 'execute if block {} {} {} minecraft:glass'.format(*p), PASSED)]
+    rows.append(('border terrain: the glass line is whole at every 16 blocks', not missing,
+                 f'{len(site["line"]) - len(missing)} of {len(site["line"])} in place'))
+    cx, cy, cz = site['chest']
+    got = [read_console(server, f'data get block {cx} {cy} {cz} Items[{{Slot:0b}}].{key}', BLOCK_DATA) for key in ('id', 'count')]
+    found = [g.group(1) if g else None for g in got]
+    rows.append(('a chest keeps its five diamonds', found == ['"minecraft:diamond"', '5'], f'slot 0: {found}'))
+    fx, fy, fz = site['furnace']
+    got = [read_console(server, f'data get block {fx} {fy} {fz} Items[{{Slot:2b}}].{key}', BLOCK_DATA) for key in ('id', 'count')]
+    found = [g.group(1) if g else None for g in got]
+    rows.append(('a furnace smelted three raw iron into ingots', found == ['"minecraft:iron_ingot"', '3'], f'output slot: {found}'))
+    got = read_console(server, 'data get entity @e[type=minecraft:villager,name=chk_villager,limit=1] Offers.Recipes[0].sell.id',
+                       ENTITY_DATA)
+    count = read_console(server, 'execute if entity @e[type=minecraft:villager,name=chk_villager]', re.compile(r'count: (\d+)'))
+    rows.append(('a villager keeps its trade (one villager, selling bread)',
+                 bool(got and got.group(1) == '"minecraft:bread"' and count and count.group(1) == '1'),
+                 f'offer {got.group(1) if got else None}, villagers {count.group(1) if count else 0}'))
+    return rows
+
+
+def more_steps(args, port, server, checks, report, out, pos):
+    """Steps 5-9: Tester2 builds and uses things in its own region, typed as a player types them; returns the site,
+    for the checks after the restart."""
+    site = more_site(pos)
+    x, y, z = site['x'], site['y'], site['z']
+    (cx, cy, cz), (fx, fy, fz), (vx, vy, vz), (px, py, pz) = site['chest'], site['furnace'], site['villager'], site['frame']
+    lines = [
+        (20, 'gamemode creative'),
+        (22, f'tp @s {x + 0.5} {y + 1} {z + 0.5}'),
+        (30, f'fill {x - 64} {y} {z} {x + 64} {y} {z + 8} minecraft:glass'),
+        (32, f'setblock {cx} {cy} {cz} minecraft:chest{{Items:[{{Slot:0b,id:"minecraft:diamond",count:5}}]}}'),
+        (34, f'setblock {fx} {fy} {fz} minecraft:furnace{{Items:[{{Slot:0b,id:"minecraft:raw_iron",count:3}},'
+             f'{{Slot:1b,id:"minecraft:coal",count:1}}]}}'),
+        (36, f'summon minecraft:villager {vx + 0.5} {vy} {vz + 0.5} {{CustomName:"chk_villager",NoAI:1b,PersistenceRequired:1b,'
+             'VillagerData:{profession:"minecraft:farmer",level:2,type:"minecraft:plains"},'
+             'Offers:{Recipes:[{buy:{id:"minecraft:emerald",count:1},sell:{id:"minecraft:bread",count:6},maxUses:12}]}}'),
+        # A frame four wide and five high, lit by fire on its floor (BaseFireBlock.onPlace finds the portal).
+        (38, f'fill {px} {py} {pz} {px + 3} {py + 4} {pz} minecraft:obsidian'),
+        (39, f'fill {px + 1} {py + 1} {pz} {px + 2} {py + 3} {pz} minecraft:air'),
+        (42, f'setblock {px + 1} {py + 1} {pz} minecraft:fire'),
+        (100, f'tp @s {px + 1.5} {py + 1} {pz + 0.5}'),
+        (160, f'execute in minecraft:overworld run tp @s {x + 0.5} {y + 1} {z + 0.5}'),
+    ]
+    runs = [x for at, line in lines for x in ('--run', f'{at * 20}:{line}')]
+    tester, _ = start_bots(args, port, 'Tester', 1, 'stand', 240, out / 'Tester2.json', runs, first=2, join_every=1)
+    t0 = time.time()
+    rows = {}
+    time.sleep(max(0, t0 + 50 - time.time()))
+    lit = read_console(server, f'execute if block {px + 1} {py + 1} {pz} minecraft:nether_portal', PASSED)
+    rows['portal'] = checks.add('a nether portal lights from fire in its frame', lit, 'portal blocks in the frame' if lit else 'no portal')
+    # Three items at ten seconds each, from the furnace's set: read at 60 s after it.
+    time.sleep(max(0, t0 + 95 - time.time()))
+    for name, ok, detail in kept_checks(server, site):
+        rows[name] = checks.add(name, ok, detail)
+    went = None
+    for _ in range(10):
+        time.sleep(max(0, t0 + 120 - time.time()))
+        went = where(server, 'Tester2')
+        if went and went[0] == NETHER:
+            break
+        time.sleep(5)
+    checks.add('standing in the portal takes the player to the Nether', went and went[0] == NETHER,
+               f'now in {went[0] if went else "?"}')
+    time.sleep(max(0, t0 + 180 - time.time()))
+    back = where(server, 'Tester2')
+    checks.add('a typed `execute in minecraft:overworld run tp` brings them back', back and back[0] == OVERWORLD
+               and far(back[1], (x + 0.5, y + 1, z + 0.5)) <= 3, f'now in {back[0] if back else "?"}')
+    stop_bots(tester)
+    report['more'] = {k: bool(v) for k, v in rows.items()}
+    return site
 
 
 def bots_place(server, name):
@@ -443,6 +558,8 @@ def main():
     c.add_argument('--bots', type=int, default=100)
     c.add_argument('--minutes', type=int, default=30)
     c.add_argument('--ready-timeout', type=int, default=1200)
+    c.add_argument('--more', action='store_true',
+                   help='also steps 5-9: border terrain, a chest, a furnace, a villager trade and a nether portal')
     m = sub.add_parser('make-world', parents=[common])
     m.add_argument('--players', type=int, default=100)
     m.add_argument('--world-out', type=Path, default=None)

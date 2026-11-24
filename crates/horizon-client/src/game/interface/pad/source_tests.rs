@@ -18,9 +18,6 @@ use winit::keyboard::{KeyCode, ModifiersState};
 #[derive(Default)]
 struct Cell<T>(std::sync::Mutex<T>);
 impl<T: Copy> Cell<T> {
-    fn new(value: T) -> Self {
-        Self(std::sync::Mutex::new(value))
-    }
     fn get(&self) -> T {
         *self.0.lock().unwrap()
     }
