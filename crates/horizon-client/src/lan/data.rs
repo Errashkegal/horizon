@@ -694,21 +694,40 @@ impl SyncData {
                     // parser accepts numbers `Value` refuses (an exhaustion of `1e400` is
                     // infinity, as in vanilla), so the whole file must not go through it.
                     let top: BTreeMap<String, &serde_json::value::RawValue> =
-                        serde_json::from_slice(&bytes)
-                            .map_err(|e| format!("damage type {id}: {e}"))?;
-                    let conditions = top
+                        match serde_json::from_slice(&bytes) {
+                            Ok(top) => top,
+                            Err(e) => {
+                                pack_refusals.push(format!("damage type {id}: {e}"));
+                                continue;
+                            }
+                        };
+                    let conditions = match top
                         .get("neoforge:conditions")
                         .map(|raw| serde_json::from_str::<Value>(raw.get()))
                         .transpose()
-                        .map_err(|e| format!("damage type {id}: {e}"))?;
+                    {
+                        Ok(conditions) => conditions,
+                        Err(e) => {
+                            pack_refusals.push(format!("damage type {id}: {e}"));
+                            continue;
+                        }
+                    };
                     let conditions = serde_json::json!({ "neoforge:conditions": conditions.unwrap_or(Value::Null) });
                     if !overlay.conditions.allows_id(&conditions, path, &id) {
                         continue;
                     }
                     let definition =
-                        horizon_world::damage_source::Definition::from_json(&id, &bytes)
-                            .map_err(|e| format!("damage type {id}: {e}"))?;
-                    let (ns, p) = id.split_once(':').ok_or("invalid damage identifier")?;
+                        match horizon_world::damage_source::Definition::from_json(&id, &bytes) {
+                            Ok(definition) => definition,
+                            Err(e) => {
+                                pack_refusals.push(format!("damage type {id}: {e}"));
+                                continue;
+                            }
+                        };
+                    let Some((ns, p)) = id.split_once(':') else {
+                        pack_refusals.push(format!("damage type {id}: invalid damage identifier"));
+                        continue;
+                    };
                     decoded.push((
                         (ns.into(), p.into()),
                         definition.to_nbt(),
@@ -2102,6 +2121,10 @@ mod tests {
                 ],
             ),
             (
+                "damage_type/test:bad_damage".to_owned(),
+                vec![b"{".to_vec()],
+            ),
+            (
                 "banner_pattern/test:no_key".to_owned(),
                 vec![br#"{"asset_id":"test:no_key"}"#.to_vec()],
             ),
@@ -2117,6 +2140,7 @@ mod tests {
         for expected in [
             "painting_variant test:bad_json",
             "painting_variant test:bad_size",
+            "damage type test:bad_damage",
             "instrument test:no_desc",
             "banner_pattern test:no_key",
         ] {
