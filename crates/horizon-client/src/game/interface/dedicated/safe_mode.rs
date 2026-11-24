@@ -2,6 +2,7 @@
 //! that loaded is saved (`access.saveDataTag`), as `MinecraftServer.configurePackRepository`'s
 //! safe-mode branch makes it.
 use super::{Game, Result, log_from};
+use crate::game::pack_finders;
 use std::path::{Path, PathBuf};
 
 /// The world's pack selection while a safe-mode load runs. Dropped before `keep`, the load
@@ -20,12 +21,8 @@ impl Game<'_> {
             "WARN",
             "Safe mode active, only vanilla datapack will be loaded",
         );
-        let additional = crate::game::pack_finders::data_packs(&self.mods);
-        let packs = crate::game::pack_finders::data_repository(
-            world,
-            &self.options.resources,
-            &additional,
-        );
+        let additional = pack_finders::data_packs(&self.mods);
+        let packs = pack_finders::data_repository(world, &self.options.resources, &additional);
         let before = horizon_client::datapack::select_safe_mode(world, &packs)?;
         Ok(SafeMode {
             world: world.to_owned(),
