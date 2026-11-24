@@ -6,7 +6,9 @@
 use crate::game::{
     Audio, Game, Options, Progress, Settings, execution_role::ExecutionRole, load_resources,
 };
-use horizon_client::{containers::BlockEntity, mobs::Mob, motion::PlayerMotion, particles::ParticleType};
+use horizon_client::{
+    containers::BlockEntity, mobs::Mob, motion::PlayerMotion, particles::ParticleType,
+};
 use horizon_core::geometry::Vec3;
 
 const ME: [i32; 4] = [1, 2, 3, 4];
@@ -58,8 +60,12 @@ fn an_activated_vault_streams_towards_every_tracked_connected_player_in_range() 
         remote
             .level_players
             .insert(id, horizon_client::lan::playerdata::ints_uuid(uuid));
-        game.mobs
-            .push(Mob::new(id as u32, kind.clone(), Vec3::new(x, 64.0, 0.5), 0.0));
+        game.mobs.push(Mob::new(
+            id as u32,
+            kind.clone(),
+            Vec3::new(x, 64.0, 0.5),
+            0.0,
+        ));
     }
     let mut vault = BlockEntity::Vault(Box::default());
     if let BlockEntity::Vault(v) = &mut vault {
