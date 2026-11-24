@@ -563,8 +563,8 @@ impl Launcher {
         if p.source != SourceId::Horizon {
             self.mods_ensure_details(&p);
         }
-        let details_failed = p.source != SourceId::Horizon
-            && self.mods.browse.details_failed(p.source, &p.id);
+        let details_failed =
+            p.source != SourceId::Horizon && self.mods.browse.details_failed(p.source, &p.id);
         let deps = if p.source == SourceId::Horizon {
             browser::horizon::project_dependencies(&p.id)
         } else {

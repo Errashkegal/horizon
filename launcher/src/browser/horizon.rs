@@ -944,11 +944,14 @@ impl<'a> InstallPlanner<'a> {
             .insert(p.id.clone(), (v.version.as_str(), v.file.sha256.as_str()));
         let expected_checksum = format!("SHA-256:{}", v.file.sha256);
         if dependency
-            && self.installed.find(SourceId::Horizon, &p.id).is_some_and(|e| {
-                !installed::file_missing(self.home, e)
-                    && e.version == v.version
-                    && (v.file.sha256.is_empty() || e.checksum == expected_checksum)
-            })
+            && self
+                .installed
+                .find(SourceId::Horizon, &p.id)
+                .is_some_and(|e| {
+                    !installed::file_missing(self.home, e)
+                        && e.version == v.version
+                        && (v.file.sha256.is_empty() || e.checksum == expected_checksum)
+                })
         {
             return Ok(());
         }

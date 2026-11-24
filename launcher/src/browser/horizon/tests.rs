@@ -1594,7 +1594,10 @@ fn plan_install_resolves_transitively_skips_installed_handles_cycles_and_enforce
     let core_file = home.join("horizon-mods/core.hmod");
     fs::create_dir_all(core_file.parent().unwrap()).unwrap();
     fs::write(&core_file, b"ok").unwrap();
-    let core_sha = index.project("core").unwrap().versions[0].file.sha256.clone();
+    let core_sha = index.project("core").unwrap().versions[0]
+        .file
+        .sha256
+        .clone();
     let already = installed::Installed {
         entries: vec![installed::Entry {
             source: SourceId::Horizon,
