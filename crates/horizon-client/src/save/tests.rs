@@ -4275,6 +4275,42 @@ fn world_stem_compatibility_flags_unstable_and_customized_worlds() {
     let _ = fs::remove_dir_all(dir);
 }
 
+/// `MinecraftServer.configurePackRepository`: a world opens with the packs its level.dat
+/// `DataPacks` enables, in that order, then the new ones `Disabled` does not name; the built-in
+/// pack is off when `Disabled` names it and something else is on. A changed selection replaces
+/// the file's when the level is written again.
+#[test]
+fn level_dat_data_packs_select_the_worlds_packs() {
+    let dir = gen_world("level-dat-packs");
+    for name in ["a", "b", "c", "d"] {
+        let pack = dir.join("datapacks").join(name);
+        fs::create_dir_all(&pack).unwrap();
+        fs::write(pack.join("pack.mcmeta"), r#"{"pack":{"description":"fixture"}}"#).unwrap();
+    }
+    let ids = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect::<Vec<_>>();
+    let mut level = Level {
+        data_packs: Some((
+            ids(&["vanilla", "file/c", "file/a", "file/gone"]),
+            ids(&["file/b"]),
+        )),
+        ..Level::default()
+    };
+    level.write(&dir).unwrap();
+    let packs = crate::datapack::discover(&dir);
+    let saved = data_pack_selection(&dir);
+    let enabled = crate::datapack::enabled_ids(saved.as_ref(), &packs, &[]);
+    assert_eq!(enabled, ["file/c", "file/a", "file/d"]);
+    assert!(crate::datapack::vanilla_selected(saved.as_ref(), &enabled));
+    level.data_packs = Some((ids(&["file/d"]), ids(&["file/a", "file/b", "file/c", "vanilla"])));
+    level.write(&dir).unwrap();
+    let saved = data_pack_selection(&dir);
+    assert_eq!(saved, level.data_packs);
+    let enabled = crate::datapack::enabled_ids(saved.as_ref(), &packs, &[]);
+    assert_eq!(enabled, ["file/d"]);
+    assert!(!crate::datapack::vanilla_selected(saved.as_ref(), &enabled));
+    let _ = fs::remove_dir_all(dir);
+}
+
 /// `WorldOpenFlows.loadWorldStem`: the enabled data packs' level stems are the base of
 /// `WorldDimensions.bake`, replacing the saved one of their id.
 #[test]

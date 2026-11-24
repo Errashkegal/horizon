@@ -1,0 +1,2 @@
+# The world's data pack selection lives in level.dat's DataPacks (#20830); the load uses prepared data.
+horizon-client game::functions::tests::the_pack_selection_is_level_dats lib daily resources

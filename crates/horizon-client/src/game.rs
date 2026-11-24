@@ -6567,6 +6567,8 @@ impl Game<'_> {
         // The ride the player's file names, once the vehicle is in the world.
         self.pending_vehicle = level.root_vehicle;
         self.level = level;
+        // `WorldLoader`: the selection `configurePackRepository` made is the world data's.
+        self.record_pack_selection();
         self.check_mod_mismatch();
         self.world_adopted = true;
         // ServerRecipeBook.loadUntrusted: recipes the manager does not have are dropped.

@@ -226,14 +226,13 @@ impl WorldRequest {
             level.allow_commands = Some(o.commands(creative));
             o.write_world_gen(&save_root, level.seed)?;
             // The DataPackConfig the screen chose: the picked packs on,
-            // everything else disabled — the feature packs left out, and the
-            // world packs the Data Packs screen held back (`install` copies
-            // every pack of the folder, selected or not).
+            // everything else disabled — the built-in pack and the feature packs
+            // left out, and the world packs the Data Packs screen held back
+            // (`install` copies every pack of the folder, selected or not).
             let packs = horizon_client::datapack::feature_packs(&options.resources);
             level.data_packs = Some({
-                let mut disabled: Vec<String> = packs
-                    .iter()
-                    .map(|p| p.id.clone())
+                let mut disabled: Vec<String> = std::iter::once("vanilla".to_owned())
+                    .chain(packs.iter().map(|p| p.id.clone()))
                     .filter(|f| !o.data_packs.contains(f))
                     .collect();
                 if let Some(dir) = o.pack_dir.as_deref() {
@@ -623,7 +622,8 @@ pub(super) fn packed_biomes(
     additional: &[Arc<horizon_client::datapack::DataPack>],
 ) -> Arc<horizon_client::biome::Biomes> {
     let packs = super::pack_finders::data_repository(world_root, resources, additional);
-    let enabled = horizon_client::datapack::enabled_ids(world_root, &packs, enabled_features);
+    let saved = horizon_client::save::data_pack_selection(world_root);
+    let enabled = horizon_client::datapack::enabled_ids(saved.as_ref(), &packs, enabled_features);
     let enabled: Vec<_> = enabled
         .iter()
         .filter_map(|id| packs.iter().find(|p| &p.id == id))
@@ -709,7 +709,8 @@ fn worldgen_overrides_of(
     Vec<String>,
 ) {
     let packs = super::pack_finders::data_repository(world_root, resources, additional);
-    let enabled = horizon_client::datapack::enabled_ids(world_root, &packs, enabled_features);
+    let saved = horizon_client::save::data_pack_selection(world_root);
+    let enabled = horizon_client::datapack::enabled_ids(saved.as_ref(), &packs, enabled_features);
     let enabled: Vec<_> = enabled
         .iter()
         .filter_map(|id| packs.iter().find(|p| &p.id == id))
@@ -730,7 +731,9 @@ pub(super) fn level_shapes(
     let enabled_features = horizon_client::save::Level::read(world_root)
         .map(|l| l.enabled_features)
         .unwrap_or_default();
-    let enabled = horizon_client::datapack::enabled_ids(world_root, &packs, &enabled_features);
+    let saved = horizon_client::save::data_pack_selection(world_root);
+    let enabled =
+        horizon_client::datapack::enabled_ids(saved.as_ref(), &packs, &enabled_features);
     let enabled: Vec<_> = enabled
         .iter()
         .filter_map(|id| packs.iter().find(|p| &p.id == id))

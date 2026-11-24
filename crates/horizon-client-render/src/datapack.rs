@@ -442,13 +442,12 @@ pub fn folder_stamp(dir: &Path) -> Vec<(String, Option<std::time::SystemTime>)> 
 }
 /// Create World's packs into the new world before it opens
 /// (`copyTempDataPackDirToNewWorld`): every pack of `dir` goes to
-/// `<world>/datapacks`, and `datapacks.json` enables those `selected`
-/// (lowest priority first) and disables the rest.
-pub fn install(dir: &Path, world: &Path, selected: &[String]) -> Result<(), String> {
+/// `<world>/datapacks`. Which of them are on is the world's level.dat
+/// `DataPacks` (`WorldDataConfiguration.dataPacks`), written with the level.
+pub fn install(dir: &Path, world: &Path) -> Result<(), String> {
     let err = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
     let target = world.join("datapacks");
     std::fs::create_dir_all(&target).map_err(|e| err(&target, e))?;
-    let mut disabled = Vec::new();
     for pack in crate::packs::folder(dir, horizon_core::version::DATA_PACK_FORMAT) {
         let from = match &pack.source {
             crate::packs::Source::Dir(from) | crate::packs::Source::Zip(from) => from,
@@ -460,35 +459,57 @@ pub fn install(dir: &Path, world: &Path, selected: &[String]) -> Result<(), Stri
             }
         };
         copy(from, &target.join(pack.id.trim_start_matches("file/")))?;
-        if !selected.contains(&pack.id) {
-            disabled.push(pack.id);
-        }
     }
-    if !selected.iter().any(|id| id == "vanilla") {
-        disabled.push("vanilla".into());
-    }
-    let json = serde_json::json!({ "enabled": selected, "disabled": disabled });
-    let file = world.join("datapacks.json");
-    std::fs::write(&file, json.to_string()).map_err(|e| err(&file, e))
+    Ok(())
+}
+/// A world's data pack selection, `DataPackConfig`: the enabled pack ids,
+/// lowest priority first, and the disabled ones.
+pub type Selection = (Vec<String>, Vec<String>);
+/// The file older Horizon builds kept a world's selection in, instead of
+/// level.dat's `DataPacks`.
+pub const LEGACY_SELECTION_FILE: &str = "datapacks.json";
+/// The selection an older Horizon build saved in `<world>/datapacks.json`
+/// (`{"enabled": [...], "disabled": [...]}`), `None` without one. It stands
+/// for level.dat's `DataPacks` until the world is saved again, which writes
+/// the selection to level.dat and removes the file.
+pub fn legacy_selection(world: &Path) -> Option<Selection> {
+    let saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(world.join(LEGACY_SELECTION_FILE)).ok()?).ok()?;
+    let list = |key: &str| -> Vec<String> {
+        saved[key]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|s| s.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    Some((list("enabled"), list("disabled")))
+}
+/// Whether `MinecraftServer.configurePackRepository` selects the built-in
+/// `vanilla` pack for the `saved` selection, when `enabled` are the other
+/// packs it selects: the selection lists it as enabled, or does not list it
+/// as disabled (a built-in pack is added automatically), or nothing else is
+/// selected ("No datapacks selected, forcing vanilla").
+pub fn vanilla_selected(saved: Option<&Selection>, enabled: &[String]) -> bool {
+    saved.is_none_or(|(on, off)| {
+        on.iter().any(|id| id == "vanilla") || !off.iter().any(|id| id == "vanilla")
+    }) || enabled.is_empty()
 }
 /// Re-Create World's packs from a saved world: a new folder holding a copy of
 /// its `datapacks` (`CreateWorldScreen.createTempDataPackDirFromExistingWorld`; `None` when the
-/// world has none), and the selection its `datapacks.json` makes, lowest
+/// world has none), and the selection its `saved` one (level.dat's `DataPacks`) makes, lowest
 /// priority first (`WorldOpenFlows.recreateWorldData` keeps the world's `DataConfiguration`).
 /// The built-in pack is selected unless the world turned it off.
-pub fn for_recreate(world: &Path) -> (Option<PathBuf>, Vec<String>) {
+pub fn for_recreate(world: &Path, saved: Option<&Selection>) -> (Option<PathBuf>, Vec<String>) {
     let packs = discover(world);
     // No flags here: the recreated world keeps the original's
     // `enabled_features`, and the flag-aware load re-adds the feature packs
     // it asks for (`for_recreate`'s selection only seeds the new world's
-    // `datapacks.json`).
-    let mut selected = enabled_ids(world, &packs, &[]);
-    let vanilla_off = std::fs::read(world.join("datapacks.json"))
-        .ok()
-        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
-        .and_then(|v| v["disabled"].as_array().cloned())
-        .is_some_and(|a| a.iter().any(|id| id.as_str() == Some("vanilla")));
-    if !vanilla_off {
+    // `DataPacks`).
+    let mut selected = enabled_ids(saved, &packs, &[]);
+    if vanilla_selected(saved, &selected) {
         selected.insert(0, "vanilla".into());
     }
     if packs.is_empty() {
@@ -1308,9 +1329,13 @@ fn features_enabled(pack: &DataPack, enabled_features: &[String]) -> bool {
         .all(|f| enabled_features.iter().any(|e| e == f))
 }
 
-/// The ids of `packs` (a world's, from `discover`) that are enabled, lowest
-/// priority first: those `<world>/datapacks.json` lists as enabled, in its
-/// order, then every pack it lists neither way, in name order.
+/// `MinecraftServer.configurePackRepository`: the ids of `packs` (a world's,
+/// from `discover`) that are enabled, lowest priority first: those the
+/// world's `saved` selection (level.dat's `DataPacks`, or an older Horizon's
+/// `datapacks.json`) lists as enabled, in its order ("Missing data pack" for
+/// the rest), then every world pack it lists neither way, in name order
+/// ("Found new data pack {}, loading it automatically"). The built-in
+/// `vanilla` pack is not among `packs`: [`vanilla_selected`] says whether it is on.
 ///
 /// `enabled_features` are the world's feature flags
 /// (`WorldDataConfiguration.enabledFeatures`): a pack a pack file selected
@@ -1318,32 +1343,21 @@ fn features_enabled(pack: &DataPack, enabled_features: &[String]) -> bool {
 /// (`MinecraftServer.configurePackRepository`), and a feature pack whose
 /// features the world enables is forced on however the world's selection
 /// feels about it (`MinecraftServer.enableForcedFeaturePacks`).
-pub fn enabled_ids(world: &Path, packs: &[DataPack], enabled_features: &[String]) -> Vec<String> {
-    let saved: Option<serde_json::Value> = std::fs::read(world.join("datapacks.json"))
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok());
-    let list = |key: &str| -> Vec<String> {
-        saved
-            .as_ref()
-            .and_then(|v| v[key].as_array())
-            .map(|a| {
-                a.iter()
-                    .filter_map(|s| s.as_str().map(str::to_owned))
-                    .collect()
-            })
-            .unwrap_or_default()
-    };
-    let disabled = list("disabled");
-    let mut enabled: Vec<String> = list("enabled")
-        .into_iter()
-        .filter(|id| packs.iter().any(|p| &p.id == id))
-        .filter(|id| {
-            packs
-                .iter()
-                .find(|p| &p.id == id)
-                .is_none_or(|p| features_enabled(p, enabled_features))
-        })
-        .collect();
+pub fn enabled_ids(
+    saved: Option<&Selection>,
+    packs: &[DataPack],
+    enabled_features: &[String],
+) -> Vec<String> {
+    let (listed, disabled) = saved.map_or((&[][..], &[][..]), |(on, off)| (&on[..], &off[..]));
+    let mut enabled: Vec<String> = Vec::new();
+    for id in listed {
+        let Some(pack) = packs.iter().find(|p| &p.id == id) else {
+            continue;
+        };
+        if features_enabled(pack, enabled_features) && !enabled.contains(id) {
+            enabled.push(id.clone());
+        }
+    }
     for p in packs {
         // A pack nobody mentions comes on (`PackRepository.reload` selects
         // every new pack), but a feature pack stays off until the world
@@ -1948,7 +1962,7 @@ mod tests {
         )
         .unwrap();
         let packs = discover(&dir);
-        let enabled = enabled_ids(&dir, &packs, &[]);
+        let enabled = enabled_ids(legacy_selection(&dir).as_ref(), &packs, &[]);
         assert_eq!(enabled, ["file/b", "file/a"]);
         let enabled: Vec<&DataPack> = enabled
             .iter()
@@ -2641,17 +2655,10 @@ mod tests {
                 Compat::Compatible
             ]
         );
-        let selected = ["vanilla", "file/old.zip", "file/fns"].map(String::from);
-        install(&dir, &world, &selected).unwrap();
+        install(&dir, &world).unwrap();
         let packs = discover(&world);
         let ids: Vec<&str> = packs.iter().map(|p| p.id.as_str()).collect();
         assert_eq!(ids, ["file/fns", "file/off", "file/old.zip"]);
-        let saved: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(world.join("datapacks.json")).unwrap()).unwrap();
-        assert_eq!(
-            saved,
-            serde_json::json!({"enabled": selected, "disabled": ["file/off"]})
-        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
