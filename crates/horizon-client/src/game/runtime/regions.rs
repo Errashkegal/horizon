@@ -3783,18 +3783,22 @@ pub(super) mod tests {
                     "{line} stays in its region"
                 );
             }
-            // A command that merely starts like one, or names a block or an area, brings every region home.
+            // Every other typed command stays in its region too: one that names a block or an area is sent from
+            // there to the game that owns it (game/administration/commands/region_scatter.rs).
             for line in [
-                "timer",
                 "execute as @a run time set day",
                 "setblock 1 2 3 stone",
                 "fill 0 0 0 1 1 1 stone",
             ] {
                 assert!(
-                    !hub.region_handles(&typed(line)),
-                    "{line} lands the regions"
+                    hub.region_handles(&typed(line)),
+                    "{line} stays in its region"
                 );
             }
+            // Changing the difficulty is the whole level's, so it brings every region home.
+            assert!(!hub.region_handles(&Serverbound::ChangeDifficulty(
+                horizon_protocol::packets::play::ChangeDifficultyRequest { difficulty: 2 }
+            )));
         });
     }
 
