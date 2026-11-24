@@ -82,6 +82,7 @@ fn a_pearl_feels_the_water_its_box_touches() {
         others: &[],
         dragon: None,
         leash_boats: &[],
+        armor_stands: &[],
         who_lookup: None,
         foreign: None,
         others_grid: None,

@@ -1229,6 +1229,7 @@ pub fn main() -> horizon_client::Result<()> {
                     live_mobs: None,
                     dragon: None,
                     leash_boats: &[],
+                    armor_stands: &[],
                     who_lookup: None,
                     foreign: None,
                     others_grid: $grid,

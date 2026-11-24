@@ -3337,6 +3337,10 @@ pub struct MobWorld<'a> {
     pub dragon: Option<(u32, TargetInfo)>,
     /// The boats and rafts a lead can hang on (`Holder::Boat`): id and state.
     pub leash_boats: &'a [(u32, leash::HolderState)],
+    /// The boxes of the level's armor stands anyone can see
+    /// (`ArmorStand.canBeSeenByAnyone`), which a `getEntitiesOfClass(LivingEntity.class, ...)`
+    /// scan finds besides the mobs and players.
+    pub armor_stands: &'a [horizon_core::geometry::Aabb],
     /// `others` by position, when the caller keeps one (the mob ticks).
     pub others_grid: Option<&'a seen_grid::SeenGrid>,
     /// Where each id stands in `others`, when the caller keeps one.

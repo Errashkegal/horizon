@@ -411,6 +411,7 @@ mod tests {
             others: &[],
             dragon: None,
             leash_boats: &[],
+            armor_stands: &[],
             who_lookup: None,
             foreign: None,
             others_grid: None,
