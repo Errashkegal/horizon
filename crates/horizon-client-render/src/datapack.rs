@@ -1811,7 +1811,8 @@ mod tests {
         let blocked = root.join("blocked");
         std::fs::write(&blocked, "").unwrap();
         let validator = crate::packs::DirectoryValidator::default();
-        let failed = crate::packs::import_dropped(&[pack.clone()], &blocked, &validator);
+        let failed =
+            crate::packs::import_dropped(std::slice::from_ref(&pack), &blocked, &validator);
         assert!(failed.copied && failed.copy_failed);
         let dir = root.join("packs");
         let copied = crate::packs::import_dropped(&[pack], &dir, &validator);

@@ -361,7 +361,11 @@ mod tests {
         // A socket is neither a file nor a folder: the copy stops there.
         let _socket = std::os::unix::net::UnixListener::bind(pack.join("socket")).unwrap();
         let dir = root.join("resourcepacks");
-        let outcome = import_dropped(&[pack.clone()], &dir, &DirectoryValidator::default());
+        let outcome = import_dropped(
+            std::slice::from_ref(&pack),
+            &dir,
+            &DirectoryValidator::default(),
+        );
         assert!(outcome.copied && outcome.copy_failed);
         assert!(!dir.join("Pack").exists());
         assert!(pack.join("pack.mcmeta").exists());
