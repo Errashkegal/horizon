@@ -1549,7 +1549,9 @@ impl Game<'_> {
                     self.autosave_failures += 1;
                     // The first failure and then one a minute: a cause that lasts doesn't fill the log.
                     if self.autosave_failures == 1
-                        || self.autosave_failures % (60 * 20 / AUTOSAVE_RETRY_TICKS) == 0
+                        || self
+                            .autosave_failures
+                            .is_multiple_of(60 * 20 / AUTOSAVE_RETRY_TICKS)
                     {
                         log::error!(
                             "the autosave failed ({} in a row), tried again in {AUTOSAVE_RETRY_TICKS} ticks: {e}",

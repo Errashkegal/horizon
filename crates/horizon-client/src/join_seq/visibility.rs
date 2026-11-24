@@ -90,7 +90,9 @@ pub fn pass_report(owner: Option<&PassOwner>) -> (usize, Vec<String>) {
     if !tracing() {
         return (count(), Vec::new());
     }
-    let sites = SITES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let sites = SITES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let named = sites
         .values()
         .filter(|(k, _)| *k == key)
@@ -146,7 +148,9 @@ impl PassLease {
         );
         let key = owner.as_ref().map_or(0, |o| Arc::as_ptr(o) as usize);
         // Counted with its place under one lock: `pass_report` never sees the one without the other.
-        let mut sites = SITES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut sites = SITES
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         sites.insert(id, (key, site));
         count(&owner);
         drop(sites);
@@ -158,9 +162,11 @@ impl PassLease {
 }
 impl Drop for PassLease {
     fn drop(&mut self) {
-        let sites = self
-            .site
-            .map(|_| SITES.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+        let sites = self.site.map(|_| {
+            SITES
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        });
         PASSES.fetch_sub(1, Ordering::Relaxed);
         match &self.owner {
             Some(o) => o.fetch_sub(1, Ordering::Relaxed),
@@ -354,7 +360,10 @@ mod tests {
         }
         stop.store(true, Ordering::Relaxed);
         taker.join().unwrap();
-        assert!(samples > 0 && taken.load(Ordering::Relaxed) >= 300, "the taker took too few passes");
+        assert!(
+            samples > 0 && taken.load(Ordering::Relaxed) >= 300,
+            "the taker took too few passes"
+        );
         assert!(seen > 0, "the taker's passes were never seen");
         assert_eq!(pass_report(None).0, 0);
         assert_eq!(region.outstanding(), 0);
