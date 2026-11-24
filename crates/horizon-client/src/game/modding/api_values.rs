@@ -549,6 +549,7 @@ pub(crate) fn stacked_on_other(
     let Ok(mut carried) = event.carried.0.try_into_api() else {
         return;
     };
+    let original_carried = event.carried.0.clone();
     let mut candidate_canceled = *canceled;
     let mut cancellation_result = event.cancellation_result;
     let mut admitted = None;
@@ -588,7 +589,12 @@ pub(crate) fn stacked_on_other(
             .map(|stack| stack.try_into_engine(slot.engine.items()))
             .transpose()
         {
-            Ok(value) => {
+            Ok(mut value) => {
+                if value != original_carried
+                    && let Some(ref mut stack) = value
+                {
+                    slot.engine.finish_carried(stack);
+                }
                 admitted = Some(value);
                 true
             }

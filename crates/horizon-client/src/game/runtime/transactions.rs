@@ -161,6 +161,10 @@ pub(super) struct Level {
     /// The entities taken for a transfer whose arrival is not adopted yet, by source id, each
     /// with the slot its arrival reads an abort's way back from.
     in_flight: HashMap<u32, entities::ArrivalRollback>,
+    /// `self.maps.last_id` before this transaction reserved its first map ID.
+    map_last_id: Option<Option<i32>>,
+    /// Map IDs added to `self.maps.data` during this transaction (removed on rollback).
+    added_maps: Vec<i32>,
 }
 
 /// A slot's stack before a transaction first wrote it, and the generation of the block entity
@@ -547,6 +551,10 @@ impl Game<'_> {
                 for (chunk, mark) in level.chunk_marks {
                     outer.chunk_marks.entry(chunk).or_insert(mark);
                 }
+                if outer.map_last_id.is_none() {
+                    outer.map_last_id = level.map_last_id;
+                }
+                outer.added_maps.extend(level.added_maps);
                 outer.after.extend(level.after);
                 // The nearest enclosing transaction of this level takes its entities back; a
                 // parent in another level can't, and with none in this level they are told now.
@@ -932,6 +940,34 @@ impl Game<'_> {
     pub(super) fn defer_effect(&mut self, effect: DeferredEffect) {
         self.after_commit(After::Effect(effect));
     }
+    /// Runs `MapItem.onCraftedPostProcess` on `stack` inside the active transaction, reserving
+    /// any derived map ID transactionally so an aborted hand-out does not burn a map ID or leave
+    /// orphan map data behind. Returns true when `map_post_processing` was applied.
+    pub(super) fn process_crafted_map_in_transaction(&mut self, stack: &mut ItemStack) -> bool {
+        if &*stack.item != "minecraft:filled_map" {
+            return false;
+        }
+        let Some(post) = stack.data().and_then(|d| d.map_post_processing) else {
+            return false;
+        };
+        stack.data_mut().map_post_processing = None;
+        if let Some(source_id) = stack.data().and_then(|d| d.map_id)
+            && let Some(data) = self
+                .map(source_id)
+                .map(|m| if post == 1 { m.scaled() } else { m.locked_copy() })
+        {
+            if let Some(level) = self.transactions.last_mut() {
+                level.map_last_id.get_or_insert(self.maps.last_id);
+            }
+            let new_id = self.new_map_id(data);
+            if let Some(level) = self.transactions.last_mut() {
+                level.added_maps.push(new_id);
+            }
+            stack.data_mut().map_id = Some(new_id);
+        }
+        stack.tidy();
+        true
+    }
     /// `after_commit` for a caller holding only `&self`: inside a transaction it is staged
     /// with the innermost one, so an abort drops it; with none open it comes back for the
     /// caller to queue.
@@ -1111,6 +1147,12 @@ impl Game<'_> {
         self.scratch_roll_back(std::mem::take(&mut level.scratch_kept));
         // Discard deferred effects before undoing tentative action storage.
         level.after.clear();
+        for id in std::mem::take(&mut level.added_maps) {
+            self.maps.data.remove(&id);
+        }
+        if let Some(last_id) = level.map_last_id.take() {
+            self.maps.last_id = last_id;
+        }
         // Each mob's equipment goes back as it was, and the attribute map is
         // made over it again (arismoko/horizon#932).
         let equipment = std::mem::take(&mut level.equipment);
