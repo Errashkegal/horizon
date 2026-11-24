@@ -31,3 +31,4 @@ pub use world::types::*;
 pub(crate) mod built;
 
 pub(crate) use runtime::{listening, receives_cancelled};
+pub(crate) use world::phase::contain_listener_refusal;
