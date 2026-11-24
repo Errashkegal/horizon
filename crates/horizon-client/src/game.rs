@@ -2053,6 +2053,9 @@ struct Game<'a> {
     adv_ui: advancements_screen::AdvUi,
     /// The Server Links screens' state (game/network/server_links.rs).
     links_ui: server_links::LinksUi,
+    /// The report and bug report link an exception left for the disconnect screen
+    /// (`DisconnectionDetails`, game/network/server_links.rs).
+    disconnect_details: Option<server_links::DisconnectDetails>,
     camera_type: horizon_client::camera::CameraType,
     requested_camera_type: std::cell::Cell<Option<horizon_client::camera::CameraType>>,
     fangs: fangs::FangState,
@@ -11708,6 +11711,7 @@ impl<'a> Game<'a> {
             stats_ui: Default::default(),
             adv_ui: Default::default(),
             links_ui: Default::default(),
+            disconnect_details: None,
             camera_type: Default::default(),
             requested_camera_type: Default::default(),
             fangs: Default::default(),

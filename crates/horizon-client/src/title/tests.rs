@@ -2852,6 +2852,8 @@ fn the_multiplayer_screens_have_their_own_ids() {
             retry: None,
             lines: std::cell::Cell::new(1),
             to_title: false,
+            report: None,
+            bug_report: None,
         }
         .id(),
         "disconnected"
