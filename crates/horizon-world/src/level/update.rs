@@ -230,9 +230,14 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
     pub fn emit(&mut self, event: LevelEvent) {
         self.level.emit(event);
     }
-    /// `TntBlock.prime` without a source: `new PrimedTnt` draws its push angle
-    /// from the level random, then the primed sound and `prime_fuse` event.
-    pub fn prime_tnt(&mut self, pos: BlockPos) {
+    /// `TntBlock.prime` without a source: false on a client or with the
+    /// `tnt_explodes` rule off, before anything is drawn or emitted. Else
+    /// `new PrimedTnt` draws its push angle from the level random, then the
+    /// primed sound and `prime_fuse` event, and it answers true.
+    pub fn prime_tnt(&mut self, pos: BlockPos) -> bool {
+        if self.level.is_client_side() || !self.level.game_rules().tnt_explodes {
+            return false;
+        }
         let rot = self.random().next_double() * f64::from(std::f32::consts::TAU);
         self.emit(LevelEvent::PrimeTnt { pos, rot });
         self.sound(
@@ -242,6 +247,7 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
             1.0,
         );
         self.game_event(pos, "minecraft:prime_fuse");
+        true
     }
     pub fn level_event(&mut self, id: i32, pos: BlockPos, data: i32) {
         self.level_event_from(None, id, pos, data);

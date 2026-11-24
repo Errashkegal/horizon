@@ -315,6 +315,8 @@ pub struct GameRules {
     /// `fire_spread_radius_around_player`: -1 spreads everywhere.
     pub fire_spread_radius_around_player: i32,
     pub spread_vines: bool,
+    /// `tnt_explodes`: off, `TntBlock.prime` lights no fuse.
+    pub tnt_explodes: bool,
 }
 impl Default for GameRules {
     fn default() -> Self {
@@ -329,6 +331,7 @@ impl Default for GameRules {
             spawn_monsters: true,
             fire_spread_radius_around_player: 128,
             spread_vines: true,
+            tnt_explodes: true,
         }
     }
 }
@@ -409,7 +412,8 @@ pub enum LevelEvent {
     },
     /// `TntBlock.prime`: spawn primed TNT pushed along `rot` (radians, drawn
     /// from the level random by `new PrimedTnt`). The primed sound and game
-    /// event follow as their own events; the caller removes the block.
+    /// event follow as their own events. Only a prime that succeeded is
+    /// announced; each caller removes the block as vanilla's does.
     PrimeTnt { pos: BlockPos, rot: f64 },
     /// Block-entity or entity side effects the caller implements: `"dispense"`
     /// (dispenser/dropper/crafter scheduled tick), `"brushable"` (a suspicious
