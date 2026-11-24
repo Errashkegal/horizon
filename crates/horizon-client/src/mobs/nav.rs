@@ -146,7 +146,12 @@ fn comfortable_fall_distance(f: f32) -> i32 {
     (f + 3.0).floor() as i32
 }
 impl Mob {
-    pub fn path_mob(&self) -> PathMob {
+    /// The body the pathfinder plans for, with `LivingEntity.maxUpStep` from
+    /// the mob's own attribute map (`catalog`'s, as [`Mob::max_up_step`]).
+    pub fn path_mob(
+        &self,
+        catalog: &std::sync::Arc<horizon_world::attributes::entity::Catalog>,
+    ) -> PathMob {
         if let Some(redirect) = &self.ai.navigation_redirect {
             return redirect.body.clone();
         }
@@ -156,7 +161,7 @@ impl Mob {
             height: self.height(),
             on_ground: self.on_ground,
             in_water: self.fluids.in_water,
-            max_up_step: self.kind.step_height as f32,
+            max_up_step: self.max_up_step(catalog),
             max_fall_distance: self.max_fall_distance(),
             malus: self.ai.malus,
             can_float: self.ai.nav.can_float,
@@ -332,7 +337,7 @@ impl Mob {
         {
             return Some(path.clone());
         }
-        let pm = self.path_mob();
+        let pm = self.path_mob(w.attributes);
         let max_visited =
             (self.ai.nav.max_visited_nodes as f32 * self.ai.nav.max_visited_multiplier) as i32;
         let finder = Finder::new(w, &pm, self.ai.nav.evaluator());
@@ -460,7 +465,7 @@ impl Mob {
         if path.nodes.is_empty() {
             return;
         }
-        let body = self.path_mob();
+        let body = self.path_mob(w.attributes);
         let finder = Finder::new(w, &body, self.ai.nav.evaluator());
         for node in &mut path.nodes {
             node.kind = finder.path_type_at(node.x, node.y, node.z);
