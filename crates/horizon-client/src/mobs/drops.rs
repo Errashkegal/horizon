@@ -1263,6 +1263,18 @@ mod slot_tests {
         assert!(!helmet(&out), "no timer, no equipment: {out:?}");
     }
 
+    /// The first chance a wolf stores (a helmet's guaranteed drop) keeps the 2.0 its worn body
+    /// armour had from `Equippable`, and leaves an empty slot at the default.
+    #[test]
+    fn storing_one_chance_keeps_the_worn_body_armours_guaranteed_drop() {
+        let mut wolf = mob("minecraft:wolf", Species::Wolf);
+        wolf.extra.set_body(Some("minecraft:wolf_armor".into()));
+        crate::mobs::finalize::set_drop_chance(&mut wolf, horizon_items::equipment::HEAD, 2.0);
+        assert_eq!(drop_chance(&wolf, "head"), 2.0);
+        assert_eq!(drop_chance(&wolf, "body"), 2.0);
+        assert_eq!(drop_chance(&wolf, "saddle"), DEFAULT_DROP_CHANCE);
+    }
+
     #[test]
     fn preserved_equipment_drops_when_chance_exceeds_one() {
         let mut m = mob("minecraft:zombie", Species::Zombie);
