@@ -28,3 +28,6 @@ impl CatLevel for Game<'_> {
 #[cfg(test)]
 #[path = "tests/cat_spawner_tests.rs"]
 mod cat_spawner_tests;
+#[cfg(test)]
+#[path = "tests/pack_variant_tests.rs"]
+mod pack_variant_tests;

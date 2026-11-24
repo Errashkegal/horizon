@@ -132,13 +132,21 @@ impl Game<'_> {
     pub(super) fn finalize_halloween(&self) -> bool {
         finalize::is_halloween()
     }
+    /// The world's variant registries (its packs' over the game's own), or the
+    /// game's when no world tables are loaded.
+    pub(in crate::game) fn spawn_registries(&self) -> &horizon_client::mobs::finalize::SpawnRegistries {
+        match &self.world_tables {
+            Some(tables) => &tables.spawn_registries,
+            None => self.res.spawn_registries(),
+        }
+    }
     /// The tables a finalizeSpawn `Ctx` borrows: the variant registries, the
     /// enchantments and items its gear rolls need, and `EntityTypes.CAMEL_HUSK`'s
     /// dimensions if the table has the type.
     pub(super) fn finalize_spawn_data(&self) -> finalize::SpawnData<'_> {
         let game = self;
         finalize::SpawnData {
-            registries: game.res.spawn_registries(),
+            registries: game.spawn_registries(),
             enchantments: &world_stations!(game).enchantments,
             items: world_items!(game),
             camel_husk_size: game

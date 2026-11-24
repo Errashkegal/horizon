@@ -27,7 +27,7 @@ use crate::{enchant::Enchantments, items::Items};
 use horizon_core::equipment_slot::EquipmentSlot;
 use horizon_core::{geometry::Aabb, random::RandomSource};
 use serde_json::Value;
-use std::{fs, path::Path, sync::Arc};
+use std::{path::Path, sync::Arc};
 
 /// What a level's finalizeSpawn event decided for a mob another mob's
 /// finalizeSpawn created: the rider is dropped, added without its own rolls,
@@ -158,27 +158,18 @@ pub struct VariantRegistry {
     selectors: Vec<(usize, Option<Condition>, i32)>,
 }
 impl VariantRegistry {
-    fn load(dir: &Path, structure_tags: &dyn Fn(&str) -> Vec<String>) -> Self {
-        let mut names: Vec<String> = fs::read_dir(dir)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter_map(|e| {
-                e.file_name()
-                    .to_str()
-                    .and_then(|n| n.strip_suffix(".json"))
-                    .map(str::to_owned)
-            })
+    /// One registry's entries (`pack_variants::entries`: id and file, in
+    /// registration order) with their `spawn_conditions`.
+    fn from_entries(
+        entries: &[(String, Value)],
+        structure_tags: &dyn Fn(&str) -> Vec<String>,
+    ) -> Self {
+        let names = entries
+            .iter()
+            .map(|(id, _)| super::pack_variants::short(id).to_owned())
             .collect();
-        names.sort();
         let mut selectors = Vec::new();
-        for (i, name) in names.iter().enumerate() {
-            let Ok(bytes) = fs::read(dir.join(format!("{name}.json"))) else {
-                continue;
-            };
-            let Ok(v) = serde_json::from_slice::<Value>(&bytes) else {
-                continue;
-            };
+        for (i, (_, v)) in entries.iter().enumerate() {
             for s in v["spawn_conditions"].as_array().into_iter().flatten() {
                 let priority = s["priority"].as_i64().unwrap_or(0) as i32;
                 let c = &s["condition"];
@@ -285,28 +276,77 @@ pub struct SpawnRegistries {
     pub chicken_sound: VariantRegistry,
     pub cat_sound: VariantRegistry,
     pub wolf_sound: VariantRegistry,
+    /// The sound variant registries with the sound sets packs and mods give
+    /// ([`SpawnRegistries::install_sounds`]).
+    sound_sets: Vec<(&'static str, super::pack_variants::SoundRegistry)>,
 }
 impl SpawnRegistries {
-    /// Loads the variant registries from a resources directory
-    /// (`data/minecraft/<registry>/`).
+    /// The variant registries of a resources directory alone (every namespace
+    /// of `data/<ns>/<registry>/`), as a world without data packs has them.
     pub fn load(root: &Path) -> Self {
-        let data = root.join("data/minecraft");
+        let tags = crate::items::load_tags(
+            root,
+            "worldgen/structure",
+            &horizon_world::loot::PackOverlay::NONE,
+        )
+        .unwrap_or_default();
+        Self::load_with(root, &horizon_world::loot::PackOverlay::NONE, &tags)
+    }
+    /// `RegistryDataLoader.WORLDGEN_REGISTRIES`' variant registries of a world:
+    /// the resource root's entries with the world's packs' over them (a pack's
+    /// entry is added, and the same id in a higher pack replaces the game's).
+    /// `structure_tags` are the world's structure tags, which a `structure`
+    /// spawn condition's `#tag` names. Each entry beyond the game's own gets
+    /// the index its mobs keep (`pack_variants::add`).
+    pub fn load_with(
+        root: &Path,
+        overlay: &horizon_world::loot::PackOverlay,
+        structure_tags: &std::collections::HashMap<String, std::collections::HashSet<String>>,
+    ) -> Self {
         let structure_tag = |tag: &str| -> Vec<String> {
-            let path = tag.strip_prefix("minecraft:").unwrap_or(tag);
-            let file = data.join(format!("tags/worldgen/structure/{path}.json"));
-            let Ok(bytes) = fs::read(file) else {
-                return Vec::new();
-            };
-            serde_json::from_slice::<Value>(&bytes)
-                .ok()
-                .and_then(|v| v["values"].as_array().cloned())
+            let id = super::pack_variants::qualified(tag);
+            let mut members: Vec<String> = structure_tags
+                .get(&id)
                 .into_iter()
                 .flatten()
-                .filter_map(|x| x.as_str().map(str::to_owned))
-                .collect()
+                .cloned()
+                .collect();
+            members.sort();
+            members
         };
-        let r = |name: &str| VariantRegistry::load(&data.join(name), &structure_tag);
-        Self {
+        let mut sound_sets = Vec::new();
+        let mut r = |dir: &'static str| {
+            let entries = super::pack_variants::entries(root, dir, overlay);
+            let packed: std::collections::HashSet<&str> =
+                overlay.kind(dir).map(|(id, _)| id).collect();
+            let mut sounds = std::collections::HashMap::new();
+            for (id, value) in &entries {
+                add_variant_entry(dir, id);
+                if dir.ends_with("_sound_variant")
+                    && (packed.contains(id.as_str()) || !id.starts_with("minecraft:"))
+                {
+                    sounds.insert(
+                        super::pack_variants::short(id).to_owned(),
+                        super::pack_variants::SoundSet::from_json(value),
+                    );
+                }
+            }
+            if dir.ends_with("_sound_variant") {
+                let names = entries
+                    .iter()
+                    .map(|(id, _)| super::pack_variants::short(id).to_owned())
+                    .collect();
+                sound_sets.push((
+                    dir,
+                    super::pack_variants::SoundRegistry {
+                        names,
+                        sets: sounds,
+                    },
+                ));
+            }
+            VariantRegistry::from_entries(&entries, &structure_tag)
+        };
+        let mut registries = Self {
             pig: r("pig_variant"),
             cow: r("cow_variant"),
             chicken: r("chicken_variant"),
@@ -319,6 +359,17 @@ impl SpawnRegistries {
             chicken_sound: r("chicken_sound_variant"),
             cat_sound: r("cat_sound_variant"),
             wolf_sound: r("wolf_sound_variant"),
+            sound_sets: Vec::new(),
+        };
+        registries.sound_sets = sound_sets;
+        registries
+    }
+    /// Makes this world's sound variants the ones mobs play and breed: the
+    /// sound sets a pack or a mod gave (`variant_sound`) and the registries'
+    /// entries ([`random_sound_variant`]). The open world's server calls it.
+    pub fn install_sounds(&self) {
+        for (dir, sounds) in &self.sound_sets {
+            super::pack_variants::install_sound_registry(dir, sounds.clone());
         }
     }
 }
@@ -1995,7 +2046,9 @@ impl<L: FinalizeLevel + ?Sized, R: RandomSource> Ctx<'_, L, R> {
     }
     fn sound(&mut self, m: &mut Mob, registry: fn(&SpawnRegistries) -> &VariantRegistry) {
         let r = registry(self.level.spawn_data().registries);
-        m.extra.sound_variant = Some(r.random(self.random) as u8);
+        let i = r.random(self.random);
+        let name = r.names.get(i).map_or("", String::as_str);
+        m.extra.sound_variant = Some(sound_index(m.species(), name).unwrap_or(0));
     }
 
     /// `finalizeSpawn` of the mob's class.
@@ -2449,9 +2502,85 @@ fn sulfur_size(m: &mut Mob, size: i32) {
 fn cube_size(m: &mut Mob, size: i32) {
     super::cube::set_size(m, size);
 }
-/// The index the game keeps for a variant registry entry.
+/// The variant registry a species' `variant` indexes (the seven that call
+/// `VariantUtils.selectVariantToSpawn`), and how many entries the game's own has:
+/// an entry a pack or a mod adds takes an index after those.
+fn variant_registry(s: Species) -> Option<(&'static str, usize)> {
+    Some(match s {
+        Species::Pig => ("pig_variant", 3),
+        Species::Cow => ("cow_variant", 3),
+        Species::Chicken => ("chicken_variant", 3),
+        Species::Frog => ("frog_variant", 3),
+        Species::Cat => ("cat_variant", super::tame::CAT_VARIANTS.len()),
+        Species::Wolf => ("wolf_variant", super::tame::WOLF_VARIANTS.len()),
+        Species::ZombieNautilus => ("zombie_nautilus_variant", super::nautilus::VARIANTS.len()),
+        _ => return None,
+    })
+}
+/// The sound variant registry a species' `sound_variant` indexes.
+fn sound_registry(s: Species) -> Option<&'static str> {
+    Some(match s {
+        Species::Pig => "pig_sound_variant",
+        Species::Cow => "cow_sound_variant",
+        Species::Chicken => "chicken_sound_variant",
+        Species::Cat => "cat_sound_variant",
+        Species::Wolf => "wolf_sound_variant",
+        _ => return None,
+    })
+}
+/// Gives the entry `id` of the variant registry `dir` the index its mobs keep,
+/// when it is none of the game's own entries (`pack_variants::add`).
+fn add_variant_entry(dir: &'static str, id: &str) {
+    const SPECIES: [Species; 7] = [
+        Species::Pig,
+        Species::Cow,
+        Species::Chicken,
+        Species::Frog,
+        Species::Cat,
+        Species::Wolf,
+        Species::ZombieNautilus,
+    ];
+    for s in SPECIES {
+        if let Some((registry, builtin)) = variant_registry(s).filter(|(r, _)| *r == dir) {
+            super::pack_variants::add(
+                registry,
+                id,
+                |n| builtin_variant_index(s, n).is_some(),
+                256 - builtin,
+            );
+            return;
+        }
+        if sound_registry(s) == Some(dir) {
+            let builtin = sound_variants(s);
+            super::pack_variants::add(dir, id, |n| builtin.contains(&n), 256 - builtin.len());
+            return;
+        }
+    }
+}
+/// [`variant_index`] of an entry a server's registry names: one the game does
+/// not know yet (a pack's, sent with the registries) takes an index first.
+pub fn add_variant(s: Species, name: &str) -> u8 {
+    if let Some((registry, _)) = variant_registry(s) {
+        add_variant_entry(registry, name);
+    }
+    variant_index(s, name)
+}
+/// The index the game keeps for a variant registry entry: 0 (the default) for
+/// a name the registry doesn't have.
 pub fn variant_index(s: Species, name: &str) -> u8 {
-    let name = name.strip_prefix("minecraft:").unwrap_or(name);
+    find_variant_index(s, name).unwrap_or(0)
+}
+/// [`variant_index`], None for a name the registry doesn't have.
+pub fn find_variant_index(s: Species, name: &str) -> Option<u8> {
+    let name = super::pack_variants::short(name);
+    if let Some(i) = builtin_variant_index(s, name) {
+        return Some(i as u8);
+    }
+    let (registry, builtin) = variant_registry(s)?;
+    super::pack_variants::added_index(registry, name).map(|i| (builtin + i) as u8)
+}
+/// The game's own index of a variant (`name` without the `minecraft:` namespace).
+fn builtin_variant_index(s: Species, name: &str) -> Option<usize> {
     let i = match s {
         Species::Cat => super::tame::CAT_VARIANTS.iter().position(|v| *v == name),
         Species::Wolf => super::tame::WOLF_VARIANTS.iter().position(|v| v.0 == name),
@@ -2485,7 +2614,7 @@ pub fn variant_index(s: Species, name: &str) -> u8 {
             .iter()
             .position(|v| *v == name),
     };
-    i.unwrap_or(0) as u8
+    i
 }
 /// The variant data component a mob reports (`Entity.get`, e.g.
 /// `Wolf.get(DataComponents.WOLF_VARIANT)`): component id and registry entry.
@@ -2507,7 +2636,10 @@ pub fn species_variant_component(s: Species, variant: u8) -> Option<(&'static st
         Species::Llama | Species::TraderLlama => "minecraft:llama/variant",
         _ => return None,
     };
-    Some((component, format!("minecraft:{}", variant_name(s, variant))))
+    Some((
+        component,
+        super::pack_variants::qualified(variant_name(s, variant)),
+    ))
 }
 /// Whether the mob's save keeps its variant under `variant` — the registry
 /// id `VariantUtils.writeVariant` stores — rather than under its own key (a
@@ -2537,6 +2669,42 @@ pub fn sound_variants(s: Species) -> &'static [&'static str] {
         _ => &[],
     }
 }
+/// The index the game keeps for a sound variant: the place in the game's own
+/// [`sound_variants`], or after them for an entry a pack or a mod added.
+pub fn sound_index(s: Species, name: &str) -> Option<u8> {
+    let name = super::pack_variants::short(name);
+    let builtin = sound_variants(s);
+    if let Some(i) = builtin.iter().position(|v| *v == name) {
+        return Some(i as u8);
+    }
+    let i = super::pack_variants::added_index(sound_registry(s)?, name)?;
+    Some((builtin.len() + i) as u8)
+}
+/// `Registry.getRandom` of the open world's sound variant registry of a species
+/// (`WolfSoundVariants.pickRandomSoundVariant`): one draw over all its entries,
+/// as the game's index. The game's own entries before a world installs its own.
+pub fn random_sound_variant(s: Species, random: &mut impl RandomSource) -> Option<u8> {
+    let names = sound_registry(s).and_then(super::pack_variants::sound_names);
+    let count = names
+        .as_ref()
+        .map_or(sound_variants(s).len(), Vec::len);
+    let i = random.next_int_bound(count as i32).ok()? as usize;
+    match names {
+        Some(names) => sound_index(s, &names[i]),
+        None => Some(i as u8),
+    }
+}
+/// The sound variant entry at the game's index (without `minecraft:`).
+pub fn sound_name(s: Species, index: u8) -> Option<&'static str> {
+    let builtin = sound_variants(s);
+    match builtin.get(index as usize) {
+        Some(name) => Some(name),
+        None => super::pack_variants::added_name(
+            sound_registry(s)?,
+            index as usize - builtin.len(),
+        ),
+    }
+}
 /// A sound of the mob's `*_sound_variant` set (`Pig.getSoundSet`,
 /// `Wolf.getSoundSet`, `Cat.getSoundSet`, ...): `kind` is the sound's key
 /// (`ambient`, `hurt`, `step`, `growl`, `purreow`...). Babies use the species'
@@ -2558,10 +2726,14 @@ pub fn variant_sound(m: &Mob, kind: &str) -> Option<&'static str> {
     let variant = m
         .extra
         .sound_variant
-        .and_then(|i| sound_variants(species).get(i as usize))
-        .copied()
+        .and_then(|i| sound_name(species, i))
         .unwrap_or("classic");
-    let id = if m.is_baby() && species != Species::Cow {
+    // A sound set a pack or a mod defines (`*SoundVariant`'s sound events).
+    let packed = sound_registry(species)
+        .and_then(|r| super::pack_variants::sound(r, variant, kind, m.is_baby()));
+    let id = if let Some(id) = packed {
+        id
+    } else if m.is_baby() && species != Species::Cow {
         format!("entity.baby_{name}.{kind}")
     } else if variant == "classic" || (kind == "step" && species != Species::Cow) {
         format!("entity.{name}.{kind}")
@@ -2580,6 +2752,14 @@ pub fn variant_sound(m: &Mob, kind: &str) -> Option<&'static str> {
 /// The registry name of the game's variant index.
 pub fn variant_name(s: Species, index: u8) -> &'static str {
     let i = index as usize;
+    // An entry a pack or a mod added: its name, with its namespace outside `minecraft`.
+    if let Some((registry, builtin)) = variant_registry(s)
+        && let Some(name) = i
+            .checked_sub(builtin)
+            .and_then(|i| super::pack_variants::added_name(registry, i))
+    {
+        return name;
+    }
     match s {
         Species::Cat => super::tame::CAT_VARIANTS.get(i).copied().unwrap_or("black"),
         Species::Wolf => super::tame::WOLF_VARIANTS.get(i).map_or("pale", |v| v.0),

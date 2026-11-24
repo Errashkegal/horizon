@@ -458,6 +458,19 @@ impl Game<'_> {
             ));
         drop(registries);
         conditions.check_errors()?;
+        // The variant registries are the server's, frozen when it starts: a `/reload` keeps them.
+        let spawn_registries = match self.world_tables.as_ref().filter(|_| reload) {
+            Some(tables) => tables.spawn_registries.clone(),
+            None => Arc::new(
+                horizon_client::mobs::finalize::SpawnRegistries::load_with(
+                    root,
+                    &overlay,
+                    pack_tags
+                        .get("worldgen/structure")
+                        .unwrap_or(&HashMap::new()),
+                ),
+            ),
+        };
         Ok((
             Some(WorldTables {
                 conditions,
@@ -469,6 +482,7 @@ impl Game<'_> {
                 reload_sources: reload.then_some(sources),
                 data_maps,
                 pack_tags,
+                spawn_registries,
             }),
             health,
             datapack_registries,
@@ -546,6 +560,11 @@ impl Game<'_> {
         self.install_block_maps();
         self.install_profession_save_snapshots();
         self.share_mob_maps();
+        if self.options.execution_role.is_logical_server()
+            && let Some(registries) = self.spawn_registry_snapshot()
+        {
+            registries.install_sounds();
+        }
         horizon_client::datapack_net::serve(self.mods.datapack_registries.clone());
         Ok(())
     }

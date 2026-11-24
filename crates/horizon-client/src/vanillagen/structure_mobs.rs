@@ -123,6 +123,10 @@ pub struct StructureMobFinalizer {
     difficulty: AtomicU8,
     day_time: AtomicI64,
     mob_maps: std::sync::RwLock<Arc<crate::neoforge_mob_maps::NeoForgeMobMaps>>,
+    /// The world's variant registries, with its packs' entries
+    /// ([`StructureMobFinalizer::set_spawn_registries`]); the resource root's
+    /// (`Data.registries`) until the world gives them.
+    spawn_registries: std::sync::RwLock<Option<Arc<SpawnRegistries>>>,
 }
 impl StructureMobFinalizer {
     pub fn new(root: PathBuf, dimension: &str, item_data: Arc<ItemData>) -> Self {
@@ -136,10 +140,16 @@ impl StructureMobFinalizer {
             mob_maps: std::sync::RwLock::new(Arc::clone(
                 crate::neoforge_mob_maps::NeoForgeMobMaps::vanilla(),
             )),
+            spawn_registries: std::sync::RwLock::new(None),
         }
     }
     pub fn set_mob_maps(&self, snapshot: &Arc<crate::neoforge_mob_maps::NeoForgeMobMaps>) {
         *self.mob_maps.write().unwrap() = Arc::clone(snapshot);
+    }
+    /// The world's variant registries (`RegistryDataLoader` over its packs), which
+    /// the structures' mobs pick their variants from.
+    pub fn set_spawn_registries(&self, registries: &Arc<SpawnRegistries>) {
+        *self.spawn_registries.write().unwrap() = Some(Arc::clone(registries));
     }
     pub fn set_conditions(&self, difficulty: u8, day_time: i64) {
         self.difficulty.store(difficulty, Ordering::Relaxed);
@@ -150,6 +160,7 @@ impl StructureMobFinalizer {
 struct Level<'a> {
     data: &'a Data,
     mob_maps: &'a crate::neoforge_mob_maps::NeoForgeMobMaps,
+    registries: &'a SpawnRegistries,
     biome: &'a str,
     structures: &'a [String],
     difficulty: u8,
@@ -203,7 +214,7 @@ impl FinalizeLevel for Level<'_> {
     }
     fn spawn_data(&self) -> finalize::SpawnData<'_> {
         finalize::SpawnData {
-            registries: &self.data.registries,
+            registries: self.registries,
             enchantments: &self.data.enchantments,
             items: &self.data.items,
             camel_husk_size: self.data.camel_husk,
@@ -357,9 +368,11 @@ impl StructureMobFinalizer {
         let day_time = self.day_time.load(Ordering::Relaxed);
         // Release the publication lock before any finalize body runs.
         let mob_maps = Arc::clone(&self.mob_maps.read().unwrap());
+        let world_registries = self.spawn_registries.read().unwrap().clone();
         let mut level = Level {
             data,
             mob_maps: &mob_maps,
+            registries: world_registries.as_deref().unwrap_or(&data.registries),
             biome,
             structures,
             difficulty: base,
