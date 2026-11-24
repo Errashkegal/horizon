@@ -955,11 +955,13 @@ Region ticking trades some of vanilla's behaviour for speed, the way other regio
     An area that two games share (two regions, or a region and the ground beyond it) is refused with vanilla's "That
     position is not loaded", and nothing of it is placed: no one game holds all of it. Split it at the border, or
     run it when the players are nearer, so one region holds it.
-  - **What only the server keeps runs on the server thread's game:** `/scoreboard`, `/team`, `/trigger`,
-    `/bossbar`, storage (`/data … storage`), `/datapack`, `/reload`, `/forceload`, `/worldborder`,
-    `/schedule`, the lists of operators and bans, `/stop`, `/save-all`. The score holders a selector finds (`@s`,
-    `@p`, `@a`) are found in the sender's region before the command goes, so `scoreboard players add @s points 1`
-    counts the one who typed it.
+  - **The scoreboard and storage run where they are typed.** `/scoreboard`, `/team`, `/trigger`, `/bossbar` and
+    storage (`/data … storage`, `execute if score`, `if data storage`) work on the region's copy, which the global
+    tick takes in (see "The scoreboard, teams, custom boss bars and command storage" below). `@a` as a score holder
+    finds the players of every region (from the shared player list), so `scoreboard players add @a points 1`
+    counts everyone; `@e` finds the region's own entities.
+  - **What only the server keeps runs on the server thread's game:** `/datapack`, `/reload`, `/forceload`,
+    `/worldborder`, `/schedule`, stopwatches, the lists of operators and bans, `/stop`, `/save-all`.
   - **Targets in other regions.** A name, `@a` or `@e` that may find targets elsewhere is also sent to the regions
     that may hold them: the one region that holds a named player (from the shared player list), every other region
     and the server thread's game for `@a` and `@e`, or the owners of the ground `distance=..`, `dx`/`dy`/`dz` covers.
@@ -974,12 +976,13 @@ Region ticking trades some of vanilla's behaviour for speed, the way other regio
     the sender's region's players, and so do `@n` and `@e` with `limit=` or `sort=` (entities are not on the list);
   - **Results add up.** `execute store` and the count a command reports add up what every region did:
     `execute store result score #players n run give @a stick` stores how many players got one in all regions. The
-    total is stored on the server thread's game once every region has answered (a tick or two later), for a score,
-    a boss bar or storage; a store into an entity's or a block's data keeps the sender's region's own count. A
+    total is stored on the server thread's game, the global tick's, once every region has answered (a tick or two
+    later), for a score, a boss bar or storage; a store into an entity's or a block's data keeps the sender's
+    region's own count. A
     `store` under a fork (`execute as @a store …`) stores each executor's own result in their region, as vanilla
     does for each source;
   - **Tests run where they read.** An `execute if` or `unless` that tests another region's blocks (`block`,
-    `blocks`, `biome`, `loaded`, `data block`) or what the server keeps (`score`, `stopwatch`, `data storage`) gives
+    `blocks`, `biome`, `loaded`, `data block`) or a stopwatch, which the server keeps, gives
     the rest of the chain, from the test on, to the game that holds it, with the source as it is at the test; the
     command after it then goes on to wherever it works. After such a test the chain has no executing entity (`@s`
     finds nothing) and the `store`s before it are not called;
@@ -987,7 +990,7 @@ Region ticking trades some of vanilla's behaviour for speed, the way other regio
     lines of the games where it did something, and, where it did nothing anywhere, the failure of their own region
     ("No entity was found"). The answers come a tick or two later than without regions; a game that does not answer
     in two seconds is not waited for. A command another game sent on runs for what that game holds and is never
-    sent on again; one given whole (a block, a score) may go on once more, to the targets or the ground it names;
+    sent on again; one given whole (a block) may go on once more, to the targets or the ground it names;
   - when two regions merge, a command one has run and the other still has queued waits for the merge: the merged
     region never runs it twice.
 

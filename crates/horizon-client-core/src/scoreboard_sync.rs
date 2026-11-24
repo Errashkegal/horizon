@@ -42,7 +42,10 @@ pub enum BoardOp {
     Team(Team),
     TeamRemoved(String),
     /// The holder is on `team` now, or on none.
-    Member { holder: String, team: Option<String> },
+    Member {
+        holder: String,
+        team: Option<String>,
+    },
 }
 
 /// Whether two teams' settings are the same, members aside.
@@ -95,7 +98,12 @@ pub fn diff(base: &Scoreboard, now: &Scoreboard) -> Vec<BoardOp> {
             }
             let created = b.is_none();
             let (value, locked, display, format) = match b {
-                Some(b) => (b.value, Some(b.locked), Some(&b.display), Some(&b.number_format)),
+                Some(b) => (
+                    b.value,
+                    Some(b.locked),
+                    Some(&b.display),
+                    Some(&b.number_format),
+                ),
                 None => (0, None, None, None),
             };
             ops.push(BoardOp::Score {
@@ -105,8 +113,7 @@ pub fn diff(base: &Scoreboard, now: &Scoreboard) -> Vec<BoardOp> {
                 delta: s.value.wrapping_sub(value),
                 locked: (locked != Some(s.locked)).then_some(s.locked),
                 display: (display != Some(&s.display)).then(|| s.display.clone()),
-                number_format: (format != Some(&s.number_format))
-                    .then(|| s.number_format.clone()),
+                number_format: (format != Some(&s.number_format)).then(|| s.number_format.clone()),
             });
         }
     }
@@ -114,7 +121,8 @@ pub fn diff(base: &Scoreboard, now: &Scoreboard) -> Vec<BoardOp> {
         let after = now.scores.get(holder);
         for objective in scores.keys() {
             // An objective removed takes its scores with it: its removal says so.
-            if after.is_none_or(|m| !m.contains_key(objective)) && now.objective(objective).is_some()
+            if after.is_none_or(|m| !m.contains_key(objective))
+                && now.objective(objective).is_some()
             {
                 ops.push(BoardOp::ScoreReset {
                     holder: holder.clone(),
@@ -336,7 +344,10 @@ mod tests {
         );
         assert!(out.team("red").is_none());
         assert_eq!(out.team("blue"), region.team("blue"));
-        assert_eq!(out.players_team("Bob").map(|t| t.name.as_str()), Some("blue"));
+        assert_eq!(
+            out.players_team("Bob").map(|t| t.name.as_str()),
+            Some("blue")
+        );
         // Taking in the same board's changes again finds nothing more.
         assert!(diff(&out, &region).is_empty());
         // A removal on the global board wins over a region's change to what it removed.

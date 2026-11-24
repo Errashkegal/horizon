@@ -95,8 +95,8 @@ enum Runs {
     /// Where it was typed: its effects are on the targets its selectors find, which reach the other regions, or on
     /// the level's own state, which the global tick shares.
     Here,
-    /// In the server thread's game: what only it keeps (the lists of operators and bans, datapacks, the
-    /// scoreboard, bossbars, storage, the world border, forced chunks, schedules, the server's own controls).
+    /// In the server thread's game: what only it keeps (the lists of operators and bans, datapacks, the world
+    /// border, forced chunks, schedules, the server's own controls).
     Server,
     /// In the game that owns the blocks it reads or writes: the points (`Coords` arguments, the source's own
     /// position for a missing one) and the boxes (pairs of corners) named.
@@ -123,15 +123,24 @@ fn runs_at(id: &str, ctx: &Context) -> Runs {
             at(&["pos"], &[])
         }
         "compute" => at(&["computePos"], &[]),
-        // A block's data or slots: where the block is. Storage is the server's; an entity's reaches its region.
+        // A block's data or slots: where the block is. Storage is every region's copy of the global tick's
+        // (global_scores.rs); an entity's reaches its region.
         id if id.starts_with("data.") || id.starts_with("item") || id.starts_with("loot.") => {
-            if ctx.has("storage") || ctx.get("source").is_some_and(|a| matches!(a, Arg::Resource(_))) {
-                Runs::Server
-            } else if ctx.get("targetPos").is_some() || ctx.get("sourcePos").is_some() {
+            if ctx.get("targetPos").is_some() || ctx.get("sourcePos").is_some() {
                 at(&["targetPos", "sourcePos"], &[])
+            } else if !ctx.has("storage") && ctx.get("source").is_some_and(|a| matches!(a, Arg::Resource(_))) {
+                Runs::Server
             } else {
                 Runs::Here
             }
+        }
+        // The scoreboard, the teams and the boss bars: the region's copy of the global tick's, whose changes the
+        // global tick takes in (global_scores.rs).
+        id if ["scoreboard.", "team.", "bossbar.", "trigger"]
+            .iter()
+            .any(|p| id.starts_with(p)) =>
+        {
+            Runs::Here
         }
         id if effect_on_targets(id) => Runs::Here,
         "teleport.location"
@@ -659,9 +668,28 @@ impl Game<'_> {
         found
     }
 
+    /// The score holders a scoreboard command run here finds, set for it to use ([`Self::pinned_holders`]) while
+    /// it runs, the ones it replaces returned: `@a` finds the players of every region, whose scores are in the
+    /// region's copy of the board too. None when no other game holds players, or `root` names no score holder.
+    pub(in crate::game) fn pin_holders(&mut self, root: &Context) -> Option<Vec<(Selector, Vec<Holder>)>> {
+        if !self.other_games()
+            || matches!(root.literals.first().map(String::as_str), Some("execute" | "return"))
+            || !root.args.iter().any(|a| {
+                matches!(
+                    a.value,
+                    Arg::ScoreHolder(horizon_client::command::args::ScoreHolderArg::Selector(_))
+                )
+            })
+        {
+            return None;
+        }
+        let pins = self.holder_pins(root);
+        Some(std::mem::replace(&mut self.exec.holder_pins, pins))
+    }
+
     /// The score holders the selectors of the command `root` find (each node of its chain), for one this game gives to another
-    /// (the server thread's, which keeps the scoreboard): `@s` and a pick are found here, `@a` and `@e` here and,
-    /// for `@a` with no filter the roster cannot check, among the players of every region too.
+    /// or runs itself: `@s` and a pick are found here, `@a` and `@e` here and, for `@a` with no filter the roster
+    /// cannot check, among the players of every region too.
     fn holder_pins(&mut self, root: &Context) -> Vec<(Selector, Vec<Holder>)> {
         let mut out = self.exec.holder_pins.clone();
         let mut selectors: Vec<Selector> = Vec::new();
@@ -770,7 +798,8 @@ impl Game<'_> {
 
     /// Where the `execute` test `c` (`if`, `unless`) has to run with the source now in place, when it is not
     /// this game: the region that owns the blocks it reads (`block`, `blocks`, `biome`, `loaded`, `data block`),
-    /// or the server thread's game for a score, a stopwatch or storage. An area two games share is refused.
+    /// or the server thread's game for a stopwatch. A score or storage is read here, from the region's copy of the
+    /// global tick's (global_scores.rs). An area two games share is refused.
     pub(in crate::game) fn test_home(&self, c: &Context) -> R<Option<RegionId>> {
         if !self.other_games()
             || !self.may_send_on()
@@ -782,7 +811,9 @@ impl Game<'_> {
         let here = self.queue_id();
         let dim = self.source_dim();
         let mut owners = Vec::new();
-        if c.has("score") || c.has("stopwatch") || (c.has("data") && c.has("storage")) {
+        if c.has("score") || (c.has("data") && c.has("storage")) {
+            return Ok(None);
+        } else if c.has("stopwatch") {
             owners.push(SERVER);
         } else if c.has("blocks") {
             let (Some(a), Some(b), Some(d)) = (

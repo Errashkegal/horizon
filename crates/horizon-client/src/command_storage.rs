@@ -125,8 +125,11 @@ impl CommandStorage {
             return ops;
         }
         let empty = BTreeMap::new();
-        let spaces: std::collections::BTreeSet<&String> =
-            self.namespaces.keys().chain(now.namespaces.keys()).collect();
+        let spaces: std::collections::BTreeSet<&String> = self
+            .namespaces
+            .keys()
+            .chain(now.namespaces.keys())
+            .collect();
         for ns in spaces {
             let (was, is) = (
                 self.namespaces.get(ns).unwrap_or(&empty),
@@ -143,7 +146,8 @@ impl CommandStorage {
                 let nothing = Tag::Compound(Compound::new());
                 match (a.unwrap_or(&nothing), b.unwrap_or(&nothing)) {
                     (Tag::Compound(a), Tag::Compound(b)) => {
-                        let keys: std::collections::BTreeSet<_> = a.keys().chain(b.keys()).collect();
+                        let keys: std::collections::BTreeSet<_> =
+                            a.keys().chain(b.keys()).collect();
                         for key in keys {
                             if a.get(key) != b.get(key) {
                                 ops.push(StorageOp::Key {
@@ -231,7 +235,10 @@ mod tests {
         for op in global.diff(&a).iter().chain(&global.diff(&b)) {
             out.apply(op);
         }
-        assert_eq!(out.get("test:data"), parse_snbt("{kept:1,a:3,b:4}").unwrap().0);
+        assert_eq!(
+            out.get("test:data"),
+            parse_snbt("{kept:1,a:3,b:4}").unwrap().0
+        );
         // A storage both made from nothing: each one's key stands.
         assert_eq!(out.get("test:new"), parse_snbt("{x:1,y:2}").unwrap().0);
     }

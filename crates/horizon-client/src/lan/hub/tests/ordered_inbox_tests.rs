@@ -90,8 +90,9 @@ fn an_away_players_packets_keep_their_order_around_one_for_the_server() {
     let (mut hub, _out) = hub_with_a_guest();
     let conn = hub.guests[0].conn;
     hub.away.insert(conn);
+    // A native mod may have to hear a command first, so the server's thread handles it.
+    hub.mods_loaded = true;
     publish_packet(&hub, S::PlayerLoaded(horizon_protocol::packets::Empty));
-    // A command reaches past the region.
     publish_packet(
         &hub,
         S::ChatCommand(horizon_protocol::packets::play::ChatCommand {

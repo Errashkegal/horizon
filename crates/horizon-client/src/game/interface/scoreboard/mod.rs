@@ -1189,7 +1189,7 @@ impl Env for GameEnv<'_, '_> {
         &mut self.g.score.board
     }
     fn select(&mut self, selector: &Selector) -> Vec<Holder> {
-        // Found where the command was typed, in another region (region_scatter.rs, `holder_pins`).
+        // Found where the command was typed, among every region's players too (region_scatter.rs, `holder_pins`).
         if let Some(found) = self.g.pinned_holders(selector) {
             return found;
         }

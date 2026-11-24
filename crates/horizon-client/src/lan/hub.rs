@@ -1084,7 +1084,9 @@ impl Hub {
     /// The guest on `conn` handed out of this hub to another game's (a teleport, a join or a respawn into a
     /// region): the scoreboard their client has stays in the roster, where the server's game updates it.
     pub fn keep_scoreboard_away(&self, g: &Guest) {
-        self.lan.shared.roster_keep_scoreboard(g.conn, &g.scoreboard);
+        self.lan
+            .shared
+            .roster_keep_scoreboard(g.conn, &g.scoreboard);
     }
 
     /// The guests on `conns` taken out, to hand to another region's hub: a region splitting one off.

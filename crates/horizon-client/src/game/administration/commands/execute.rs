@@ -37,7 +37,8 @@ pub(in crate::game) struct Source {
     pub cart: Option<u32>,
 }
 
-/// Whether the server thread's game keeps what a `store` writes: the scoreboard, bossbars and storage.
+/// Whether what a `store` writes is the server's, not a level's: the scoreboard, bossbars and storage (the global
+/// tick's, global_scores.rs). Every region has a copy of them; an entity's or a block's data is in one game alone.
 fn server_keeps(t: &StoreTarget) -> bool {
     matches!(
         t,
@@ -319,6 +320,7 @@ impl Game<'_> {
         // what this game holds (region_scatter.rs).
         let pinned = self.exec.pins.len();
         self.pin_picks(root, ctx);
+        let holders = self.pin_holders(root);
         let result = match self.scatter_plan(root, ctx) {
             None => self.run_chain_here(root, ctx),
             Some(plan) => {
@@ -337,6 +339,9 @@ impl Game<'_> {
             }
         };
         self.exec.pins.truncate(pinned);
+        if let Some(outer) = holders {
+            self.exec.holder_pins = outer;
+        }
         result
     }
     fn run_chain_here(&mut self, root: &Context, ctx: &Context) -> R<i32> {
@@ -404,24 +409,11 @@ impl Game<'_> {
         }
         self.store_chain(&chain, success, value);
     }
-    /// Calls the `store` callbacks `chain`, oldest first. A region writes what the server thread's game keeps
-    /// (scores, bossbars, storage) there too, which every region reads.
+    /// Calls the `store` callbacks `chain`, oldest first. A region writes scores, bossbars and storage into its
+    /// copy of them, which the global tick takes in (global_scores.rs).
     pub(in crate::game) fn store_chain(&mut self, chain: &[StoreEntry], success: bool, value: i32) {
         for e in chain {
             let v = if e.result { value } else { i32::from(success) };
-            if self.regions.link.is_some() && server_keeps(&e.target) {
-                let target = e.target.clone();
-                self.regions
-                    .tasks
-                    .region(crate::game::region_tasks::SERVER, move |server| {
-                        if let StoreTarget::Score(_, objective) = &target
-                            && server.score.board.objective(objective).is_none()
-                        {
-                            return;
-                        }
-                        server.store_value(&target, v);
-                    });
-            }
             self.store_value(&e.target, v);
         }
     }
@@ -1192,7 +1184,7 @@ impl Game<'_> {
             };
             // A region's copy of the scoreboard may not have an objective made since it split: the server
             // thread's game, which keeps the scoreboard, checks it when it writes the score (`store_chain`).
-            if self.score.board.objective(objective).is_none() && self.regions.link.is_none() {
+            if self.score.board.objective(objective).is_none() {
                 return Err(err("arguments.objective.notFound", &[objective]));
             }
             StoreTarget::Score(holders, objective.clone())

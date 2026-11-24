@@ -76,7 +76,7 @@ fn write_tick(world: &std::path::Path, y: i32) {
 /// (`/setblock`, `/fill`, `/clone`, `execute in`), on what only the server's game keeps (the scoreboard,
 /// storage), and run a function that teleports them to a player in another region, places a block there and adds
 /// a score. Each runs in the game that owns its blocks, an area across two games is refused, the console's
-/// commands go the same way; `@p` and `limit=`/`sort=` pick among every region's players, `execute store` adds up
+/// commands go the same way, the scoreboard and storage commands change the region's copy of the global tick's; `@p` and `limit=`/`sort=` pick among every region's players, `execute store` adds up
 /// every region's result, `execute if`/`unless` tests run where they read, and a tick function and a command
 /// block reach another region's ground. No region comes home for any of them.
 #[test]
@@ -178,7 +178,8 @@ fn commands_on_blocks_scores_and_functions_run_where_they_belong_with_no_landing
         block_near(g, "Bravo", [4802, yi, 6]).as_deref() == Some("minecraft:diamond_block")
     });
 
-    // The scoreboard and storage are the server's game's: a region's player's commands reach them there.
+    // The scoreboard and storage are the global tick's: a region's player changes the region's copy, and the
+    // change reaches the server's.
     alpha.command("scoreboard objectives add pts dummy");
     alpha.command("scoreboard players set Bravo pts 7");
     alpha.command("data modify storage regions:test v set value 3");
@@ -249,6 +250,14 @@ fn commands_on_blocks_scores_and_functions_run_where_they_belong_with_no_landing
         a.zip(b).is_some_and(|(a, b)| is(Some(a.position), bravo_at) && a.region == b.region)
             && block_near(g, "Bravo", [4803, yi, 5]).as_deref() == Some("minecraft:emerald_block")
             && g.score.board.score("Alpha", "pts").map(|s| s.value) == Some(1)
+    });
+
+    // `@a` as a score holder counts the players of every region and level.
+    alpha.command("scoreboard players add @a pts 5");
+    until(&mut game, "every player's score", 180, |g| {
+        [("Alpha", 6), ("Bravo", 12), ("Charlie", 5), ("Delta", 5)]
+            .iter()
+            .all(|&(n, v)| g.score.board.score(n, "pts").map(|s| s.value) == Some(v))
     });
 
     // `/kick` of a player in another region.

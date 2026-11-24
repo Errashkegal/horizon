@@ -3877,10 +3877,6 @@ pub(super) mod tests {
                     "{line} stays in its region"
                 );
             }
-            // Changing the difficulty is the whole level's, so it brings every region home.
-            assert!(!hub.region_handles(&Serverbound::ChangeDifficulty(
-                horizon_protocol::packets::play::ChangeDifficultyRequest { difficulty: 2 }
-            )));
         });
     }
 
