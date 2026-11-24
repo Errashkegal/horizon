@@ -261,6 +261,10 @@ impl RegionCell {
 
     /// The region's thread: a tick whenever one is due and the game is parked, until it is let go.
     fn run(self: Arc<Self>) {
+        // The mods' phase is each thread's own: a region ticks an open world, as the server's thread does, so the
+        // native mods it calls may use the world's API here (`check_access`). The pool thread's own phase comes
+        // back when the region lets it go.
+        let _phase = mod_api::__private::PhaseOwner::scope(mod_api::__private::ModPhase::World);
         loop {
             let (mut w, work) = {
                 let mut st = self.lock();

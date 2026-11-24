@@ -940,9 +940,9 @@ Region ticking trades some of vanilla's behaviour for speed, the way other regio
   world border, the game rules and the level data are the level's own (the global tick's, [server-levels.md](
   server-levels.md#the-global-tick)): a region reads a snapshot of them at the start of its tick, so it sees them one
   tick late, and never waits for them.
-- **Things that need the whole level bring regions home first.** A save, a stop, a native mod's hook for a player
-  and a command from a mod make the regions involved (often all of them) come back to the server's thread before
-  they run. No command typed by a player, the console, RCON or the control socket does: each runs in the game that
+- **Things that need the whole level bring regions home first.** A stop makes every region come back to the
+  server's thread. No native mod's hook and no command, typed by a player, the console, RCON or the control socket
+  or run by a mod, does: each runs in the game that
   holds what it works on (next point). `/time`, `/weather` and `/gamerule` run in the region of the player who
   typed one, and the change is in every region at its next tick. Its feedback reaches the operators of that region
   (the console and the log get it too).
@@ -1031,7 +1031,7 @@ Region ticking trades some of vanilla's behaviour for speed, the way other regio
   dropped after five seconds.
 - **Chat stays in its region.** A line a player says is relayed by their region to its own players, and the
   server's thread carries it to the others (the server's own players and the other regions, which send it at
-  their next tick). It brings no region home, unless a native mod has to see it first, or the chat filter refuses it
+  their next tick). It brings no region home, unless the chat filter refuses it
   (or someone is muted): the server's thread then handles it.
 - **Entities cross borders by themselves.** A mob, an item, an experience orb, a projectile or a thrown pearl, a
   boat or minecart and what rides it, an armor stand, primed TNT or a falling block that moves into ground another
@@ -1122,10 +1122,19 @@ Region ticking trades some of vanilla's behaviour for speed, the way other regio
   its cap may go over it by one pack for a tick.
 - **The anticheat** checks each region's players on that region's thread, with the same settings, log and kicks.
   Its chat alerts reach the operators in the same region; the console and the log get every one.
-- **Native mods** are called from a region's thread for that region's players and chunks. A mod that keeps state of
-  its own across players must expect that. Writes to the tab list, nicknames or hidden players for players away in a
-  region, `level_tick_post` reads of their chunks, and the Input and Sneak events of their players are not
-  delivered yet.
+- **Native mods** are called on the thread of the region that owns the player or chunk a hook is about: a
+  player's packets, commands, menus, Input and Sneak events and payloads, their region's block and entity hooks,
+  and a level's `level_tick_pre` and `level_tick_post`, which run once for the server's part of the level and
+  once for each of its regions, each reading the chunks and entities it holds. `server_tick` runs on the global
+  tick. No region comes home for a mod. A mod that keeps state of its own across players must expect calls from
+  several threads at once. Every region sees every player of the server: `server_players`, a lookup by name or
+  UUID, and the name, level, position, rotation, health, game mode and permission level of a player another
+  region holds answer from the shared roster, at most a tick old; a chat line, the action bar, the Tab list's
+  header and footer, a sidebar and a payload sent to them reach them (a payload at once, the rest at their
+  region's next tick), and so do their nickname, Tab list name and hide, in every region's Tab list. Any other
+  change to such a player is their region's: a mod schedules it there with `schedule_entity_task` (it follows the
+  player across regions), work for a place with `schedule_chunk_task`, and the server's own with `schedule_task`
+  on the global tick ([delayed tasks](modding/src/how-to/world/delayed-tasks.md#tasks-with-regions-on)).
 - **Terrain and light** are a region's own. Each region has a streamer of its own that loads, generates, lights
   and unloads the chunks of the sections it owns, on its thread and the workers every streamer shares, so a player
   who walks into new ground, or joins or teleports to ground no region owns (a region is made there), brings no

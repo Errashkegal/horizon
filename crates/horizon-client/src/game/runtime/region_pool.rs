@@ -17,6 +17,13 @@ struct Pool {
 /// Runs `job` on a pool thread; a new thread starts only when every one is busy (each resident region's loop keeps
 /// its thread until the region is let go: `region_cell.rs`). Returns false if no thread could start.
 pub(super) fn run(job: impl FnOnce() + Send + 'static) -> bool {
+    // Production installations of mods are process-wide. A test's is its own thread's: the region it ticks on a
+    // pool thread sees the same mods (game/world/integrated.rs does this for the server thread).
+    #[cfg(test)]
+    let job = {
+        let job = mod_api::testing::inherit_mods(move |_: &()| job());
+        move || job(&())
+    };
     static POOL: OnceLock<Pool> = OnceLock::new();
     let pool = POOL.get_or_init(|| {
         let (jobs, queue) = channel();

@@ -21,7 +21,7 @@ mod roll_loot_tests;
 #[path = "native_entity_refs/save_lending.rs"]
 mod save_lending;
 use super::{
-    Game,
+    Dim, Game,
     commands::Target,
     entity::{Entity as _, entity_lists_of, for_each_entity},
     transactions::After,
@@ -842,10 +842,14 @@ impl Game<'_> {
         }
         match self.native_entity_read_target(entity) {
             Some(target) => self.target_position(target),
-            None => self.native_client_display_position(entity).or_else(|| {
-                self.native_client_tracked(entity)
-                    .map(|(_, position)| position)
-            }),
+            None => self
+                .far_entity(entity)
+                .and_then(|far| Some(far.place?.position))
+                .or_else(|| self.native_client_display_position(entity))
+                .or_else(|| {
+                    self.native_client_tracked(entity)
+                        .map(|(_, position)| position)
+                }),
         }
     }
     /// The block the entity's position is in (`Entity.blockPosition`). API
@@ -857,7 +861,11 @@ impl Game<'_> {
     /// The entity's yaw and pitch in degrees (`Entity.getYRot`, `getXRot`); 0
     /// for the kinds that don't turn. API 373.
     pub(super) fn entity_rotation(&self, entity: EntityRef) -> Option<[f32; 2]> {
-        Some(self.target_rotation(self.native_entity_read_target(entity)?))
+        match self.native_entity_read_target(entity) {
+            Some(target) => Some(self.target_rotation(target)),
+            // A player another region holds, as the roster last had them.
+            None => Some(self.far_entity(entity)?.place?.rotation),
+        }
     }
     /// The entity's type (`Entity.getType`): `minecraft:zombie`. API
     /// 373.
@@ -896,7 +904,10 @@ impl Game<'_> {
                 .copied()
                 .map(uuid_from_words);
         }
-        let words = match self.native_entity_target(entity)? {
+        let Some(target) = self.native_entity_target(entity) else {
+            return self.far_entity(entity).map(|far| far.uuid);
+        };
+        let words = match target {
             Target::Player => {
                 let dimension = self.current_player_resident_location()?.owner.dimension;
                 return self
@@ -914,6 +925,9 @@ impl Game<'_> {
         let key = match self.native_entity_read_target(entity) {
             Some(t) if self.is_logical_server() => self.target_level(t).key(),
             Some(_) => self.native_level_key(),
+            None if self.is_logical_server() => {
+                Dim::from_id(&self.far_entity(entity)?.place?.dimension).key()
+            }
             None => self
                 .native_client_tracked(entity)
                 .map(|_| self.native_level_key())?,

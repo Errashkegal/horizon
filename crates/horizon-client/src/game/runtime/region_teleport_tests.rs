@@ -38,6 +38,8 @@ struct Seen {
     tab: Vec<(u128, Option<bool>)>,
     /// The players the tab list dropped.
     tab_removed: Vec<u128>,
+    /// The names the tab list was given to show for players: the player and the name's text, in order.
+    display_names: Vec<(u128, String)>,
     /// How many times it was shown the death screen, and was sent a respawn.
     deaths: u32,
     respawns: u32,
@@ -162,6 +164,10 @@ impl Bot {
                         let mut seen = s.lock().unwrap();
                         for e in u.entries {
                             seen.tab.push((e.uuid, e.show_hat));
+                            if let Some(Some(name)) = &e.display_name {
+                                seen.display_names
+                                    .push((e.uuid, readable(&format!("{name:?}"))));
+                            }
                         }
                     }
                     C::PlayerInfoRemove(r) => s.lock().unwrap().tab_removed.extend(r.uuids),
@@ -1183,6 +1189,7 @@ fn connection_landings(game: &Game<'_>) -> Vec<(&'static str, u32)> {
         "guest here",
         "region wants",
         "command",
+        "payload",
         "native mod",
         "level-wide",
         "duplicate login",
@@ -2710,4 +2717,257 @@ fn a_big_explosion_at_a_regions_border_converges_to_the_light_of_its_blocks() {
 #[ignore = "daily"]
 fn a_big_explosion_in_a_whole_level_converges_to_the_light_of_its_blocks() {
     a_big_explosion_converges(false);
+}
+
+/// What the region test's mod heard, from whichever thread called it.
+#[derive(Default)]
+struct ModHeard {
+    /// Set by the test: the next tick's end does the mod's work once.
+    go: bool,
+    done: bool,
+    /// `server_players` on the global tick: each player's name, position and health.
+    listed: Vec<(String, [f64; 3], f32)>,
+    /// Whether the mod's command ran.
+    ran: bool,
+    /// The tasks that fired: their token and whether a region's thread ran them.
+    tasks: Vec<(u64, bool)>,
+    /// `level_tick_post` calls on a region's thread.
+    region_posts: u32,
+    /// The Input and Sneak events: the player, and whether a region's thread told them.
+    inputs: Vec<(String, bool)>,
+    sneaks: Vec<(String, bool, bool)>,
+}
+
+fn on_region_thread() -> bool {
+    std::thread::current()
+        .name()
+        .is_some_and(|n| n.starts_with("Region worker"))
+}
+
+/// The mod: on the global tick it reads, renames, hides and tells players other regions hold, schedules a task of
+/// each kind and runs a command; it notes where its tasks, its level hooks and its players' input ran.
+struct RegionProbe(Arc<Mutex<ModHeard>>);
+#[mod_api::__subscriptions]
+impl mod_api::Hooks for RegionProbe {
+    fn server_tick(&self, host: &mut dyn mod_api::ServerHost, event: &mut mod_api::ServerTickEvent<'_>) {
+        if !matches!(event.phase, mod_api::ServerTickPhase::ServerTickEnd { .. }) {
+            return;
+        }
+        {
+            let mut heard = self.0.lock().unwrap();
+            if !heard.go || heard.done {
+                return;
+            }
+            heard.done = true;
+        }
+        let mut listed = Vec::new();
+        let players = host.players().server_players();
+        for p in players {
+            let h: &dyn mod_api::ServerHost = &*host;
+            let name = p.name(h).unwrap_or_default();
+            let position = p.entity().position(h).unwrap_or_default();
+            let health = h
+                .living(p.entity())
+                .and_then(|l| l.health(h))
+                .unwrap_or(-1.0);
+            listed.push((name, position, health));
+        }
+        let (delta, bravo) = (
+            host.player(offline_uuid("Delta")).unwrap(),
+            host.player(offline_uuid("Bravo")).unwrap(),
+        );
+        assert!(delta.set_nickname(host, Some("Wanderer")));
+        assert!(bravo.hide(host, Some(5)));
+        assert_eq!(
+            delta.tell(host, mod_api::Text::literal("from the global tick")),
+            Ok(true)
+        );
+        assert!(host.schedule_entity_task(delta.entity(), 1, 1).unwrap().is_some());
+        let level = bravo.level(&*host).unwrap();
+        let at = bravo.entity().position(&*host).unwrap();
+        let chunk = mod_api::ChunkRef::new(
+            level,
+            [(at[0].floor() as i32) >> 4, (at[2].floor() as i32) >> 4],
+        );
+        host.schedule_chunk_task(chunk, 1, 2).unwrap();
+        host.schedule_task(1, 3).unwrap();
+        let ran = host
+            .commands()
+            .run_command("effect give Delta minecraft:glowing 60");
+        let mut heard = self.0.lock().unwrap();
+        heard.listed = listed;
+        heard.ran = ran;
+    }
+
+    fn scheduled_task(&self, host: &mut dyn mod_api::ServerHost, event: &mut mod_api::ScheduledTaskEvent<'_>) {
+        if event.owner != "regionprobe" {
+            return;
+        }
+        if event.token == 1 {
+            // Only the game that holds Delta changes them. A spectator takes no damage where they stand.
+            let delta = host.player(offline_uuid("Delta")).unwrap();
+            assert!(delta.set_game_mode(host, mod_api::GameMode::Spectator));
+        }
+        self.0
+            .lock()
+            .unwrap()
+            .tasks
+            .push((event.token, on_region_thread()));
+    }
+
+    fn level_tick_post(&self, _: mod_api::HostSide, _: &mut mod_api::LevelTickPostEvent) {
+        if on_region_thread() {
+            self.0.lock().unwrap().region_posts += 1;
+        }
+    }
+
+    fn player_input(&self, _: &mut dyn mod_api::ServerHost, event: &mut mod_api::PlayerInputEvent<'_>) {
+        self.0
+            .lock()
+            .unwrap()
+            .inputs
+            .push((event.name.to_owned(), on_region_thread()));
+    }
+
+    fn player_toggle_sneak(
+        &self,
+        _: &mut dyn mod_api::ServerHost,
+        event: &mut mod_api::PlayerToggleSneakEvent<'_>,
+    ) {
+        self.0
+            .lock()
+            .unwrap()
+            .sneaks
+            .push((event.name.to_owned(), event.sneaking, on_region_thread()));
+    }
+}
+
+/// A native mod with players in three regions of a level: on the global tick it lists every player with their
+/// place and health, renames one and hides another in every region's Tab list, tells a player of another region a
+/// line, and runs a command on one; its entity task runs in the region of its player, its chunk task in the region
+/// of the chunk and its global task on the server's thread; `level_tick_post` and a player's Input and Sneak
+/// events run on their region's thread. No region comes home for any of it.
+#[test]
+#[ignore = "daily"]
+fn a_native_mod_reaches_players_in_every_region_and_its_tasks_run_where_their_place_is_with_no_landing() {
+    let heard = Arc::new(Mutex::new(ModHeard::default()));
+    let mods: mod_api::Mods = vec![mod_api::ModEntry::new(
+        "regionprobe",
+        Box::new(RegionProbe(Arc::clone(&heard))),
+    )]
+    .into();
+    crate::game::api_values::install_parts(&mods).unwrap();
+    // The effects' keys, as loading the content does: a mod is told of each one that ends.
+    mod_api::__private::resolve_effects(
+        horizon_client_core::potions::all_effects()
+            .map(|def| horizon_client_core::potions::namespaced(def.id)),
+        |id| horizon_client_core::potions::effect(id).map(|def| def.index),
+    )
+    .unwrap();
+    mod_platform::testing::with_mods(mods, || {
+        let mut resources = None;
+        let (mut game, port) = serve_by_regions(&mut resources, "region-native-mods", 2);
+        game.lan.as_mut().unwrap().hub.mods_loaded = true;
+        // The world the mods see opens, as a dedicated server's does after its levels load.
+        game.native_lifecycle_open_started();
+        game.native_lifecycle_world_ready();
+        let (alpha, bravo, delta) = (
+            join_bot(&mut game, port, "Alpha"),
+            join_bot(&mut game, port, "Bravo"),
+            join_bot(&mut game, port, "Delta"),
+        );
+        until(&mut game, "the bots in the world", 120, |g| {
+            [&alpha, &bravo, &delta]
+                .iter()
+                .all(|b| find(g, b.name).is_some() && b.position().is_some())
+        });
+        let y = find(&mut game, "Alpha").unwrap().position[1];
+        let west = [-4800.5, y, 4800.5];
+        for (name, at) in [("Bravo", [4800.5, y, 5.5]), ("Delta", west)] {
+            let conn = guest_conn(&game, name);
+            game.teleport_to(Target::Guest(conn), at, None, true);
+        }
+        until(&mut game, "three regions", 240, |g| {
+            regions_of(g, Dim::Overworld) == 3
+                && ["Alpha", "Bravo", "Delta"]
+                    .iter()
+                    .all(|n| find(g, n).is_some_and(|h| h.region.is_some()))
+        });
+        let base = connection_landings(&game);
+
+        heard.lock().unwrap().go = true;
+        let (delta_uuid, bravo_uuid) = (offline_uuid("Delta"), offline_uuid("Bravo"));
+        until(&mut game, "the mod's work and its tasks", 240, |_| {
+            let h = heard.lock().unwrap();
+            h.done && [1, 2, 3].iter().all(|t| h.tasks.iter().any(|x| x.0 == *t))
+        });
+        {
+            let h = heard.lock().unwrap();
+            let names: Vec<&str> = h.listed.iter().map(|l| l.0.as_str()).collect();
+            for name in ["Alpha", "Bravo", "Delta"] {
+                assert!(names.contains(&name), "{name} listed on the global tick: {names:?}");
+            }
+            let (_, at, health) = h.listed.iter().find(|l| l.0 == "Delta").unwrap();
+            assert!(is(Some(*at), west), "Delta's place read from another region: {at:?}");
+            assert!(*health > 0.0, "Delta's health read from another region");
+            assert!(h.ran, "the mod's command ran");
+            // Each ran on its own thread: in no order between them.
+            let mut tasks = h.tasks.clone();
+            tasks.sort();
+            assert_eq!(
+                tasks,
+                [(1, true), (2, true), (3, false)],
+                "the entity's and the chunk's tasks ran on regions' threads, the global one on the server's"
+            );
+        }
+        // The entity task changed Delta in their own region, and the command reached them there.
+        until(&mut game, "Delta changed in their region", 60, |g| {
+            in_region(g, "Delta", |w| {
+                w.lan.as_ref().unwrap().hub.guests.iter().any(|p| {
+                    p.name == "Delta" && p.game_mode == 3 && has_effect(p, "glowing")
+                })
+            })
+            .unwrap_or(false)
+        });
+        // The nickname and the hide reach the Tab lists of the other regions' players, the line its player.
+        until(&mut game, "the names, the hide and the line delivered", 120, |_| {
+            let renamed = |b: &Bot| {
+                b.seen
+                    .lock()
+                    .unwrap()
+                    .display_names
+                    .iter()
+                    .any(|(u, n)| *u == delta_uuid && n.contains("Wanderer"))
+            };
+            renamed(&alpha)
+                && renamed(&bravo)
+                && [&alpha, &delta]
+                    .iter()
+                    .all(|b| b.seen.lock().unwrap().tab_removed.contains(&bravo_uuid))
+                && delta
+                    .seen
+                    .lock()
+                    .unwrap()
+                    .chat
+                    .iter()
+                    .any(|l| l.contains("from the global tick"))
+        });
+        // Delta's client loaded (their far terrain may still be on its way), then they sneak: their region tells
+        // the mod of the input and the sneak. Before the load a player's input tells no one, as in vanilla.
+        delta.send(S::PlayerLoaded(Empty));
+        delta.send(S::PlayerInput(play::PlayerInput { flags: 0x20 }));
+        until(&mut game, "Delta's input and sneak heard", 60, |_| {
+            let h = heard.lock().unwrap();
+            h.sneaks.iter().any(|s| *s == ("Delta".to_owned(), true, true))
+                && h.inputs.iter().any(|i| *i == ("Delta".to_owned(), true))
+        });
+        assert!(heard.lock().unwrap().region_posts > 0, "level_tick_post ran in the regions");
+        let end = connection_landings(&game);
+        assert_eq!(base, end, "a native mod brought no region home");
+        for b in [&alpha, &bravo, &delta] {
+            let seen = b.seen.lock().unwrap();
+            assert!(seen.left.is_none(), "{} was kicked", b.name);
+            assert_eq!(seen.deaths, 0, "{} died", b.name);
+        }
+    });
 }

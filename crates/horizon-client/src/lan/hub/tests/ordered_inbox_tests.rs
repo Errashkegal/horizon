@@ -83,14 +83,14 @@ fn leaving_physical_guest_keeps_then_discards_its_queued_input_credit() {
     });
 }
 
-/// Packets held for a player away in a resident region reach its hub in order and none is dropped: the
-/// ones after a packet the server's thread has to see wait with it (`AwayInbox`).
+/// Packets held for a player away in a resident region reach its hub in order and none is dropped, a command
+/// among them while a native mod is loaded: the mod's hooks run in the region (`AwayInbox`), and nothing waits for
+/// the server's thread.
 #[test]
-fn an_away_players_packets_keep_their_order_around_one_for_the_server() {
+fn an_away_players_packets_reach_their_region_in_order_with_a_native_mod_loaded() {
     let (mut hub, _out) = hub_with_a_guest();
     let conn = hub.guests[0].conn;
     hub.away.insert(conn);
-    // A native mod may have to hear a command first, so the server's thread handles it.
     hub.mods_loaded = true;
     publish_packet(&hub, S::PlayerLoaded(horizon_protocol::packets::Empty));
     publish_packet(
@@ -101,28 +101,23 @@ fn an_away_players_packets_keep_their_order_around_one_for_the_server() {
     );
     publish_packet(&hub, S::ClientTickEnd(horizon_protocol::packets::Empty));
     with_input_context(|ctx| drop(hub.poll(ctx)));
+    assert!(matches!(
+        hub.away_needs_server(),
+        crate::lan::hub::AwayNeed::Conns(conns) if conns.is_empty()
+    ));
     let mut region = hub.region_shell();
     region.guests.push(hub.guests.remove(0));
     with_input_context(|ctx| drop(region.poll_region(ctx)));
     let inbox: Vec<_> = region.guests[0].inbox.iter().collect();
     assert!(matches!(
         inbox.as_slice(),
-        [InboxItem::Packet(S::PlayerLoaded(_), _)]
+        [
+            InboxItem::Packet(S::PlayerLoaded(_), _),
+            InboxItem::Packet(S::ChatCommand(_), _),
+            InboxItem::Packet(S::ClientTickEnd(_), _),
+        ]
     ));
-    let held: Vec<&str> = hub.away_inbox.peek(conn, |events| {
-        events
-            .iter()
-            .map(|e| match e {
-                NetEvent::Packet(c, p, _) if *c == conn => match **p {
-                    S::ChatCommand(_) => "server",
-                    S::ClientTickEnd(_) => "tick end",
-                    _ => "other",
-                },
-                _ => "other",
-            })
-            .collect()
-    });
-    assert_eq!(held, ["server", "tick end"]);
+    assert_eq!(hub.away_inbox.peek(conn, |events| events.len()), 0);
 }
 
 fn say(text: &str) -> S {

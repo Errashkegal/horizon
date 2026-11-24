@@ -358,42 +358,6 @@ fn take_tracking(
     }
 }
 
-/// Whether a player's packet stays inside the player's region, so its region thread handles it. What reaches
-/// other players or the whole server (chat, commands, respawning, settings, mod messages) is the server's.
-pub(crate) fn region_local(p: &S) -> bool {
-    matches!(
-        p,
-        S::AcceptTeleportation(_)
-            | S::PlayerAbilities(_)
-            | S::MovePlayerPos(_)
-            | S::MovePlayerPosRot(_)
-            | S::MovePlayerRot(_)
-            | S::MovePlayerStatus(_)
-            | S::PlayerLoaded(_)
-            | S::ChunkBatchReceived(_)
-            | S::Pong(_)
-            | S::KeepAlive(_)
-            | S::ClientTickEnd(_)
-            | S::PlayerInput(_)
-            | S::PlayerCommand(_)
-            | S::PlayerAction(_)
-            | S::Punch(_)
-            | S::Attack(_)
-            | S::Interact(_)
-            | S::UseItemOn(_)
-            | S::UseItem(_)
-            | S::SetCarriedItem(_)
-            | S::MoveVehicle(_)
-            | S::PaddleBoat(_)
-            | S::SetCreativeModeSlot(_)
-            | S::ContainerClick(_)
-            | S::ContainerClose(_)
-            | S::ContainerButtonClick(_)
-            | S::PickItemFromBlock(_)
-            | S::PickItemFromEntity(_)
-    )
-}
-
 /// What of the events held for away players the server's thread has to see ([`Hub::away_needs_server`]).
 pub enum AwayNeed {
     /// Every region comes home, for the reason.
@@ -558,6 +522,10 @@ pub struct Hub {
     pub(crate) away_inbox: Arc<AwayInbox>,
     /// This is a region's hub (`region_shell`): the chat lines its players said are kept in `region_chat_out`.
     pub region_shell: bool,
+    /// This hub's number among the server's (`Shared::hub_number`), and the revision of the shared names it has
+    /// taken in (`sync_shared_names`).
+    hub_number: u64,
+    names_seen: u64,
     /// Chat lines said by players of this hub that players away in resident regions have to be sent too: the
     /// server's thread carries them there ([`RegionChat`]). Only filled while regions are resident.
     pub region_chat_out: Vec<chat::RegionChat>,
@@ -990,7 +958,8 @@ impl Hub {
         self.flat_world = from.flat_world;
         self.debug_world = from.debug_world;
         self.teams = from.teams.clone();
-        self.nicknames = from.nicknames.clone();
+        // Nicknames, Tab list names and hides come through the shared names (`sync_shared_names`): a copy here
+        // would leave that sync nothing to tell this hub's players.
         self.ops = from.ops.clone();
         self.entity_range_percent = from.entity_range_percent;
         self.spawn_protection = from.spawn_protection;
@@ -1167,6 +1136,7 @@ impl Hub {
         let clock_ids = (0..sync.dynamic.len("minecraft:world_clock") as i32).collect();
         let mut encoder = encoder;
         encoder.set_dimension(config.levels.get(&config.dimension));
+        let hub_number = lan.shared.hub_number();
         Self {
             payload_player_epoch: None,
             lan,
@@ -1217,6 +1187,8 @@ impl Hub {
             away_duplicates: Vec::new(),
             away_inbox: Arc::default(),
             region_shell: false,
+            hub_number,
+            names_seen: 0,
             region_chat_out: Vec::new(),
             replay: Vec::new(),
             entities: Default::default(),
@@ -1406,6 +1378,7 @@ impl Hub {
         self.lan.shared.roster_set(super::RosterEntry {
             conn: g.conn,
             uuid: g.uuid,
+            entity_id: g.entity_id as u32,
             sender: g.sender.clone(),
             info: self.player_info(g.uuid, &g.name, g.game_mode, 0),
             latency: g.latency.clone(),
@@ -1947,6 +1920,57 @@ impl Hub {
                         viewer.tab_hidden.remove(&uuid);
                     }
                     viewer.moved = true;
+                });
+            }
+        }
+        self.sync_hidden_far();
+    }
+
+    /// [`Self::sync_hidden`] for the players other hubs hold (resident regions): this hub's players lose those
+    /// hidden from them from their lists and get back those they see again, with the entry the roster has. Their
+    /// entities are never tracked here (regions whose views touch merge), so the lists are all there is.
+    fn sync_hidden_far(&mut self) {
+        let far: Vec<u128> = self
+            .far_players()
+            .into_iter()
+            .map(|f| f.uuid)
+            .filter(|u| {
+                self.hidden.contains_key(u) || self.guests.iter().any(|g| g.tab_hidden.contains(u))
+            })
+            .collect();
+        if far.is_empty() {
+            return;
+        }
+        for i in 0..self.guests.len() {
+            if !(self.guests[i].placed || self.guests[i].held)
+                || !self.guests[i].participates_online()
+            {
+                continue;
+            }
+            for &uuid in &far {
+                let viewer = &self.guests[i];
+                let hide = !self.sees(viewer.permission, uuid);
+                if hide == viewer.tab_hidden.contains(&uuid) {
+                    continue;
+                }
+                let packet = if hide {
+                    C::PlayerInfoRemove(play::PlayerInfoRemove { uuids: vec![uuid] })
+                } else {
+                    let Some(info) = self.lan.shared.roster_info(uuid) else {
+                        continue;
+                    };
+                    C::PlayerInfoUpdate(play::PlayerInfoUpdate {
+                        actions: Self::INFO_ACTIONS,
+                        entries: vec![info],
+                    })
+                };
+                self.guests.update(i, |viewer| {
+                    viewer.send(&packet);
+                    if hide {
+                        viewer.tab_hidden.insert(uuid);
+                    } else {
+                        viewer.tab_hidden.remove(&uuid);
+                    }
                 });
             }
         }
@@ -3123,6 +3147,7 @@ impl Hub {
             }
         }
         crate::spans::time("lan_containers", || self.sync_containers(ctx.world));
+        self.sync_shared_names();
         self.sync_hidden();
         crate::spans::time("lan_track_entities", || self.track_entities(ctx));
         crate::spans::time("lan_player_state", || {
@@ -3150,6 +3175,8 @@ impl Hub {
                         dimension: g.dimension.clone(),
                         position: g.position,
                         rotation: [g.yaw, g.pitch],
+                        health: g.health,
+                        game_mode: g.game_mode,
                     },
                 )
             })
@@ -3540,37 +3567,26 @@ impl Hub {
         self.update_chunks_in(&*ctx.world, ctx.streaming);
     }
 
-    /// Whether a native mod may have to hear what an away player's connection sent before anything else
-    /// handles it: with one, the server's thread keeps what reaches past a player's own part of the level.
-    fn mods_listen(&self) -> bool {
-        self.mods_loaded || crate::native_client_hooks::has_mods()
-    }
-
-    /// Whether the region of an away player handles a packet of theirs on its own thread. All of them, but:
-    ///
-    /// - everything but [`region_local`] packets while a native mod may have to hear it first.
-    ///
-    /// A command is the region's: it runs there, and what it works on elsewhere is sent to the game that holds it
-    /// (game/administration/commands/region_scatter.rs). A difficulty change is the region's: it changes its copy
-    /// and tells the global tick, which every other region reads (global_tick.rs). So is a spectator's teleport: a
-    /// player in another region or level is found in the shared roster, and the spectator is handed to where they
-    /// stand. Chat is the region's: the line goes to its own players at once, and to the others through the
-    /// server's thread ([`chat::RegionChat`]); the chat filter, its mutes and the players' hits are the server's
-    /// one ([`SharedChatGuard`]).
-    pub fn region_handles(&self, p: &S) -> bool {
-        if self.mods_listen() {
-            return region_local(p);
-        }
+    /// Whether the region of an away player handles a packet of theirs on its own thread: all of them. A native
+    /// mod's hook for it runs there too, on the region that holds the player (docs/hosting.md, "Native mods with
+    /// regions on"). A command is the region's: it runs there, and what it works on elsewhere is sent to the game
+    /// that holds it (game/administration/commands/region_scatter.rs). A difficulty change is the region's: it
+    /// changes its copy and tells the global tick, which every other region reads (global_tick.rs). So is a
+    /// spectator's teleport: a player in another region or level is found in the shared roster, and the spectator
+    /// is handed to where they stand. Chat is the region's: the line goes to its own players at once, and to the
+    /// others through the server's thread ([`chat::RegionChat`]); the chat filter, its mutes and the players' hits
+    /// are the server's one ([`SharedChatGuard`]).
+    pub fn region_handles(&self, _p: &S) -> bool {
         true
     }
 
     /// Whether the region of an away player handles one of their held network events: a packet
-    /// ([`Hub::region_handles`]), their leave, or a payload of theirs, while no native mod listens.
+    /// ([`Hub::region_handles`]), their leave, or a payload of theirs.
     pub fn region_handles_event(&self, event: &NetEvent) -> bool {
         match event {
             NetEvent::Packet(_, p, _) => self.region_handles(p),
-            NetEvent::Left(..) => !self.mods_listen(),
-            NetEvent::RawPayload(delivery) => delivery.conn.is_some() && !self.mods_listen(),
+            NetEvent::Left(..) => true,
+            NetEvent::RawPayload(delivery) => delivery.conn.is_some(),
             NetEvent::Duplicate(_) | NetEvent::Joined(_) => false,
         }
     }
@@ -3594,11 +3610,10 @@ impl Hub {
                 continue;
             }
             match event {
-                NetEvent::Packet(conn, _, _) => add(*conn, "native mod"),
-                NetEvent::Left(conn, _) => add(*conn, "native mod"),
+                NetEvent::Packet(conn, _, _) | NetEvent::Left(conn, _) => add(*conn, "packet"),
                 NetEvent::RawPayload(delivery) => match delivery.conn {
-                    Some(conn) => add(conn, "native mod"),
-                    None => return AwayNeed::All("native mod"),
+                    Some(conn) => add(conn, "payload"),
+                    None => return AwayNeed::All("payload"),
                 },
                 // Never held for away players: the server's hub sees them at once (`Hub::poll`).
                 NetEvent::Duplicate(_) | NetEvent::Joined(_) => {}
@@ -5874,18 +5889,23 @@ impl Hub {
     }
 
     pub fn set_nickname(&mut self, uuid: u128, nickname: Option<String>) {
+        let shared = nickname.clone();
+        self.lan.shared.change_names(self.hub_number, uuid, |n| match shared {
+            Some(s) => {
+                n.nicknames.insert(uuid, s);
+            }
+            None => {
+                n.nicknames.remove(&uuid);
+            }
+        });
         match nickname {
             Some(n) => self.nicknames.insert(uuid, n),
             None => self.nicknames.remove(&uuid),
         };
-        let Some(guest) = self
-            .guests
-            .iter()
-            .find(|g| g.uuid == uuid && g.participates_online())
-        else {
+        let Some(name) = self.online_name(uuid) else {
             return;
         };
-        let display_name = self.tab_list_name(uuid, &guest.name);
+        let display_name = self.tab_list_name(uuid, &name);
         self.broadcast(&C::PlayerInfoUpdate(play::PlayerInfoUpdate {
             actions: 0x20,
             entries: vec![play::PlayerInfo {
@@ -5894,6 +5914,155 @@ impl Hub {
                 ..Default::default()
             }],
         }));
+    }
+
+    /// The name of a player on the server: one of this hub's, or one another hub holds (the shared roster).
+    pub fn online_name(&self, uuid: u128) -> Option<String> {
+        if let Some(g) = self
+            .guests
+            .iter()
+            .find(|g| g.uuid == uuid && g.participates_online())
+        {
+            return Some(g.name.clone());
+        }
+        self.far_player(uuid).map(|f| f.name)
+    }
+
+    /// A player another hub holds (a resident region's, or the server's for a region's hub), as the shared roster
+    /// last had them. None for one of this hub's, and with regions off.
+    pub fn far_player(&self, uuid: u128) -> Option<super::FarPlayer> {
+        self.lan
+            .shared
+            .roster_far(|c| self.guest(c).is_some(), |e| e.uuid == uuid)
+    }
+
+    /// [`Self::far_player`] by entity id.
+    pub fn far_player_by_entity(&self, entity_id: u32) -> Option<super::FarPlayer> {
+        self.lan
+            .shared
+            .roster_far(|c| self.guest(c).is_some(), |e| e.entity_id == entity_id)
+    }
+
+    /// [`Self::far_player`] by name, in any case.
+    pub fn far_player_named(&self, name: &str) -> Option<super::FarPlayer> {
+        self.lan.shared.roster_far(
+            |c| self.guest(c).is_some(),
+            |e| {
+                e.info
+                    .name
+                    .as_deref()
+                    .is_some_and(|n| n.eq_ignore_ascii_case(name))
+            },
+        )
+    }
+
+    /// Every player the other hubs hold.
+    pub fn far_players(&self) -> Vec<super::FarPlayer> {
+        self.lan.shared.roster_far_all(|c| self.guest(c).is_some())
+    }
+
+    /// Hides `uuid` from the players below `level` (None: shows them again), for every hub of the server: this
+    /// hub's lists follow at its tick (`sync_hidden`), the others' at theirs (`sync_shared_names`).
+    pub fn set_hidden(&mut self, uuid: u128, level: Option<u8>) {
+        self.lan.shared.change_names(self.hub_number, uuid, |n| match level {
+            Some(l) => {
+                n.hidden.insert(uuid, l);
+            }
+            None => {
+                n.hidden.remove(&uuid);
+            }
+        });
+        match level {
+            Some(level) => self.hidden.insert(uuid, level),
+            None => self.hidden.remove(&uuid),
+        };
+    }
+
+    /// Takes in the nicknames, Tab list names and hides another hub of the server set since this one last looked
+    /// (`Shared::names_since`), and tells this hub's players: a new name in their lists at once, a hide or a show
+    /// by `sync_hidden`. A load of an atomic while nothing changed, so with regions off it costs nothing.
+    fn sync_shared_names(&mut self) {
+        let shared = Arc::clone(&self.lan.shared);
+        if shared.names_revision() == self.names_seen {
+            return;
+        }
+        let local: Vec<u128> = self
+            .nicknames
+            .keys()
+            .chain(self.list_names.keys())
+            .chain(self.hidden.keys())
+            .copied()
+            .collect();
+        type Entry = (u128, Option<String>, Option<crate::text::Text>, Option<u8>);
+        let (changed, now): (Vec<Entry>, u64) =
+            shared.names_since(self.hub_number, self.names_seen, |names, since| {
+                let mut players: Vec<u128> = match since {
+                    super::NamesSince::Nothing => Vec::new(),
+                    super::NamesSince::Players(p) => p,
+                    super::NamesSince::All => names
+                        .nicknames
+                        .keys()
+                        .chain(names.list_names.keys())
+                        .chain(names.hidden.keys())
+                        .copied()
+                        .chain(local)
+                        .collect(),
+                };
+                players.sort_unstable();
+                players.dedup();
+                players
+                    .into_iter()
+                    .map(|u| {
+                        (
+                            u,
+                            names.nicknames.get(&u).cloned(),
+                            names.list_names.get(&u).cloned(),
+                            names.hidden.get(&u).copied(),
+                        )
+                    })
+                    .collect()
+            });
+        self.names_seen = now;
+        for (uuid, nickname, list_name, hidden) in changed {
+            let shown = (self.nicknames.get(&uuid), self.list_names.get(&uuid))
+                != (nickname.as_ref(), list_name.as_ref());
+            match nickname {
+                Some(n) => self.nicknames.insert(uuid, n),
+                None => self.nicknames.remove(&uuid),
+            };
+            match list_name {
+                Some(n) => self.list_names.insert(uuid, n),
+                None => self.list_names.remove(&uuid),
+            };
+            match hidden {
+                Some(l) => self.hidden.insert(uuid, l),
+                None => self.hidden.remove(&uuid),
+            };
+            if shown && let Some(name) = self.online_name(uuid) {
+                self.send_display_name(uuid, &name);
+            }
+        }
+    }
+
+    /// The player's Tab list name as it is now, to this hub's players who list them.
+    fn send_display_name(&self, uuid: u128, name: &str) {
+        let packet = C::PlayerInfoUpdate(play::PlayerInfoUpdate {
+            actions: 0x20,
+            entries: vec![play::PlayerInfo {
+                uuid,
+                display_name: Some(self.tab_list_name(uuid, name)),
+                ..Default::default()
+            }],
+        });
+        self.broadcast_to(
+            &packet,
+            self.guests.simulation_iter().filter(|g| {
+                g.participates_online()
+                    && (g.placed || g.held)
+                    && (g.uuid == uuid
+                        || (self.sees(g.permission, uuid) && !g.tab_hidden.contains(&uuid)))
+            }),
+        );
     }
 
     /// `viewer_entity_spawn`: an `AddEntity` of `kind` (its registry id, `entity_type`) with entity id
@@ -5980,18 +6149,23 @@ impl Hub {
     /// list (None: the nickname or real name again), sent to everyone at once
     /// (`ClientboundPlayerInfoUpdatePacket` `UPDATE_DISPLAY_NAME`) and kept for a rejoin.
     pub fn set_list_name(&mut self, uuid: u128, name: Option<crate::text::Text>) {
+        let shared = name.clone();
+        self.lan.shared.change_names(self.hub_number, uuid, |n| match shared {
+            Some(s) => {
+                n.list_names.insert(uuid, s);
+            }
+            None => {
+                n.list_names.remove(&uuid);
+            }
+        });
         match name {
             Some(name) => self.list_names.insert(uuid, name),
             None => self.list_names.remove(&uuid),
         };
-        let Some(guest) = self
-            .guests
-            .iter()
-            .find(|g| g.uuid == uuid && g.participates_online())
-        else {
+        let Some(guest_name) = self.online_name(uuid) else {
             return;
         };
-        let display_name = self.tab_list_name(uuid, &guest.name);
+        let display_name = self.tab_list_name(uuid, &guest_name);
         // The held players too: a client held for its hand-over already has this entry (the login sent
         // it), and `place_arrival` sends only the newcomer's own. A viewer a mod hid the player from has no
         // entry for them and is told nothing: the update would give away their UUID and name. The player's

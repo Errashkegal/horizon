@@ -1009,6 +1009,9 @@ impl Game<'_> {
         // The task queues are the server's, one set for all its games, and so is the global tick.
         self.regions.tasks = Arc::clone(&from.regions.tasks);
         self.regions.global = Arc::clone(&from.regions.global);
+        // The native mods' open world: the same handles and delayed tasks on every thread.
+        self.native_lifecycle
+            .share_world_from(&from.native_lifecycle);
         self.world_flat = from.world_flat;
         self.world_debug = from.world_debug;
         // The server's tables, shared: building them reads every item and recipe file from disk.
@@ -2052,11 +2055,6 @@ impl Game<'_> {
         match host.hub.away_needs_server() {
             AwayNeed::All(why) => return Some(Land::All(why)),
             AwayNeed::Conns(conns) => {
-                // A native mod hook for a player (a command, a mod message, a leave) may reach any other
-                // player or their entities (`/invsee`, a trade, a voice group): every region comes home.
-                if !conns.is_empty() && host.hub.mods_loaded {
-                    return Some(Land::All("native mod"));
-                }
                 for (c, why) in conns {
                     match slot_of(c) {
                         Some(k) => add(k, why),
@@ -2424,16 +2422,6 @@ impl Game<'_> {
         Some(self.live_entity_ids().len() + lent)
     }
 
-    /// Brings every resident region home before a native mod runs a command (`/tp`, `/execute`...): its selectors
-    /// and teleports find players and chunks in the server's own game only, and a player away in a region is
-    /// not there, so the command would fail ("no entity was found"). A no-op where nothing is away.
-    pub(super) fn land_residents_for_native_command(&mut self) {
-        if self.regions.worker || self.regions.resident.is_empty() {
-            return;
-        }
-        self.land_residents();
-    }
-
     /// The ids of the regions that tick on threads of their own this tick, in every level: where a command that
     /// reaches every region sends its tasks (those home are the server's game's part).
     pub(super) fn live_region_ids(&self) -> Vec<super::region_map::RegionId> {
@@ -2507,6 +2495,14 @@ impl Game<'_> {
             running: Some(true),
             packets_drained: false,
         };
+        // The native mods' tasks for its entities and chunks, then its part of the level's tick hooks: a level's
+        // `level_tick_pre` and `level_tick_post` run for the server's part and for each region's, each reading the
+        // chunks and entities it holds.
+        self.run_native_placed_tasks();
+        let level = self.level(self.dim.id());
+        if let Some(level) = level {
+            self.native_level_tick_pre(level);
+        }
         // Its own chunks: the ones its players' areas need are loaded, generated, lit and unloaded here, on this
         // thread and the shared workers, as the server's tick does for the chunks no region owns.
         self.update_dedicated_streaming();
@@ -2583,6 +2579,9 @@ impl Game<'_> {
         let counts = self.sleep_counts();
         if let Some(h) = self.lan.as_mut() {
             h.hub.away_sleep = counts;
+        }
+        if let Some(level) = level {
+            self.native_level_tick_post(level);
         }
         // The light its block changes made is worked out by its own streamer at the start of the next tick
         // (`update_world`), as the server's is for the chunks it holds: small edits at once, a big batch (a

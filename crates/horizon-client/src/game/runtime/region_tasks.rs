@@ -488,11 +488,18 @@ impl Game<'_> {
     }
 
     /// Whether this game holds the entity `uuid`: a player placed in its hub, or an entity of its level.
-    fn holds_entity(&self, uuid: u128) -> bool {
+    pub(super) fn holds_entity(&self, uuid: u128) -> bool {
         self.lan
             .as_ref()
             .is_some_and(|h| h.hub.guests.iter().any(|g| g.uuid == uuid && g.placed))
             || self.target_by_uuid(uuid).is_some()
+    }
+
+    /// Whether this game owns chunk `chunk` of `dim` for the tasks queued on it: the region that owns it, or the
+    /// server's game for a chunk no region owns (and every chunk with regions off).
+    pub(super) fn owns_chunk_for_tasks(&self, dim: Dim, chunk: (i32, i32)) -> bool {
+        let id = self.regions.link.as_ref().map_or(SERVER, |l| l.id);
+        self.regions.tasks.owner(dim, chunk) == id
     }
 
     /// Where the player `uuid` stands, when this game holds them.
