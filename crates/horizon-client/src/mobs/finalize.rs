@@ -2581,7 +2581,7 @@ pub fn find_variant_index(s: Species, name: &str) -> Option<u8> {
 }
 /// The game's own index of a variant (`name` without the `minecraft:` namespace).
 fn builtin_variant_index(s: Species, name: &str) -> Option<usize> {
-    let i = match s {
+    match s {
         Species::Cat => super::tame::CAT_VARIANTS.iter().position(|v| *v == name),
         Species::Wolf => super::tame::WOLF_VARIANTS.iter().position(|v| v.0 == name),
         // Rabbit.Variant and Parrot.Variant, in their registry order.
@@ -2613,8 +2613,7 @@ fn builtin_variant_index(s: Species, name: &str) -> Option<usize> {
         _ => ["temperate", "warm", "cold"]
             .iter()
             .position(|v| *v == name),
-    };
-    i
+    }
 }
 /// The variant data component a mob reports (`Entity.get`, e.g.
 /// `Wolf.get(DataComponents.WOLF_VARIANT)`): component id and registry entry.
@@ -2685,9 +2684,7 @@ pub fn sound_index(s: Species, name: &str) -> Option<u8> {
 /// as the game's index. The game's own entries before a world installs its own.
 pub fn random_sound_variant(s: Species, random: &mut impl RandomSource) -> Option<u8> {
     let names = sound_registry(s).and_then(super::pack_variants::sound_names);
-    let count = names
-        .as_ref()
-        .map_or(sound_variants(s).len(), Vec::len);
+    let count = names.as_ref().map_or(sound_variants(s).len(), Vec::len);
     let i = random.next_int_bound(count as i32).ok()? as usize;
     match names {
         Some(names) => sound_index(s, &names[i]),
@@ -2699,10 +2696,9 @@ pub fn sound_name(s: Species, index: u8) -> Option<&'static str> {
     let builtin = sound_variants(s);
     match builtin.get(index as usize) {
         Some(name) => Some(name),
-        None => super::pack_variants::added_name(
-            sound_registry(s)?,
-            index as usize - builtin.len(),
-        ),
+        None => {
+            super::pack_variants::added_name(sound_registry(s)?, index as usize - builtin.len())
+        }
     }
 }
 /// A sound of the mob's `*_sound_variant` set (`Pig.getSoundSet`,

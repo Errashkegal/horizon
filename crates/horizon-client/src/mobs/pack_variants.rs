@@ -217,9 +217,16 @@ mod tests {
         ));
         let dir = root.join("data/minecraft/wolf_variant");
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("pale.json"), r#"{"spawn_conditions":[{"priority":0}]}"#).unwrap();
-        std::fs::write(dir.join("woods.json"), r#"{"spawn_conditions":[{"priority":1}]}"#)
-            .unwrap();
+        std::fs::write(
+            dir.join("pale.json"),
+            r#"{"spawn_conditions":[{"priority":0}]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("woods.json"),
+            r#"{"spawn_conditions":[{"priority":1}]}"#,
+        )
+        .unwrap();
         let file = |v: Value| vec![serde_json::to_vec(&v).unwrap()];
         let files = vec![
             (

@@ -134,7 +134,9 @@ impl Game<'_> {
     }
     /// The world's variant registries (its packs' over the game's own), or the
     /// game's when no world tables are loaded.
-    pub(in crate::game) fn spawn_registries(&self) -> &horizon_client::mobs::finalize::SpawnRegistries {
+    pub(in crate::game) fn spawn_registries(
+        &self,
+    ) -> &horizon_client::mobs::finalize::SpawnRegistries {
         match &self.world_tables {
             Some(tables) => &tables.spawn_registries,
             None => self.res.spawn_registries(),

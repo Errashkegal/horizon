@@ -461,15 +461,13 @@ impl Game<'_> {
         // The variant registries are the server's, frozen when it starts: a `/reload` keeps them.
         let spawn_registries = match self.world_tables.as_ref().filter(|_| reload) {
             Some(tables) => tables.spawn_registries.clone(),
-            None => Arc::new(
-                horizon_client::mobs::finalize::SpawnRegistries::load_with(
-                    root,
-                    &overlay,
-                    pack_tags
-                        .get("worldgen/structure")
-                        .unwrap_or(&HashMap::new()),
-                ),
-            ),
+            None => Arc::new(horizon_client::mobs::finalize::SpawnRegistries::load_with(
+                root,
+                &overlay,
+                pack_tags
+                    .get("worldgen/structure")
+                    .unwrap_or(&HashMap::new()),
+            )),
         };
         Ok((
             Some(WorldTables {
