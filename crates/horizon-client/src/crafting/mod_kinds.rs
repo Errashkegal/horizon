@@ -212,6 +212,42 @@ impl Recipes {
 pub(crate) mod tests;
 
 impl Recipes {
+    /// `RecipeManager.getRecipeFor(CRAFTING, input, level, recipeHint)`: the
+    /// hint (a recipe id, with or without `minecraft:`) when it matches the
+    /// grid, otherwise the first match, as `find_with`.
+    pub fn find_hinted(
+        &self,
+        context: &LoopContext,
+        grid: &[Option<ItemStack>],
+        size: usize,
+        hint: Option<&str>,
+        map_scale: &dyn Fn(i32) -> Option<u8>,
+    ) -> Option<(&str, ItemStack)> {
+        let hinted = hint.and_then(|hint| {
+            let bare = hint.strip_prefix("minecraft:").unwrap_or(hint);
+            self.crafting.iter().find(|(n, _)| n == hint || n == bare)
+        });
+        if let Some((id, recipe)) = hinted {
+            let result = match recipe {
+                Recipe::Mod(recipe) => snapshot_dimensions(grid, size, size, size)
+                    .and_then(|input| recipe.assemble_owned(input)),
+                _ => Input::of_rect(grid, size, size, size).and_then(|input| {
+                    let stacks = InputStacks::from_input(&input);
+                    let ctx = Context {
+                        recipes: self,
+                        context,
+                        map_scale,
+                    };
+                    Self::assemble_if_matches(&ctx, &input, stacks.as_slice(), recipe)
+                }),
+            };
+            if let Some(output) = result {
+                return output.map(|output| (id.as_str(), output));
+            }
+        }
+        self.find_with(context, grid, size, map_scale)
+    }
+
     /// Lookup preserves the dimensions supplied to recipe_for, including rectangles.
     pub fn find_with_dimensions(
         &self,

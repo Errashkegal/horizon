@@ -84,6 +84,18 @@ pub(super) fn load_player(menu: &mut Menu, g: &Guest) {
     menu.carried = g.carried.clone();
 }
 
+/// The guest's 2x2 crafting grid (`craft_grid`) into their kept inventory menu: only the slots
+/// that differ. In vanilla the grid lives in the menu, so a click on an unchanged grid makes no
+/// result again; writing the same stacks back would, with no recipe hint, and replace what a
+/// recipe-book placement made (`InventoryMenu.finishPlacingRecipe`) with the first match.
+fn load_craft_grid(menu: &mut Menu, env: &Env, grid: [Option<ItemStack>; 4]) {
+    for (k, stack) in grid.into_iter().enumerate() {
+        if menu.slot(1 + k) != stack.as_ref() {
+            menu.set_slot(env, 1 + k, stack);
+        }
+    }
+}
+
 /// The vanilla menu engine's kind for a guest's menu over block entity `entity`, with the
 /// container's slots: a furnace's, a brewing stand's, a crafter's, or a content mod's menu type
 /// with its slots' rules. None for the others, whose clicks the hub runs.
@@ -396,9 +408,7 @@ impl Game<'_> {
             .unwrap_or_else(|| Box::new(Menu::new(Kind::Inventory)));
         let grid = host.hub.guests[gi].craft_grid.clone();
         let Some(changed) = self.guest_menu_op(gi, &mut menu, |menu, env| {
-            for (k, s) in grid.into_iter().enumerate() {
-                menu.set_slot(env, 1 + k, s);
-            }
+            load_craft_grid(menu, env, grid);
             let before: Vec<_> = (0..menu.slot_count())
                 .map(|s| menu.slot(s).cloned())
                 .collect();
@@ -1037,9 +1047,7 @@ impl Game<'_> {
                 .unwrap_or_else(|| Box::new(Menu::new(Kind::Inventory)));
             let grid = host.hub.guests[gi].craft_grid.clone();
             let placed = self.guest_menu_op(gi, &mut menu, |menu, env| {
-                for (k, s) in grid.into_iter().enumerate() {
-                    menu.set_slot(env, 1 + k, s);
-                }
+                load_craft_grid(menu, env, grid);
                 apply(menu, env)
             })?;
             let host = self.lan.as_mut()?;
@@ -2228,6 +2236,10 @@ mod lending_tests;
 #[cfg(test)]
 #[path = "lan_crafting/stonecutter_stat_tests.rs"]
 mod stonecutter_stat_tests;
+
+#[cfg(test)]
+#[path = "lan_crafting/recipe_hint_tests.rs"]
+mod recipe_hint_tests;
 
 #[cfg(test)]
 mod empty_ingredient_placement_tests {
