@@ -1380,7 +1380,10 @@ mod tests {
         let l = t.levels();
         assert!(l.entity_ticking(100, -7) && !l.entity_ticking(101, -7));
         assert!(l.block_ticking(101, -6) && !l.block_ticking(102, -7));
-        assert!(t.portal_tickets().is_empty(), "chunk_tickets.dat saves none");
+        assert!(
+            t.portal_tickets().is_empty(),
+            "chunk_tickets.dat saves none"
+        );
         assert!(t.keeps_dimension_active());
         // Not yet loaded: the timeout waits.
         t.tick_portal(|_| false);
