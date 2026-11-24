@@ -2357,9 +2357,23 @@ fn neighbour_updates_post_game_events_without_a_source() {
         &[("instrument", "harp"), ("note", "0"), ("powered", "false")],
     );
     w.put(note, harp);
-    w.place("lever", BlockPos::new(0, 0, 0), Direction::Up, 0.0, 60.0, 0.0);
+    w.place(
+        "lever",
+        BlockPos::new(0, 0, 0),
+        Direction::Up,
+        0.0,
+        60.0,
+        0.0,
+    );
     for x in 1..=2 {
-        w.place("redstone", BlockPos::new(x, 0, 0), Direction::Up, 0.0, 60.0, 0.0);
+        w.place(
+            "redstone",
+            BlockPos::new(x, 0, 0),
+            Direction::Up,
+            0.0,
+            60.0,
+            0.0,
+        );
     }
     let support = BlockPos::new(6, 1, 0);
     let torch = BlockPos::new(6, 2, 0);
@@ -2371,7 +2385,11 @@ fn neighbour_updates_post_game_events_without_a_source() {
     w.level.events.clear();
     let lever = BlockPos::new(0, 1, 0);
     assert_eq!(w.use_block(lever), InteractionResult::Success);
-    assert_eq!(w.prop(note, "powered"), "true", "the wire powers the note block");
+    assert_eq!(
+        w.prop(note, "powered"),
+        "true",
+        "the wire powers the note block"
+    );
     let events = game_event_sources(&w);
     assert!(
         events.contains(&("minecraft:block_activate", lever, false)),
@@ -2383,10 +2401,14 @@ fn neighbour_updates_post_game_events_without_a_source() {
     );
 
     w.level.events.clear();
-    assert!(w
-        .f
-        .behaviours
-        .player_destroy_block(&mut w.level, &mut w.ticks, support, false, true, None));
+    assert!(w.f.behaviours.player_destroy_block(
+        &mut w.level,
+        &mut w.ticks,
+        support,
+        false,
+        true,
+        None
+    ));
     assert_eq!(w.get(torch), w.id("air", &[]), "the torch lost its support");
     let events = game_event_sources(&w);
     assert!(
