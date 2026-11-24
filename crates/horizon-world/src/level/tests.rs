@@ -2654,7 +2654,11 @@ fn with_tnt_explodes_off_only_a_powered_tnt_stays() {
     let powered = BlockPos::new(5, 1, 5);
     w.put(powered.offset(1, 0, 0), w.id("redstone_block", &[]));
     w.set(powered, tnt);
-    assert_eq!(w.get(powered), tnt, "a refused prime leaves the powered TNT");
+    assert_eq!(
+        w.get(powered),
+        tnt,
+        "a refused prime leaves the powered TNT"
+    );
 
     let unstable = BlockPos::new(-5, 1, -5);
     w.put(unstable, w.id("tnt", &[("unstable", "true")]));
