@@ -1408,10 +1408,86 @@ fn the_tracked_dragon_lists_its_data_defaults() {
         assert_eq!(
             state.defaults,
             vec![
+                (4, serializer::BOOLEAN, Value::Bool(false)),
                 (9, serializer::FLOAT, Value::Float(1.0)),
                 (15, serializer::BYTE, Value::Byte(0)),
                 (16, serializer::INT, Value::Int(10)),
             ]
         );
+    });
+}
+
+/// The dragon sounds a game played, by event name, from its captured sounds.
+fn dragon_sounds(game: &Game<'_>, event: &str) -> usize {
+    game.audio
+        .capture
+        .as_ref()
+        .unwrap()
+        .iter()
+        .filter(|s| s.event == event)
+        .count()
+}
+
+/// `EnderDragon.onFlap` and the client growl of `aiStep` check `isSilent`: a
+/// client's copy of a dragon the server marked silent (`DATA_SILENT`) makes
+/// neither sound, while the same copy without the mark, flying its holding
+/// pattern, beats its wings and growls within 400 ticks (`growlTime` is at
+/// most 399).
+#[test]
+#[ignore = "daily"]
+fn a_silent_dragons_client_copy_neither_flaps_nor_growls() {
+    super::super::native_entity_refs::tests::with_game(|game| {
+        for silent in [false, true] {
+            let mut dragon = Dragon::new(Vec3::new(0.5, 100.0, 0.5), 0.0, 0);
+            dragon.id = 15;
+            game.dragon.replace(dragon);
+            // In the holding pattern (phase 0): a hovering dragon sits, and never growls.
+            game.remote_dragon_data(15, &[(4, 0, Value::Bool(silent)), (16, 0, Value::Int(0))]);
+            game.audio.capture = Some(Vec::new());
+            for _ in 0..400 {
+                game.tick_remote_dragon(None);
+            }
+            let flaps = dragon_sounds(game, "minecraft:entity.ender_dragon.flap");
+            let growls = dragon_sounds(game, "minecraft:entity.ender_dragon.growl");
+            if silent {
+                assert_eq!((flaps, growls), (0, 0), "a silent dragon is heard");
+            } else {
+                assert!(flaps > 0 && growls > 0, "flaps {flaps}, growls {growls}");
+            }
+        }
+    });
+}
+
+/// The server leaves the flaps and growls to the clients (`onFlap` and the
+/// growl run only where `level().isClientSide()`), and tells them a dragon
+/// is silent through `DATA_SILENT`, whose ambient sound it then keeps quiet
+/// (`Entity.playSound` checks `isSilent`).
+#[test]
+#[ignore = "daily"]
+fn the_server_sends_a_dragons_silence_and_never_its_flaps_or_growls() {
+    super::super::native_entity_refs::tests::with_game(|game| {
+        game.set_allow_commands(true);
+        for silent in [false, true] {
+            let _ = game.dragon.extract();
+            let nbt = if silent { "{Silent:1b}" } else { "{}" };
+            game.summon_with_nbt("minecraft:ender_dragon", [0.5, 100.0, 0.5], nbt)
+                .unwrap();
+            game.assign_dragon_and_crystal_ids();
+            let state = game.lan_dragon_state().unwrap();
+            assert_eq!(
+                state.meta.iter().any(|e| e.0 == 4 && e.2 == Value::Bool(true)),
+                silent,
+                "DATA_SILENT in {:?}",
+                state.meta
+            );
+            game.audio.capture = Some(Vec::new());
+            for _ in 0..400 {
+                game.tick_dragon();
+            }
+            assert_eq!(dragon_sounds(game, "minecraft:entity.ender_dragon.flap"), 0);
+            assert_eq!(dragon_sounds(game, "minecraft:entity.ender_dragon.growl"), 0);
+            let ambient = dragon_sounds(game, "minecraft:entity.ender_dragon.ambient");
+            assert_eq!(ambient == 0, silent, "{ambient} ambient sounds");
+        }
     });
 }
