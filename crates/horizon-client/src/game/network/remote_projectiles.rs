@@ -580,6 +580,20 @@ impl Game<'_> {
                 }
             }
         }
+        // EyeOfEnder.DATA_ITEM_STACK: the stack an eye is drawn as.
+        if let Some(stack) = values
+            .iter()
+            .find_map(|(index, _, value)| match (index, value) {
+                (8, Value::Item(stack)) => Some(stack),
+                _ => None,
+            })
+            && self.end.eye_positions().any(|(e, _)| e == id)
+        {
+            if let Some(stack) = self.to_stack(stack) {
+                self.end.remote_eye_item(id, stack);
+            }
+            return;
+        }
         if self.potions.has_thrown(id) {
             // ThrowableItemProjectile.DATA_ITEM_STACK: the potion it is.
             for (index, _, value) in values {
