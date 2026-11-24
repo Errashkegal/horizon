@@ -41,7 +41,9 @@ fn client_game() -> Game<'static> {
         loaded.gui.unwrap(),
         options,
         settings,
-        Audio::silent(&horizon_assets::resource_source::ResourceSource::directory(root.clone())),
+        Audio::silent(&horizon_assets::resource_source::ResourceSource::directory(
+            root.clone(),
+        )),
         None,
     )
     .unwrap()
@@ -111,11 +113,17 @@ fn humanoid_mobs_draw_the_elytra_they_wear() {
     let small = wings(&game, &baby);
     assert!(!small.is_empty());
     let ratio = height(&small) / height(&adult);
-    assert!((ratio - 0.5).abs() < 0.01, "baby wings are half size: {ratio}");
+    assert!(
+        (ratio - 0.5).abs() < 0.01,
+        "baby wings are half size: {ratio}"
+    );
 
     // An enchanted elytra draws the armour glint over the wings.
     let mut enchanted = ItemStack::new("minecraft:elytra", 1);
     enchanted.enchant("minecraft:unbreaking", 1);
-    let glinting = wings(&game, &wearing(&game, "minecraft:skeleton", Some(enchanted)));
+    let glinting = wings(
+        &game,
+        &wearing(&game, "minecraft:skeleton", Some(enchanted)),
+    );
     assert!(glinting.iter().any(|v| v.layer == ARMOR_GLINT));
 }
