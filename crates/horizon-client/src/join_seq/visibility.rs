@@ -8,45 +8,40 @@ use std::{
     },
 };
 
-/// Process-wide outstanding entity passes, including unbound owners and parked levels.
-/// Admission is serialized with lending on the game thread.
-static PASSES: AtomicUsize = AtomicUsize::new(0);
-/// The outstanding passes taken outside every [`PassOwner`]'s scope: the server's own game's (and a window's).
-/// With no region game ticking it is the same number as [`PASSES`].
-static HOME: AtomicUsize = AtomicUsize::new(0);
+thread_local! {
+    /// Unsettled passes opened on this game thread outside every [`PassOwner`]'s scope, including parked levels
+    /// and unbound owners. Lending and save admission both start on the owning thread; another game's render or
+    /// simulation cannot block it.
+    static PASSES: Arc<AtomicUsize> = Arc::default();
+}
 
+/// The counter a pass taken on this thread now counts for: the [`PassOwner`] whose scope the thread is in (a
+/// region's thread while it ticks its game), or the thread's own.
+fn counter_here() -> Arc<AtomicUsize> {
+    OWNER
+        .with(|o| o.borrow().clone())
+        .unwrap_or_else(|| PASSES.with(Arc::clone))
+}
+
+/// Whether no pass counted here ([`counter_here`]) is outstanding.
 pub fn passes_settled() -> bool {
-    PASSES.load(Ordering::Relaxed) == 0
-}
-
-/// How many passes are outstanding now (what `passes_settled` says is not zero).
-pub fn passes_outstanding() -> usize {
-    PASSES.load(Ordering::Relaxed)
-}
-
-/// The outstanding passes no region game took ([`PassOwner`]): what the server's own save waits for, while region
-/// games tick (and lift their own) on other threads.
-pub fn home_passes_outstanding() -> usize {
-    HOME.load(Ordering::Relaxed)
+    counter_here().load(Ordering::Acquire) == 0
 }
 
 /// The passes one game takes while it runs on a thread of its own (a region's game): counted apart from the
-/// server's, so that each game's save waits for its own passes only. A pass taken while the owner's
+/// thread's, so that each game's save waits for its own passes only. A pass taken while the owner's
 /// [`PassOwner::scope`] is entered on that thread counts for it until it is dropped, on whatever thread.
 #[derive(Clone, Debug, Default)]
 pub struct PassOwner(Arc<AtomicUsize>);
 impl PassOwner {
     /// How many of this owner's passes are outstanding.
     pub fn outstanding(&self) -> usize {
-        self.0.load(Ordering::Relaxed)
+        self.0.load(Ordering::Acquire)
     }
     /// The passes this thread takes count for this owner until the guard drops.
     pub fn scope(&self) -> PassScope {
         let previous = OWNER.with(|o| o.replace(Some(Arc::clone(&self.0))));
         PassScope(previous)
-    }
-    fn key(&self) -> usize {
-        Arc::as_ptr(&self.0) as usize
     }
 }
 thread_local! {
@@ -63,33 +58,38 @@ impl Drop for PassScope {
 }
 
 /// With `HORIZON_TRACE_PASSES` set, every outstanding pass is remembered with the place that took it and the
-/// thread it was taken on, for [`pass_sites`]: a save that finds a pass lifted can then say whose it is.
+/// thread it was taken on, for [`pass_report`]: a save that finds a pass lifted can then say whose it is.
 fn tracing() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("HORIZON_TRACE_PASSES").is_some())
 }
 static NEXT_SITE: AtomicU64 = AtomicU64::new(0);
-/// Each traced pass: its owner ([`PassOwner::key`], 0 for the server's) and where it was taken.
+/// Each traced pass: the counter it counts for (its address) and where it was taken.
 static SITES: Mutex<BTreeMap<u64, (usize, String)>> = Mutex::new(BTreeMap::new());
 
-/// Where each outstanding pass was taken (empty unless `HORIZON_TRACE_PASSES` is set), oldest first.
-pub fn pass_sites() -> Vec<String> {
-    SITES
-        .lock()
-        .map(|sites| sites.values().map(|(_, s)| s.clone()).collect())
-        .unwrap_or_default()
+fn key(counter: &Arc<AtomicUsize>) -> usize {
+    Arc::as_ptr(counter) as usize
 }
 
-/// The outstanding passes of `owner` (`None`: the server's own, [`home_passes_outstanding`]) and, while
+/// The outstanding passes of `owner` (`None`: this thread's own, outside every owner's scope) and, while
 /// `HORIZON_TRACE_PASSES` is set, where each was taken: read together, so a pass is counted only once its place
 /// is known. (The count used to go up before the place was worked out, which takes a backtrace: a save that
 /// looked meanwhile found passes outstanding and none named.)
 pub fn pass_report(owner: Option<&PassOwner>) -> (usize, Vec<String>) {
-    let key = owner.map_or(0, PassOwner::key);
-    let count = || owner.map_or_else(home_passes_outstanding, PassOwner::outstanding);
+    let counter = owner.map_or_else(|| PASSES.with(Arc::clone), |o| Arc::clone(&o.0));
+    report(&counter)
+}
+
+/// [`pass_report`] for the passes counted here ([`counter_here`]).
+pub fn pass_report_here() -> (usize, Vec<String>) {
+    report(&counter_here())
+}
+
+fn report(counter: &Arc<AtomicUsize>) -> (usize, Vec<String>) {
     if !tracing() {
-        return (count(), Vec::new());
+        return (counter.load(Ordering::Acquire), Vec::new());
     }
+    let key = key(counter);
     let sites = SITES
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -98,37 +98,27 @@ pub fn pass_report(owner: Option<&PassOwner>) -> (usize, Vec<String>) {
         .filter(|(k, _)| *k == key)
         .map(|(_, s)| s.clone())
         .collect();
-    (count(), named)
-}
-
-/// [`pass_report`] for the passes of the owner whose scope this thread is in ([`PassOwner::scope`]: a region's
-/// thread while it ticks its game), or the server's own when it is in none.
-pub fn pass_report_here() -> (usize, Vec<String>) {
-    let owner = OWNER.with(|o| o.borrow().clone()).map(PassOwner);
-    pass_report(owner.as_ref())
+    (counter.load(Ordering::Acquire), named)
 }
 
 /// Lexical obligation for rows held outside their authoritative storage.
 #[derive(Debug)]
 pub struct PassLease {
     site: Option<u64>,
-    /// The region game it counts for ([`PassOwner`]); `None`: the server's own.
-    owner: Option<Arc<AtomicUsize>>,
+    /// What it counts for: a region game's [`PassOwner`], or the thread that took it. A pass moved to a helper
+    /// still belongs to the thread (or owner) that lent it.
+    counter: Arc<AtomicUsize>,
 }
 impl PassLease {
     #[track_caller]
     pub fn enter() -> Self {
-        let owner = OWNER.with(|o| o.borrow().clone());
-        let count = |owner: &Option<Arc<AtomicUsize>>| {
-            PASSES.fetch_add(1, Ordering::Relaxed);
-            match owner {
-                Some(o) => o.fetch_add(1, Ordering::Relaxed),
-                None => HOME.fetch_add(1, Ordering::Relaxed),
-            };
-        };
+        let counter = counter_here();
         if !tracing() {
-            count(&owner);
-            return Self { site: None, owner };
+            counter.fetch_add(1, Ordering::Relaxed);
+            return Self {
+                site: None,
+                counter,
+            };
         }
         // Read here: inside a closure `Location::caller()` is the closure's own place, not the caller's.
         let caller = std::panic::Location::caller();
@@ -146,17 +136,16 @@ impl PassLease {
             std::thread::current().name().unwrap_or("an unnamed thread"),
             frames.join(" < ")
         );
-        let key = owner.as_ref().map_or(0, |o| Arc::as_ptr(o) as usize);
         // Counted with its place under one lock: `pass_report` never sees the one without the other.
         let mut sites = SITES
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        sites.insert(id, (key, site));
-        count(&owner);
+        sites.insert(id, (key(&counter), site));
+        counter.fetch_add(1, Ordering::Relaxed);
         drop(sites);
         Self {
             site: Some(id),
-            owner,
+            counter,
         }
     }
 }
@@ -167,11 +156,7 @@ impl Drop for PassLease {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
         });
-        PASSES.fetch_sub(1, Ordering::Relaxed);
-        match &self.owner {
-            Some(o) => o.fetch_sub(1, Ordering::Relaxed),
-            None => HOME.fetch_sub(1, Ordering::Relaxed),
-        };
+        self.counter.fetch_sub(1, Ordering::Release);
         if let (Some(id), Some(mut sites)) = (self.site, sites) {
             sites.remove(&id);
         }
@@ -263,24 +248,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "daily"]
     fn unbound_passes_block_until_restore_consumption_and_unwind() {
-        // The admission signal is process-wide. Isolate this test from other
-        // tests legitimately lifting owners concurrently in the same runner.
-        const CHILD: &str = "HORIZON_SAVE_LEASE_TEST_CHILD";
-        if std::env::var_os(CHILD).is_none() {
-            let output = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--include-ignored", "--exact", "join_seq::visibility::tests::unbound_passes_block_until_restore_consumption_and_unwind"])
-                .env(CHILD, "1")
-                .output()
-                .unwrap();
-            assert!(
-                output.status.success(),
-                "test=join_seq::visibility::tests::unbound_passes_block_until_restore_consumption_and_unwind exit_code={:?} category=fixture-child-failed",
-                output.status.code()
-            );
-            return;
-        }
         assert!(passes_settled());
         let mut list = JoinList::<Row>::default();
         list.push(row());
@@ -304,6 +272,40 @@ mod tests {
         }));
         assert!(panic.is_err());
         assert!(passes_settled());
+
+        let lease = PassLease::enter();
+        std::thread::scope(|scope| {
+            let (release, wait) = std::sync::mpsc::channel::<()>();
+            let worker = scope.spawn(move || {
+                // Keep the originating thread busy until the helper releases its lease.
+                let _lease = lease;
+                let _ = wait.recv();
+                assert!(passes_settled());
+            });
+            assert!(!passes_settled());
+            drop(release);
+            worker.join().unwrap();
+        });
+        assert!(passes_settled());
+    }
+
+    #[test]
+    fn independent_thread_pass_does_not_delay_owner_save() {
+        std::thread::scope(|scope| {
+            let (ready, held) = std::sync::mpsc::sync_channel(0);
+            let (release, wait) = std::sync::mpsc::channel::<()>();
+            let window = scope.spawn(move || {
+                let mut entities = JoinList::<Row>::default();
+                entities.push(row());
+                let _render_pass = entities.lift();
+                ready.send(()).unwrap();
+                let _ = wait.recv();
+            });
+            held.recv().unwrap();
+            assert!(passes_settled());
+            drop(release);
+            window.join().unwrap();
+        });
     }
 
     /// With `HORIZON_TRACE_PASSES` set, a save that finds passes outstanding is told where every one of them was

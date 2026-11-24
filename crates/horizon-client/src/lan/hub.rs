@@ -56,12 +56,14 @@ mod raw_inbox;
 mod selector_sync;
 mod spawn_info;
 pub(super) mod terrain;
+mod view_center;
 use advancements::AdvancementOwners;
 use chat::yellow_names;
 pub use pending_move::{
     Accepted, Hearing, MOVE_PACKET_BUDGET, MOVE_PACKET_QUEUE, MovePacket, PendingMove,
 };
 use raw_inbox::{DeferredPayload, PacketDrain, yield_raw};
+pub use view_center::ViewCenterRefusal;
 pub mod game_event {
     pub const NO_RESPAWN_BLOCK_AVAILABLE: u8 = 0;
     pub const START_RAINING: u8 = 1;
@@ -448,6 +450,10 @@ pub struct Hub {
     /// An integrated server's owner (`MinecraftServer.isSingleplayerOwner`),
     /// whose moves are never checked.
     pub singleplayer_owner: Option<u128>,
+    /// Splitscreen seats an integrated server gave the owner's permissions
+    /// (`IntegratedServer.joinSplit`): they are in `ops` for permission checks
+    /// but are no `ops.json` entries, so `PlayerList.isOp` does not name them.
+    pub split_players: std::collections::HashSet<u128>,
     /// The world is superflat (`ServerLevel.isFlat`, a world-wide flag, sent as
     /// `CommonPlayerSpawnInfo.isFlat` in every dimension).
     pub flat_world: bool,
@@ -1157,6 +1163,7 @@ impl Hub {
             chat_filter: None,
             far: None,
             singleplayer_owner: None,
+            split_players: Default::default(),
             flat_world: false,
             debug_world: false,
             riding: Default::default(),
@@ -1540,7 +1547,8 @@ impl Hub {
         self.guests
             .simulation_iter()
             .filter(move |g| self.watches(g) && loads(g))
-            .map(Guest::chunk)
+            // A mod's view centre loads as the player's chunk does; the player's own stays loaded.
+            .flat_map(|g| std::iter::once(g.chunk()).chain(g.view_center))
     }
     /// `PlayerList.broadcastAll(packet, dimension)`: the players in the level in place.
     pub fn broadcast_level(&self, packet: &C) {
@@ -2213,9 +2221,10 @@ impl Hub {
             });
         }
         self.send_level_info(i, ctx, true);
-        // ServerLevel.addNewPlayer: the chunk tracking starts at the player.
+        // ServerLevel.addNewPlayer: the chunk tracking starts at the player (or a mod's view
+        // centre, kept through a placement in the same level).
         self.guests.update(i, |g| {
-            let (cx, cz) = g.chunk();
+            let (cx, cz) = g.view_chunk();
             g.send(&C::SetChunkCacheCenter(play::SetChunkCacheCenter {
                 x: cx,
                 z: cz,
@@ -2268,7 +2277,7 @@ impl Hub {
         }
         let recentered = self.guests[i]
             .center
-            .is_some_and(|c| c != self.guests[i].chunk());
+            .is_some_and(|c| c != self.guests[i].view_chunk());
         if recentered {
             self.update_view(i, self.chunk_watches.recording());
         }
@@ -2719,7 +2728,7 @@ impl Hub {
             g.pending_move = None;
             if let Some(p) = position {
                 g.position = p;
-                g.previous_position = p;
+                (g.previous_position, g.first_good) = (p, p); // connection.resetPosition
             }
             g.last_reported = (g.position, [g.yaw, g.pitch]);
             g.teleport_counter = (g.teleport_counter + 1) & 0x7FFF_FFFF;
@@ -3698,8 +3707,8 @@ impl Hub {
         let mut batches = Vec::new();
         for i in 0..self.guests.len() {
             if self.watches(&self.guests[i]) {
-                let moved =
-                    self.terrain.is_some() && self.guests[i].center != Some(self.guests[i].chunk());
+                let moved = self.terrain.is_some()
+                    && self.guests[i].center != Some(self.guests[i].view_chunk());
                 self.update_view(i, watching);
                 if moved || self.terrain.is_some() && self.ticks <= self.guests[i].placed_at + 1 {
                     self.warm_first_terrain(i, world, streaming);
@@ -3882,7 +3891,7 @@ impl Hub {
     /// the view forgotten and the ones that entered it queued, closest first;
     /// past the view, the far ring's.
     fn update_view(&mut self, i: usize, watching: bool) {
-        let (cx, cz) = self.guests[i].chunk();
+        let (cx, cz) = self.guests[i].view_chunk();
         let r = self.guests[i].view_distance;
         let reach = self.reach(&self.guests[i]);
         if self.guests[i].center != Some((cx, cz))
@@ -4119,7 +4128,7 @@ impl Hub {
 
     /// `ParticleTypes.STREAM_CODEC`'s value for `options`: the type's
     /// network id and the data it carries (`state` for the block particles).
-    /// None for a particle whose data isn't sent from here (items, trails).
+    /// None for a particle whose data isn't sent from here (items).
     pub fn particle(
         &self,
         options: &crate::particles::ParticleOptions,
@@ -4180,7 +4189,12 @@ impl Hub {
                     ticks: *ticks,
                 })
             }
-            T::Item | T::Trail => return item_particles::encode(self, id, options),
+            T::Item => return item_particles::encode(self, id, options),
+            // `TrailParticleOption(target, color, duration)`.
+            T::Trail => {
+                let (target, duration) = options.trail?;
+                Some(ParticleData::Trail(target, rgb, duration))
+            }
             _ => None,
         };
         Some(Particle { id, data })
@@ -4595,12 +4609,13 @@ impl Hub {
                             now,
                             &mut g.advancements,
                             &mut g.recipe_book,
+                            &mut g.recipes_unlocked,
                         );
                         if let Some(add) = first.recipe_book_add {
                             g.send(&raw(ids::RECIPE_BOOK_ADD, add));
                         }
                         g.send(&raw(ids::UPDATE_ADVANCEMENTS, first.update_advancements));
-                        g.advancements_visible = sync.advancements.visibility(&g.advancements);
+                        g.advancements_visible = first.visible;
                         g.advancements_changed.clear();
                     }
                 });
@@ -6347,8 +6362,10 @@ impl Hub {
         });
         self.send_level_info(i, ctx, true);
         self.send_permission_level(i);
-        // ServerLevel.addRespawnedPlayer: the chunk tracking starts again at the player.
+        // ServerLevel.addRespawnedPlayer: the chunk tracking starts again at the player; a mod's
+        // view centre ends with the player it was set for.
         self.guests.update(i, |g| {
+            g.view_center = None;
             let (cx, cz) = g.chunk();
             g.send(&C::SetChunkCacheCenter(play::SetChunkCacheCenter {
                 x: cx,
@@ -6433,6 +6450,8 @@ impl Hub {
             // The load timer is not restarted: vanilla resets the client's loaded state on death and
             // respawn only, and covers a level change with its separate `isChangingDimension` term.
             g.center = None;
+            // A mod's view centre named a chunk of the level left.
+            g.view_center = None;
             g.yaw = yaw;
             if let Some(pitch) = pitch {
                 g.pitch = pitch;
