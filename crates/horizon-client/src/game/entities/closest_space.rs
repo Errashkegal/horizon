@@ -1,20 +1,23 @@
 //! `LocalPlayer.moveTowardsClosestSpace`: the push out of a wall the player's body is in.
 use horizon_client::{collisions::SceneCollisions, motion::PlayerMotion, world::World};
-use horizon_core::position::BlockPos;
+use horizon_core::{
+    geometry::{Aabb, Axis, ShapeOp, Vec3, VoxelShape},
+    position::BlockPos,
+};
 use horizon_world::{block_collision::BlockCollisionRegistry, suffocation::SuffocationRegistry};
 
 /// `LocalPlayer.moveTowardsClosestSpace` at the body's four corners (aiStep, unless a spectator or a
 /// passenger): a corner inside a suffocating block sets a 0.1 speed towards the nearest side that is
-/// free, on that side's axis; a later corner overwrites an earlier one. Suffocating uses the same
-/// `SuffocationRegistry` predicate as `Entity.isInWall` (covering ice, slime, closed shulker boxes,
-/// etc.), outside the player's collision exclusions (arismoko/horizon#3717).
+/// free, on that side's axis; a later corner overwrites an earlier one. Matches
+/// `LocalPlayer.suffocatesAt` -> `collidesWithSuffocatingBlock`: a block suffocates only when
+/// `SuffocationRegistry::is_suffocating` is true and its collision shape intersects the deflated
+/// test box, outside the player's collision exclusions (arismoko/horizon#3717).
 pub(crate) fn closest_space_nudge(
     p: &PlayerMotion,
     world: &World,
     collision: &BlockCollisionRegistry<'_>,
     suffocation: &SuffocationRegistry<'_>,
 ) -> [Option<f64>; 2] {
-    use horizon_core::geometry::Axis;
     let mut out = [None; 2];
     let body = p.bounds();
     let (min_y, max_y) = (body.min(Axis::Y) + 1.0e-7, body.max(Axis::Y) - 1.0e-7);
@@ -24,13 +27,36 @@ pub(crate) fn closest_space_nudge(
         subject: None,
     };
     let mut suffocates_at = |x: i32, z: i32| {
+        let test = Aabb::new(
+            Vec3::new(f64::from(x) + 1.0e-7, min_y, f64::from(z) + 1.0e-7),
+            Vec3::new(f64::from(x + 1) - 1.0e-7, max_y, f64::from(z + 1) - 1.0e-7),
+        );
+        let Ok(test_shape) = VoxelShape::from_box(test) else {
+            return false;
+        };
         ((min_y.floor() as i32 - 1)..=(max_y.ceil() as i32 + 1)).any(|y| {
-            f64::from(y) < max_y
-                && f64::from(y + 1) > min_y
-                && !p.collision_exclusions.spares(BlockPos::new(x, y, z))
-                && suffocation
-                    .is_suffocating(&mut scene, world.block(x, y, z), [x, y, z])
-                    .unwrap_or(false)
+            if !(f64::from(y) < max_y && f64::from(y + 1) > min_y)
+                || p.collision_exclusions.spares(BlockPos::new(x, y, z))
+            {
+                return false;
+            }
+            let pos = [x, y, z];
+            let state = world.block(x, y, z);
+            if !suffocation
+                .is_suffocating(&mut scene, state, pos)
+                .unwrap_or(false)
+            {
+                return false;
+            }
+            collision
+                .collision_shape(&mut scene, state, pos)
+                .ok()
+                .is_some_and(|shape| {
+                    shape
+                        .moved(Vec3::new(f64::from(x), f64::from(y), f64::from(z)))
+                        .join_is_not_empty(&test_shape, ShapeOp::AND)
+                        .unwrap_or(false)
+                })
         })
     };
     let side = f64::from(p.dimensions.width) * 0.35;

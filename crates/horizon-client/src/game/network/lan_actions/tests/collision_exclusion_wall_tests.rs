@@ -107,5 +107,37 @@ fn suffocating_non_solid_render_blocks_push_the_player_out() {
                 "{name} should push the player towards the free east side"
             );
         }
+
+        // Standing on non-full-height Always-suffocating blocks (farmland: 15/16, soul_sand: 14/16)
+        // beside air must NOT push the player off the edge: the deflated body box does not
+        // intersect the block's collision shape.
+        let air = game.pack.assets.registry.default_state("minecraft:air").unwrap();
+        for y in 63..=65 {
+            for (x, z) in [(3, 5), (2, 5), (3, 4), (3, 6)] {
+                game.world.set(x, y, z, air).unwrap();
+            }
+        }
+        for (name, standing_y) in [
+            ("minecraft:farmland", 63.9375),
+            ("minecraft:soul_sand", 63.875),
+        ] {
+            let block = game.pack.assets.registry.default_state(name).unwrap();
+            game.world.set(3, 63, 5, block).unwrap();
+            let standing = horizon_client::motion::PlayerMotion::new(
+                game.motion,
+                Vec3::new(3.5, standing_y, 5.5),
+            )
+            .unwrap();
+            assert_eq!(
+                crate::game::closest_space_nudge(
+                    &standing,
+                    &game.world,
+                    game.collision,
+                    &game.res.core.suffocation
+                ),
+                [None, None],
+                "standing on {name} next to air must not push the player"
+            );
+        }
     });
 }
