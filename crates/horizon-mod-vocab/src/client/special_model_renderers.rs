@@ -190,13 +190,6 @@ pub const MAX_SPECIAL_MODEL_PARTS: usize = 256;
 /// differs between them comes from the model object (`config`) and the stack.
 /// Renderer answers depend only on stack and configuration. Host-state changes do not invalidate a continuously drawn unchanged stack. Answers drop after all views stop drawing the stack or resources reload.
 pub trait SpecialModelRenderer: Send + Sync + 'static {
-    /// Caching policy for this renderer's answers. Defaults to [`SpecialModelContext::STACK`],
-    /// caching answers across frames while the stack is unchanged. Return
-    /// [`SpecialModelContext::FRAME`] for renderers whose output depends on per-frame state.
-    fn context(&self) -> SpecialModelContext {
-        SpecialModelContext::STACK
-    }
-
     /// `extractArgument` and `submit` in one: the models to draw for `stack`, in order, from the
     /// special model's `model` object (`config`, its JSON as NBT, converted once at load). Asked
     /// on the client's main thread when an item of such a model is drawn and its stack differs
@@ -229,6 +222,16 @@ pub trait SpecialModelRenderers {
     /// earlier one, whichever mod made it, as in NeoForge; the game logs both mods' ids. An id
     /// that is not `<namespace>:<path>` is logged and left out.
     fn register(&mut self, kind: String, renderer: Arc<dyn SpecialModelRenderer>);
+
+    /// Like [`Self::register`], choosing the renderer's caching policy (`context`):
+    /// [`SpecialModelContext::STACK`] caches answers across frames while the stack is unchanged;
+    /// [`SpecialModelContext::FRAME`] re-extracts on every frame.
+    fn register_with_context(
+        &mut self,
+        kind: String,
+        context: SpecialModelContext,
+        renderer: Arc<dyn SpecialModelRenderer>,
+    );
 }
 
 // no wire: a report the game logs at registration; it holds `&'static` mod ids and never crosses to a guest.
@@ -249,15 +252,34 @@ pub struct ReplacedSpecialModelRenderer {
 #[derive(Default)]
 // exhaustive: its fields are private; the game builds it
 pub struct SpecialModelRendererRegistry {
-    renderers: BTreeMap<String, (Option<&'static str>, Arc<dyn SpecialModelRenderer>)>,
+    renderers: BTreeMap<
+        String,
+        (
+            Option<&'static str>,
+            SpecialModelContext,
+            Arc<dyn SpecialModelRenderer>,
+        ),
+    >,
     replaced: Vec<ReplacedSpecialModelRenderer>,
     initial: Vec<(String, Option<&'static str>)>,
 }
 
 impl SpecialModelRenderers for SpecialModelRendererRegistry {
     fn register(&mut self, kind: String, renderer: Arc<dyn SpecialModelRenderer>) {
+        self.register_with_context(kind, SpecialModelContext::STACK, renderer);
+    }
+
+    fn register_with_context(
+        &mut self,
+        kind: String,
+        context: SpecialModelContext,
+        renderer: Arc<dyn SpecialModelRenderer>,
+    ) {
         let later = crate::content::crash::current_native_mod();
-        if let Some((earlier, _)) = self.renderers.insert(kind.clone(), (later, renderer)) {
+        if let Some((earlier, _, _)) = self
+            .renderers
+            .insert(kind.clone(), (later, context, renderer))
+        {
             self.replaced.push(ReplacedSpecialModelRenderer {
                 kind,
                 earlier,
@@ -289,7 +311,23 @@ impl SpecialModelRendererRegistry {
         let renderers = self
             .renderers
             .into_iter()
-            .map(|(kind, (_, renderer))| (kind, renderer))
+            .map(|(kind, (_, _, renderer))| (kind, renderer))
+            .collect();
+        (renderers, self.replaced)
+    }
+
+    /// Each type's `(context, renderer)` pair, the last registration of a type winning, and the
+    /// registrations that replaced an earlier one.
+    pub fn into_renderers_with_context(
+        self,
+    ) -> (
+        BTreeMap<String, (SpecialModelContext, Arc<dyn SpecialModelRenderer>)>,
+        Vec<ReplacedSpecialModelRenderer>,
+    ) {
+        let renderers = self
+            .renderers
+            .into_iter()
+            .map(|(kind, (_, context, renderer))| (kind, (context, renderer)))
             .collect();
         (renderers, self.replaced)
     }
@@ -363,6 +401,16 @@ mod tests {
             SpecialModelPart::new("a:item/hilt").with_item_transform(transform),
         );
         assert_eq!(converted_with_t.item_transform, Some(transform));
-        assert_eq!(Nothing.context(), SpecialModelContext::STACK);
+
+        let mut registry = SpecialModelRendererRegistry::default();
+        registry.register("a:static".into(), Arc::new(Nothing));
+        registry.register_with_context(
+            "a:animated".into(),
+            SpecialModelContext::FRAME,
+            Arc::new(Nothing),
+        );
+        let (renderers, _) = registry.into_renderers_with_context();
+        assert_eq!(renderers["a:static"].0, SpecialModelContext::STACK);
+        assert_eq!(renderers["a:animated"].0, SpecialModelContext::FRAME);
     }
 }

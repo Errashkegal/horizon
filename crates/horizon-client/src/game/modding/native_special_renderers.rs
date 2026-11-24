@@ -38,15 +38,25 @@ fn answers() -> MutexGuard<'static, Answers> {
 }
 
 /// Keeps the mods' registrations in slot order, once per process (false when they already were).
+#[allow(dead_code)]
 pub(super) fn register(renderers: Vec<(String, Arc<dyn SpecialModelRenderer>)>) -> bool {
+    register_with_context(
+        renderers
+            .into_iter()
+            .map(|(kind, renderer)| (kind, SpecialModelContext::STACK, renderer))
+            .collect(),
+    )
+}
+
+/// Keeps the mods' registrations and caching contexts in slot order, once per process.
+pub(super) fn register_with_context(
+    renderers: Vec<(String, SpecialModelContext, Arc<dyn SpecialModelRenderer>)>,
+) -> bool {
     REGISTERED
         .set(
             renderers
                 .into_iter()
-                .map(|(kind, renderer)| {
-                    let context = renderer.context();
-                    (kind, context, Resolved::new(renderer))
-                })
+                .map(|(kind, context, renderer)| (kind, context, Resolved::new(renderer)))
                 .collect(),
         )
         .is_ok()
@@ -539,9 +549,6 @@ mod tests {
             calls: AtomicU32,
         }
         impl SpecialModelRenderer for Animated {
-            fn context(&self) -> SpecialModelContext {
-                SpecialModelContext::FRAME
-            }
             fn extract(
                 &self,
                 _: &dyn ClientHost,
@@ -562,11 +569,18 @@ mod tests {
 
         crate::game::api_values::prepare_stack_boundary_tests();
         const VIEW: usize = 1;
-        let renderer: Arc<dyn SpecialModelRenderer> = Arc::new(Animated {
-            calls: AtomicU32::new(0),
-        });
-        assert_eq!(renderer.context(), SpecialModelContext::FRAME);
-        let context = renderer.context();
+        let mut registry = mod_api::SpecialModelRendererRegistry::default();
+        mod_api::SpecialModelRenderers::register_with_context(
+            &mut registry,
+            "t:animated".into(),
+            SpecialModelContext::FRAME,
+            Arc::new(Animated {
+                calls: AtomicU32::new(0),
+            }),
+        );
+        let (mut renderers, _) = registry.into_renderers_with_context();
+        let (context, renderer) = renderers.remove("t:animated").unwrap();
+        assert_eq!(context, SpecialModelContext::FRAME);
         let resolved = Resolved::new(renderer);
         let store = Mutex::<Answers>::default();
         let config = Arc::new(Tag::Compound(Default::default()));
