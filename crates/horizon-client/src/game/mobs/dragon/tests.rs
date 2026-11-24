@@ -1475,7 +1475,10 @@ fn the_server_sends_a_dragons_silence_and_never_its_flaps_or_growls() {
             game.assign_dragon_and_crystal_ids();
             let state = game.lan_dragon_state().unwrap();
             assert_eq!(
-                state.meta.iter().any(|e| e.0 == 4 && e.2 == Value::Bool(true)),
+                state
+                    .meta
+                    .iter()
+                    .any(|e| e.0 == 4 && e.2 == Value::Bool(true)),
                 silent,
                 "DATA_SILENT in {:?}",
                 state.meta
@@ -1485,7 +1488,10 @@ fn the_server_sends_a_dragons_silence_and_never_its_flaps_or_growls() {
                 game.tick_dragon();
             }
             assert_eq!(dragon_sounds(game, "minecraft:entity.ender_dragon.flap"), 0);
-            assert_eq!(dragon_sounds(game, "minecraft:entity.ender_dragon.growl"), 0);
+            assert_eq!(
+                dragon_sounds(game, "minecraft:entity.ender_dragon.growl"),
+                0
+            );
             let ambient = dragon_sounds(game, "minecraft:entity.ender_dragon.ambient");
             assert_eq!(ambient == 0, silent, "{ambient} ambient sounds");
         }
