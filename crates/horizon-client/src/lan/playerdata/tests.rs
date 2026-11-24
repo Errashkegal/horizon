@@ -1180,3 +1180,31 @@ fn a_downloaded_realms_world_finds_the_accounts_player_file() {
     assert_eq!(first_item(&g), Some(("minecraft:diamond", 5)));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// #20903 `PlayerDataStorage.load`: a guest's file saved by 1.20.2, in a world whose level.dat is
+/// current, is upgraded as it loads: its stacks keep their counts and damage instead of being
+/// read with 26.3's `count` and `components` rules.
+#[test]
+fn an_older_player_file_is_upgraded_as_it_loads() {
+    let dir = std::env::temp_dir().join(format!("horizon-old-guest-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    // `Count` and `tag.Damage`, the format before item components.
+    let old = horizon_core::nbt::parse_snbt(
+        "{DataVersion: 3578, Pos: [0.5d, 64.0d, 0.5d], Inventory: [\
+         {Slot: 0b, id: \"minecraft:diamond\", Count: 5b}, \
+         {Slot: 1b, id: \"minecraft:diamond_sword\", Count: 1b, tag: {Damage: 5}}]}",
+    )
+    .unwrap()
+    .0;
+    write_dat(&path(&dir, 9), old).unwrap();
+    let mut g = guest();
+    g.uuid = 9;
+    assert!(load(&mut g, &dir, &Default::default()));
+    let slot = |i: usize| {
+        let s = g.inventory[i].as_ref().expect("a stack");
+        (s.item.to_string(), s.count, s.damage)
+    };
+    assert_eq!(slot(0), ("minecraft:diamond".to_owned(), 5, 0));
+    assert_eq!(slot(1), ("minecraft:diamond_sword".to_owned(), 1, 5));
+    let _ = std::fs::remove_dir_all(&dir);
+}

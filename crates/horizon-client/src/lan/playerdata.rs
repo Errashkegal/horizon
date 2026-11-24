@@ -3,7 +3,7 @@
 use super::guest::{Guest, SavedBody};
 use crate::{
     items::ItemStack,
-    save::{Level, put, read_dat, uuid_from_tag, uuid_tag, write_dat},
+    save::{Level, put, read_dat, read_player_dat, uuid_from_tag, uuid_tag, write_dat},
 };
 use horizon_protocol::crypto::uuid_string;
 use std::{
@@ -84,7 +84,9 @@ pub fn load(
     prototypes: &crate::item_data::ItemPrototypes,
 ) -> bool {
     let file = path(world, guest.uuid);
-    let Some(tag) = read_dat(&file).or_else(|| read_dat(&file.with_extension("dat_old"))) else {
+    let Some(tag) =
+        read_player_dat(&file).or_else(|| read_player_dat(&file.with_extension("dat_old")))
+    else {
         return false;
     };
     let mut level = Level {

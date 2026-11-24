@@ -1,5 +1,5 @@
 //! `SavedDataStorage`'s files under `data/minecraft/`, moved out of `save.rs` unchanged.
-use super::{DATA_VERSION, Result, Tag, read_dat, write_dat};
+use super::{DATA_VERSION, Result, Tag, read_saved_dat, write_dat};
 use std::path::{Path, PathBuf};
 
 /// `SavedDataStorage`: `{data: ..., DataVersion}` under `data/minecraft/`.
@@ -10,7 +10,7 @@ pub(super) fn saved_data_path(world: &Path, name: &str) -> PathBuf {
         .join(format!("{name}.dat"))
 }
 pub(super) fn read_saved_data(world: &Path, name: &str) -> Option<Tag> {
-    read_dat(&saved_data_path(world, name))?
+    read_saved_dat(&saved_data_path(world, name))?
         .get("data")
         .cloned()
 }
