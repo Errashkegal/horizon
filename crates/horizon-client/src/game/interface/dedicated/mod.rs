@@ -164,6 +164,8 @@ struct Setup {
     started: Instant,
     /// `--allowMissingMods`: open a world whose saved mods are missing (`missing_mods`).
     allow_missing_mods: bool,
+    /// `--bonusChest`: a new world gets the spawn bonus chest (`Main.createNewWorldData`).
+    bonus_chest: bool,
 }
 /// Whether `horizon-server` runs this game, and so starts it again after a `/restart`.
 pub(super) fn supervised() -> bool {
@@ -443,12 +445,12 @@ pub(super) fn preflight(options: &mut Options) -> Result<bool> {
     let mut port = None;
     let mut init_settings = false;
     let mut allow_missing_mods = false;
+    let mut bonus_chest = false;
     for argument in crate::entry::dedicated_arguments::parse(&args) {
         let (name, value) = argument?;
         match name {
             "nogui"
             | "demo"
-            | "bonusChest"
             | "forceUpgrade"
             | "eraseCache"
             | "recreateRegionFiles"
@@ -456,6 +458,7 @@ pub(super) fn preflight(options: &mut Options) -> Result<bool> {
             | "jfrProfile"
             | "game-tests" => {}
             "initSettings" => init_settings = true,
+            "bonusChest" => bonus_chest = true,
             name if name == horizon_client::save::level_mods::ALLOW_FLAG => {
                 allow_missing_mods = true
             }
@@ -554,6 +557,7 @@ pub(super) fn preflight(options: &mut Options) -> Result<bool> {
             port,
             started,
             allow_missing_mods,
+            bonus_chest,
         });
     Ok(true)
 }
@@ -815,8 +819,14 @@ impl Game<'_> {
     /// DedicatedServerProperties.createDimensions for a world that doesn't
     /// exist yet: `level-type`'s preset, a flat world's `generator-settings`
     /// and `generate-structures`, written before the world opens so that
-    /// streaming reads them.
-    fn write_world_gen(&self, dir: &std::path::Path, props: &ServerProperties) -> Result<()> {
+    /// streaming reads them. `Main.createNewWorldData`: `--bonusChest` sets the
+    /// world's `bonus_chest` (`WorldOptions.withBonusChest`), hardcore or not.
+    fn write_world_gen(
+        &self,
+        dir: &std::path::Path,
+        props: &ServerProperties,
+        bonus_chest: bool,
+    ) -> Result<()> {
         let level_type = &props.level_type;
         let preset = parse_identifier(level_type)
             .as_deref()
@@ -855,7 +865,7 @@ impl Game<'_> {
         let options = horizon_client::save::WorldGen {
             preset,
             structures: props.generate_structures,
-            bonus_chest: false,
+            bonus_chest,
         };
         horizon_client::save::write_world_gen_settings_with(
             dir, props.seed, options, settings, None, None,
@@ -1076,6 +1086,7 @@ impl Game<'_> {
             port,
             started,
             allow_missing_mods,
+            bonus_chest,
         } = SETUP
             .get()
             .and_then(|m| m.lock().unwrap().take())
@@ -1085,7 +1096,7 @@ impl Game<'_> {
         let world_dir = std::env::current_dir()?.join(&universe).join(&level_name);
         let new_world = !world_dir.join("level.dat").exists();
         if new_world {
-            self.write_world_gen(&world_dir, &props)?;
+            self.write_world_gen(&world_dir, &props, bonus_chest)?;
         } else {
             // Before anything writes the world: a refusal leaves it as it was saved.
             self.check_missing_mods(&world_dir, allow_missing_mods)?;
@@ -1690,6 +1701,16 @@ impl Game<'_> {
                 };
                 self.level.spawn = Some([f64::from(x), f64::from(y), f64::from(z)]);
                 self.level.world_spawn.get_or_insert([x, y, z]);
+                // setInitialSpawn's bonus chest, by the spawn just found, from the
+                // world's saved `bonus_chest`. Its chunk loads first (getChunk(FULL)).
+                if !self.spawn_hook_cancelled
+                    && horizon_client::save::WorldGen::read(&self.world_root)
+                        .is_some_and(|g| g.bonus_chest)
+                {
+                    self.streaming
+                        .load_full_chunk(&mut self.world, (x >> 4, z >> 4));
+                    self.place_bonus_chest([x, y, z])?;
+                }
                 self.streaming.extra.clear();
             }
             self.spawn = self
