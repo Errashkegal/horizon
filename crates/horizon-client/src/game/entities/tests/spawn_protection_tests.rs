@@ -271,7 +271,11 @@ fn a_cushion_refuses_a_punch_under_spawn_protection_past_the_border_or_invulnera
     let id = summon(&mut game, "{Invulnerable:1b}");
     set_mode(&mut game, 0);
     punch(&mut game, from, id);
-    assert_eq!(game.cushions.len(), 1, "a survival punch leaves the invulnerable cushion");
+    assert_eq!(
+        game.cushions.len(),
+        1,
+        "a survival punch leaves the invulnerable cushion"
+    );
     assert!(game.dropped.is_empty(), "and drops nothing");
     set_mode(&mut game, 1);
     punch(&mut game, from, id);
