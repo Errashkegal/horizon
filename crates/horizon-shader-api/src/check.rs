@@ -1530,11 +1530,7 @@ fn kind_name(kind: &OptionKind) -> &'static str {
 }
 
 /// Counts expressions and texture reads across all functions and entry points in `module`.
-pub fn module_cost(module: &naga::Module) -> (usize, usize) {
-    cost(module)
-}
-
-fn cost(module: &naga::Module) -> (usize, usize) {
+pub fn cost(module: &naga::Module) -> (usize, usize) {
     let functions = module
         .functions
         .iter()
@@ -1639,24 +1635,6 @@ fn overridden(module: &naga::Module) -> (naga::Module, ModuleInfo) {
     (module, info)
 }
 
-fn panic_message(payload: Box<dyn std::any::Any + Send>) -> String {
-    if let Some(s) = payload.downcast_ref::<&str>() {
-        (*s).to_owned()
-    } else if let Some(s) = payload.downcast_ref::<String>() {
-        s.clone()
-    } else {
-        "internal error".to_owned()
-    }
-}
-
-fn run_backend<T, E: fmt::Display>(f: impl FnOnce() -> Result<T, E>) -> Option<String> {
-    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
-        Ok(Ok(_)) => None,
-        Ok(Err(e)) => Some(e.to_string()),
-        Err(payload) => Some(format!("translator panicked: {}", panic_message(payload))),
-    }
-}
-
 fn translate_entry_backends(
     m: &naga::Module,
     i: &ModuleInfo,
@@ -1664,42 +1642,42 @@ fn translate_entry_backends(
     entry_point: &str,
     metal: (u8, u8),
 ) -> [(&'static str, Option<String>); 3] {
-    let spv = run_backend(|| {
-        naga::back::spv::write_vec(
-            m,
-            i,
-            &naga::back::spv::Options::default(),
-            Some(&naga::back::spv::PipelineOptions {
-                shader_stage: stage,
-                entry_point: entry_point.to_owned(),
-            }),
-        )
-    });
-    let msl = run_backend(|| {
-        naga::back::msl::write_string(
-            m,
-            i,
-            &naga::back::msl::Options {
-                lang_version: metal,
-                ..Default::default()
-            },
-            &naga::back::msl::PipelineOptions {
-                entry_point: Some((stage, entry_point.to_owned())),
-                ..Default::default()
-            },
-        )
-    });
-    let hlsl = run_backend(|| {
-        let mut out = String::new();
-        naga::back::hlsl::Writer::new(
-            &mut out,
-            &naga::back::hlsl::Options::default(),
-            &naga::back::hlsl::PipelineOptions {
-                entry_point: Some((stage, entry_point.to_owned())),
-            },
-        )
-        .write(m, i, None)
-    });
+    let spv = naga::back::spv::write_vec(
+        m,
+        i,
+        &naga::back::spv::Options::default(),
+        Some(&naga::back::spv::PipelineOptions {
+            shader_stage: stage,
+            entry_point: entry_point.to_owned(),
+        }),
+    )
+    .err()
+    .map(|e| e.to_string());
+    let msl = naga::back::msl::write_string(
+        m,
+        i,
+        &naga::back::msl::Options {
+            lang_version: metal,
+            ..Default::default()
+        },
+        &naga::back::msl::PipelineOptions {
+            entry_point: Some((stage, entry_point.to_owned())),
+            ..Default::default()
+        },
+    )
+    .err()
+    .map(|e| e.to_string());
+    let mut hlsl_out = String::new();
+    let hlsl = naga::back::hlsl::Writer::new(
+        &mut hlsl_out,
+        &naga::back::hlsl::Options::default(),
+        &naga::back::hlsl::PipelineOptions {
+            entry_point: Some((stage, entry_point.to_owned())),
+        },
+    )
+    .write(m, i, None)
+    .err()
+    .map(|e| e.to_string());
     [
         ("Vulkan (SPIR-V)", spv),
         ("Metal", msl),
@@ -1707,19 +1685,33 @@ fn translate_entry_backends(
     ]
 }
 
-/// Translates every entry point of a validated `module` for Vulkan (SPIR-V), Metal (MSL),
-/// and DirectX 12 (HLSL), catching backend writer panics as refusal messages.
-pub fn translate_backends(
-    module: &naga::Module,
-    info: &ModuleInfo,
-    metal: (u8, u8),
-) -> Result<(), String> {
-    let mut errors = Vec::new();
+/// Translates every entry point of a validated `module` for Vulkan (SPIR-V), Metal (MSL 2.2 and
+/// 2.4, matching the shader-pack check), and DirectX 12 (HLSL).
+///
+/// Callers in the game should wrap this in `crash::contain` so any naga backend panic is contained
+/// without triggering the crash hook.
+pub fn translate_backends(module: &naga::Module, info: &ModuleInfo) -> Result<(), String> {
     for e in &module.entry_points {
-        for (backend, err) in translate_entry_backends(module, info, e.stage, &e.name, metal) {
+        let mut errors = Vec::new();
+        for (backend, err) in translate_entry_backends(module, info, e.stage, &e.name, (2, 2)) {
             if let Some(err) = err {
                 errors.push(format!("{backend} refuses it: {err}"));
             }
+        }
+        // Also check MSL 2.4 (the higher Metal version the shader-pack path checks).
+        if let Err(err) = naga::back::msl::write_string(
+            module,
+            info,
+            &naga::back::msl::Options {
+                lang_version: (2, 4),
+                ..Default::default()
+            },
+            &naga::back::msl::PipelineOptions {
+                entry_point: Some((e.stage, e.name.clone())),
+                ..Default::default()
+            },
+        ) {
+            errors.push(format!("Metal 2.4 refuses it: {err}"));
         }
         if !errors.is_empty() {
             return Err(errors.join("; "));
@@ -1795,15 +1787,4 @@ fn translate(
         }
     }
     problems
-}
-
-#[cfg(test)]
-#[test]
-fn backend_writer_panics_are_caught_as_refusals() {
-    let err = run_backend::<(), &str>(|| panic!("simulated backend ICE"))
-        .expect("panic should produce a refusal message");
-    assert!(
-        err.contains("translator panicked") && err.contains("simulated backend ICE"),
-        "{err}"
-    );
 }

@@ -481,21 +481,28 @@ pub fn compose_with(text: &str, textured: bool) -> Result<String, String> {
             }
             located(at, message)
         })?;
-    let (expressions, texture_reads) = horizon_shader_api::check::module_cost(&module);
+    let (expressions, texture_reads) = horizon_shader_api::check::cost(&module);
     if expressions > horizon_shader_api::check::MAX_EXPRESSIONS {
         return Err(format!(
-            "{expressions} expressions; a pipeline shader may hold {}",
+            "{expressions} expressions in the composed shader (including prelude); a pipeline shader may hold {}",
             horizon_shader_api::check::MAX_EXPRESSIONS
         ));
     }
     if texture_reads > horizon_shader_api::check::MAX_TEXTURE_READS {
         return Err(format!(
-            "{texture_reads} texture reads; a pipeline shader may write {}",
+            "{texture_reads} texture reads in the composed shader (including prelude); a pipeline shader may write {}",
             horizon_shader_api::check::MAX_TEXTURE_READS
         ));
     }
-    horizon_shader_api::check::translate_backends(&module, &info, (2, 2))?;
+    contain_backend_translation(|| horizon_shader_api::check::translate_backends(&module, &info))?;
     Ok(shader)
+}
+
+fn contain_backend_translation(f: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+    match crate::crash::contain(f) {
+        Ok(result) => result,
+        Err(panic) => Err(format!("translator panicked: {panic}")),
+    }
 }
 
 /// `fn pipeline_fragment(input: PipelineInput) -> vec4<f32>`, or what the file has instead.
@@ -905,6 +912,16 @@ fn pipeline_fragment(input: PipelineInput) -> vec4<f32> { return pipeline_textur
         let err = compose(&entry).unwrap_err();
         assert!(
             err.starts_with("line 6:") && err.contains("declares an entry point"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn backend_writer_panics_are_contained_as_refusals() {
+        let err = contain_backend_translation(|| panic!("simulated backend ICE"))
+            .expect_err("panic should produce a refusal message");
+        assert!(
+            err.contains("translator panicked") && err.contains("simulated backend ICE"),
             "{err}"
         );
     }
