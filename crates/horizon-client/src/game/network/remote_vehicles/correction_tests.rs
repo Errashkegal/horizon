@@ -86,7 +86,11 @@ fn a_corrected_vehicle_keeps_its_speed_and_answers_with_its_place() {
         let m = &game.mobs[0];
         assert_eq!(m.position, Vec3::new(2.5, 65.0, 0.5));
         assert_eq!(m.previous, m.position, "absSnapTo sets the old position");
-        assert_eq!(m.velocity, Vec3::new(0.3, 0.0, 0.2), "absSnapTo keeps the motion");
+        assert_eq!(
+            m.velocity,
+            Vec3::new(0.3, 0.0, 0.2),
+            "absSnapTo keeps the motion"
+        );
         assert_eq!((m.yaw, m.head_pitch), (90.0, 12.0));
         let moves = sent_moves(reader);
         assert_eq!(moves.len(), 1, "answered once, at once: {moves:?}");
@@ -143,8 +147,15 @@ fn a_teleported_driven_mount_takes_the_packets_motion() {
         .unwrap();
         let m = &game.mobs[0];
         assert_eq!(m.position, Vec3::new(3.5, 64.0, 0.5));
-        assert_eq!(m.velocity, Vec3::new(0.1, 0.5, 0.0), "Y relative, X and Z set");
-        assert!(sent_moves(reader).is_empty(), "a move vanilla interpolates isn't answered");
+        assert_eq!(
+            m.velocity,
+            Vec3::new(0.1, 0.5, 0.0),
+            "Y relative, X and Z set"
+        );
+        assert!(
+            sent_moves(reader).is_empty(),
+            "a move vanilla interpolates isn't answered"
+        );
 
         // Over 64 blocks it is snapped, and the snap is answered.
         game.handle_packet(C::TeleportEntity(play::TeleportEntity {
