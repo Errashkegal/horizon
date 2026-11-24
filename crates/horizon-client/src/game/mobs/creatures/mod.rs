@@ -1222,6 +1222,9 @@ impl Game<'_> {
         self.tick_leads();
         // Vanilla's spawning and raids run before ChunkMap.tick.
         self.tick_spawners();
+        // LivingEntity.baseTick's enchantment effects (Frost Walker, Soul Speed) of
+        // what the mobs wear, from where their last move left them.
+        self.mob_location_effects();
         let ticked =
             horizon_client::spans::time("tick_creature_entities", || self.tick_creature_entities());
         self.dismount_underwater_mob_riders();
