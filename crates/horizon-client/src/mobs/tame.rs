@@ -2853,7 +2853,9 @@ mod texture_table_tests {
         let mut wolf = kind();
         Arc::make_mut(&mut wolf).species = Species::Wolf;
         let mut m = Mob::new(1, wolf, Vec3::ZERO, 0.0);
-        for variant in (0u8..=10).chain([255]) {
+        // Past the game's own entries only 255: the indices after them are the
+        // entries packs add (`pack_variants`), which draw with their own textures.
+        for variant in (0u8..=8).chain([255]) {
             m.extra.variant = variant;
             let base = EXPECTED_BASES[usize::from(variant).min(EXPECTED_BASES.len() - 1)];
             for (tame, anger, mood) in [
@@ -2898,7 +2900,9 @@ mod texture_table_tests {
         let mut cat = kind();
         Arc::make_mut(&mut cat).species = Species::Cat;
         let mut m = Mob::new(1, cat, Vec3::ZERO, 0.0);
-        for variant in (0u8..=12).chain([255]) {
+        // Past the game's own entries only 255: the indices after them are the
+        // entries packs add (`pack_variants`), which draw with their own textures.
+        for variant in (0u8..=10).chain([255]) {
             m.extra.variant = variant;
             let stem = EXPECTED_STEMS[usize::from(variant).min(EXPECTED_STEMS.len() - 1)];
             for baby in [false, true] {

@@ -5007,14 +5007,20 @@ mod texture_table_tests {
         wolf.extra.age = -24_000;
         assert_eq!(body(&wolf).1, "looks:entity/wolf/ghost_baby_tame");
         let mut pig = of(Species::Pig, "looks:frost");
-        assert_eq!(body(&pig), ("cold_pig#main".into(), "looks:entity/pig/frost".into()));
+        assert_eq!(
+            body(&pig),
+            ("cold_pig#main".into(), "looks:entity/pig/frost".into())
+        );
         pig.extra.age = -24_000;
         assert_eq!(
             body(&pig),
             ("pig_baby#main".into(), "looks:entity/pig/frost_baby".into())
         );
         let cow = of(Species::Cow, "looks:sand");
-        assert_eq!(body(&cow), ("warm_cow#main".into(), "entity/cow/sand".into()));
+        assert_eq!(
+            body(&cow),
+            ("warm_cow#main".into(), "entity/cow/sand".into())
+        );
         let cat = of(Species::Cat, "looks:void");
         assert_eq!(body(&cat).1, "looks:entity/cat/void");
         let reef = of(Species::ZombieNautilus, "looks:reef");
@@ -5105,7 +5111,9 @@ mod texture_table_tests {
             (Species::Chicken, "chicken"),
         ] {
             let mut m = mob_of_species(species);
-            for variant in [0u8, 1, 2, 3, 255] {
+            // Past the game's own entries only 255: the indices after them are the
+            // entries packs add (`pack_variants`), which draw with their own textures.
+            for variant in [0u8, 1, 2, 255] {
                 m.extra.variant = variant;
                 let climate = match variant {
                     1 => "warm",
@@ -5446,7 +5454,7 @@ mod texture_table_tests {
         for (variant, expected) in [
             (0u8, "entity/nautilus/zombie_nautilus"),
             (1, "entity/nautilus/zombie_nautilus_coral"),
-            (2, "entity/nautilus/zombie_nautilus"),
+            (255, "entity/nautilus/zombie_nautilus"),
         ] {
             zombie_nautilus.extra.variant = variant;
             assert_eq!(crate::mobs::nautilus::texture(&zombie_nautilus), expected);
