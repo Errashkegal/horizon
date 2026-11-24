@@ -2197,7 +2197,8 @@ impl horizon_world::water_splash::WaterSplashWorld for Splash<'_> {
     ) -> Result<(), Self::Error> {
         if !self.mob.silent {
             // A hostile mob's fast-entry `entity.generic.splash` is Hostile.
-            self.events.push(self.mob.played_sound(sound, volume, pitch));
+            self.events
+                .push(self.mob.played_sound(sound, volume, pitch));
         }
         Ok(())
     }

@@ -183,8 +183,7 @@ impl BlockLandingWorld for MobLanding<'_, '_, '_> {
             && !self.mob.silent
             && !self.mob.extra.client_side
         {
-            self.events
-                .push(self.mob.played_sound(name, volume, pitch));
+            self.events.push(self.mob.played_sound(name, volume, pitch));
         }
         Ok(())
     }
