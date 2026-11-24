@@ -44,9 +44,6 @@ pub(super) struct Raiding {
     /// Beds near each raid's centre, rescanned now and then (`HOME` points
     /// of interest for `RaiderMoveThroughVillageGoal`).
     homes: HashMap<i32, (i64, std::sync::Arc<Vec<[i32; 3]>>)>,
-    /// In a region's game (`game/runtime/regions.rs`): the chunks of the level's raids' centres, none of them
-    /// loaded when it was lent. Loading one brings the region home, where the server's thread ticks that raid.
-    region_watch: Vec<(i32, i32)>,
 }
 
 /// A level's living raid members, in mob-list order.
@@ -57,6 +54,10 @@ pub(super) fn members(mobs: &[Mob], id: i32) -> impl Iterator<Item = &Mob> {
 }
 
 impl Raiding {
+    /// Whether the raids held are level `dim`'s (read, or lent to a region's game).
+    pub(super) fn raids_in(&self, dim: Dim) -> bool {
+        self.loaded == Some(dim)
+    }
     pub(super) fn raids(&self, dimension: &str) -> Option<&Raids> {
         self.loaded
             .filter(|dim| dim.id() == dimension)
@@ -274,25 +275,13 @@ impl Game<'_> {
     fn player_block(&self) -> Option<[i32; 3]> {
         self.player.as_ref().map(|p| block_of(p.position))
     }
-    /// `dimensions/<dimension>/data/minecraft/raids.dat`: each dimension
-    /// keeps its own raids.
-    /// Whether the level's raids let it be split into regions (`game/runtime/regions.rs`): they are read, and no
-    /// raid's centre is loaded. A raid's waves, raiders and bar span its village, so a level with a raid near a
-    /// player ticks whole on the server's thread, as the End does during its dragon fight. A raid left in a
-    /// village nobody is near does not tick and keeps no level whole.
-    pub(super) fn raids_let_regions(&self) -> bool {
-        self.raiding.loaded == Some(self.dim)
-            && self
-                .raiding
-                .raids
-                .map
-                .values()
-                .all(|r| self.world.chunks.get(&raid_chunk(r.center)).is_none())
-    }
-    /// A region game's raids as it is lent its part of level `from`: none, marked read so the game does not
-    /// read the level's file and tick a copy, with the level's next raid id so a raid one of its players starts
-    /// keeps it on the way home, and the chunks of the level's raids to watch for.
+    /// A region game's raids as it is lent its part of level `from`: none yet, marked read so the game does not
+    /// read the level's file and tick a copy. The raids centred on its ground follow
+    /// (game/runtime/region_level_data.rs), and their ids come from the level's one counter.
     pub(super) fn lend_raids_from(&mut self, from: &Game<'_>) {
+        if self.raiding.raids_in(from.dim) {
+            return;
+        }
         let mut raids = Raids::default();
         raids.next_id = from.raiding.raids.next_id;
         raids.dirty = false;
@@ -301,28 +290,16 @@ impl Game<'_> {
         self.raiding.unseeded = None;
         self.raiding.bar_hurts.clear();
         self.raiding.homes.clear();
-        self.raiding.region_watch = from
-            .raiding
-            .raids
-            .map
-            .values()
-            .map(|r| raid_chunk(r.center))
-            .collect();
-    }
-    /// Whether this region game's raids need the server's thread: one of its players started a raid, or it
-    /// loaded the village of one of the level's.
-    pub(super) fn region_raids_want_home(&self) -> bool {
-        !self.raiding.raids.map.is_empty()
-            || self
-                .raiding
-                .region_watch
-                .iter()
-                .any(|c| self.world.chunks.get(c).is_some())
     }
     /// The raids region game `w` started, moved into the level's.
     pub(super) fn take_raids_back(&mut self, w: &mut Game<'_>) {
         let raids = std::mem::take(&mut w.raiding.raids);
         self.raiding.raids.absorb(raids);
+        for (id, hurt) in w.raiding.bar_hurts.drain() {
+            self.raiding.bar_hurts.insert(id, hurt);
+        }
+        // Marked not read: a game lent again for another level reads that level's.
+        w.raiding.loaded = None;
     }
     fn raids_path(&self, dim: Dim) -> std::path::PathBuf {
         horizon_client::save::dimension_dir(&self.world_root, dim.id())
@@ -330,7 +307,7 @@ impl Game<'_> {
     }
     /// The raids of the player's dimension, seeded (the previous dimension's
     /// saved first).
-    fn load_raids(&mut self) {
+    pub(super) fn load_raids(&mut self) {
         self.read_raids();
         if let Some(order) = self.raiding.unseeded.take() {
             let seed = random_source::unique_seed();
@@ -366,6 +343,15 @@ impl Game<'_> {
             return;
         };
         if !self.raiding.raids.dirty || self.remote.is_some() {
+            return;
+        }
+        // With regions on, the file holds every game's raids (game/runtime/region_level_data.rs).
+        if self.shares_level_data() {
+            let path = self.raids_path(dim);
+            if self.write_shared_raids(&path) {
+                self.raiding.raids.dirty = false;
+            }
+            self.save_raid_omen_position();
             return;
         }
         let tag = horizon_core::nbt::Tag::compound([
@@ -515,6 +501,10 @@ impl Game<'_> {
         // The new raid's own random: `RandomSource.create()`, not the level's.
         let seed = random_source::unique_seed();
         let difficulty = self.difficulty_id();
+        if self.raiding.raids.nearby(center).is_none() {
+            // A new raid: with regions on, its id is the level's next, whichever game makes it.
+            self.reserve_raid_id();
+        }
         let (id, triggered) = self
             .raiding
             .raids
@@ -683,8 +673,8 @@ impl Game<'_> {
     }
     /// `ServerLevel.tick` for the raids and their raiders.
     pub(super) fn tick_raids(&mut self) {
-        // A region's game holds no raid to tick: raids belong to the server's thread (`lend_raids_from`).
-        if self.remote.is_some() || self.regions.worker {
+        // A region's game ticks the raids centred on its ground (game/runtime/region_level_data.rs).
+        if self.remote.is_some() {
             return;
         }
         self.load_raids();
@@ -1691,11 +1681,6 @@ impl Game<'_> {
         );
         Ok(state)
     }
-}
-
-/// The chunk of a raid's centre.
-fn raid_chunk(center: [i32; 3]) -> (i32, i32) {
-    (center[0] >> 4, center[2] >> 4)
 }
 
 #[cfg(test)]

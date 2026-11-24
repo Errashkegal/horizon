@@ -869,6 +869,41 @@ impl Raids {
         }
         self.next_id = self.next_id.max(next_id);
     }
+    /// The raids `take` picks, moved out into a `Raids` of their own in their order (the same `next_id` and
+    /// `tick`): a region's game takes the raids whose centre it owns (`game/runtime/region_level_data.rs`). Not
+    /// vanilla: one level has one `Raids`.
+    pub fn split_off(&mut self, take: impl Fn(i32, &Raid) -> bool) -> Raids {
+        let mut out = Raids {
+            next_id: self.next_id,
+            tick: self.tick,
+            dirty: true,
+            ..Raids::default()
+        };
+        for id in self.order.iter() {
+            if !self.map.get(&id).is_some_and(|r| take(id, r)) {
+                continue;
+            }
+            if let Some(raid) = self.map.remove(&id) {
+                self.order.remove(id);
+                out.insert(id, raid);
+                self.dirty = true;
+            }
+        }
+        out
+    }
+    /// The raids of `other` this one does not hold, by id, added after these: `raids.dat` written from every
+    /// region's copy, where a raid on its way from one region to another can be in two (regions on).
+    pub fn add_missing(&mut self, other: &Raids) {
+        for id in other.order.iter() {
+            if self.map.contains_key(&id) {
+                continue;
+            }
+            if let Some(raid) = other.map.get(&id) {
+                self.insert(id, raid.clone());
+            }
+        }
+        self.next_id = self.next_id.max(other.next_id);
+    }
     /// `Raids.getNearbyRaid(pos, 9216)`: the closest active raid.
     pub fn nearby(&self, pos: [i32; 3]) -> Option<(i32, &Raid)> {
         nearest(

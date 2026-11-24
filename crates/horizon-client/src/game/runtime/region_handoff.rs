@@ -227,6 +227,7 @@ impl Game<'_> {
         w.copy_world_settings_from(self);
         w.refill_entity_ids(&pool);
         self.lend_maps(&mut w);
+        self.lend_level_owned(&mut w, &|c| layout.of_chunk(c).is_some());
         host.hub.away.extend(conns.iter().copied());
         let mut shell = w.lan.take().unwrap_or_else(|| host.region_shell());
         host.lend_region(&mut shell, &conns, &mob_ids, dim, guests);

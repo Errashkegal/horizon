@@ -895,8 +895,8 @@ random would have given ([mob-islands.md](mob-islands.md#every-turn-draws-its-ow
 
 Off by default. `[regions] enabled = true` ticks the world by regions: with players in two or more separate areas of a
 level, each area's chunks, entities and players are ticked on a thread of their own (a resident region), so a busy
-corner does not slow the rest. The server thread still does what no region owns (joins and leaves, the scoreboard and storage,
-the End's dragon fight). It applies at the next start. It turns the parallel tick on too, since regions share its helper
+corner does not slow the rest. The server thread still does what no region owns (joins and leaves, chat, the
+scoreboard and storage). It applies at the next start. It turns the parallel tick on too, since regions share its helper
 threads. With it off (the default), the tick is vanilla's serial one, or the older parallel tick if `[engine] parallel_tick`
 is on: that setting alone never splits the world into regions.
 
@@ -934,7 +934,9 @@ The environment variables still override it: `HORIZON_PARALLEL_TICK=0` keeps eve
 Region ticking trades some of vanilla's behaviour for speed, the way other region-threaded servers do. With it on:
 
 - **Order.** Regions tick at the same time, so what happens in one region and what happens in another in the same
-  tick has no order, and the random draws are not the ones a serial tick would make. The clock, the weather, the
+  tick has no order, and the random draws are not the ones a serial tick would make. Each region has a random of
+  its own (the level's, and the one block ticks use), seeded from the level's random when the region is made, so a
+  seed does not replay the same mobs, crops and weather ticks as a vanilla server or as with regions off. The clock, the weather, the
   world border, the game rules and the level data are the level's own (the global tick's, [server-levels.md](
   server-levels.md#the-global-tick)): a region reads a snapshot of them at the start of its tick, so it sees them one
   tick late, and never waits for them.
@@ -1028,8 +1030,24 @@ Region ticking trades some of vanilla's behaviour for speed, the way other regio
   their next tick). It brings no region home, unless a native mod has to see it first, or the chat filter refuses it
   (or someone is muted): the server's thread then handles it.
 - **Scores** a region's players change reach the clients when the region comes home.
-- **Raids and the dragon fight** run on the server's thread: a level with a raid near a player, and the End until its
-  dragon is killed, are not split. A raid a player starts in a region brings that region home.
+- **Raids and the dragon fight** run in the region that holds them, on its thread. A raid is the region's that holds
+  its village centre, and that region keeps the 128 blocks around the centre whole (past the 96 blocks a raid finds
+  its players in and the 112 it keeps its raiders in): its waves, raiders, bar and heroes are all that region's, and
+  a region whose players come near that ground merges with it. A raid whose centre a region no longer holds goes to
+  the region that holds it next (through the server's thread, a tick or two later); with no region there, the
+  server's thread ticks it, as it does every raid with no player near. Raid ids come from one counter for the
+  level, and `raids.dat` is written with the raids of every region. The End's fight is the region's that holds the
+  island's centre, which keeps the 192 blocks the fight reaches for its players whole while the dragon lives or a
+  respawn runs; another region of the End holds no fight. Neither brings a region home.
+- **The level's shared data** has one owner each. Maps are one table for the level, each map behind its own lock:
+  two regions whose players hold the same map paint it and mark themselves on it at once, and the server's thread
+  saves it. Structure lookups (`/locate structure`, explorer maps) read the generator every
+  region shares; an explorer map's search holds a lock from its check to the reference it adds, so two regions never
+  point two maps at the one start a map may point at. `/locate` runs in the region of the player who typed it.
+  Points of interest, villages and lightning rods are read from the chunks a region holds: every section next to a
+  ticking chunk is its region's, so a villager's job site, bed and meeting point and a village check are always the
+  region's own, but a lightning rod's 128 blocks and `/locate poi`'s 256 see only the region's chunks (vanilla's
+  see every loaded chunk, and read points of interest from the disk). The world border is the global tick's.
 - **The level-wide spawners** (wandering trader, pillager patrols, cats, phantoms, zombie sieges) count down once,
   on the global tick, as in vanilla. When one is due it picks a region, with odds in proportion to the region's
   living players, and that region runs the attempt for one of its own players (the phantoms: every region with a
@@ -1055,8 +1073,8 @@ Region ticking trades some of vanilla's behaviour for speed, the way other regio
   only the one tick before they merge.
 - **Saves** are a region's own too. The autosave and `save-all` bring no region home: the server writes the
   chunks, entities and players no region holds, and the level's data (`level.dat`, the border, forced chunks,
-  maps, scores), and each region writes its own chunks, entities and players' files on its thread at the end of
-  its next tick. A region's save that fails is tried again after its next tick, and an autosave that fails is
+  maps, scores), and each region writes its own chunks, entities and players' files, its raids (into `raids.dat`,
+  with every other region's) and the End's fight when it holds it, on its thread at the end of its next tick. A region's save that fails is tried again after its next tick, and an autosave that fails is
   logged (`the autosave failed`) and tried again a second later; neither stops the server. `stop` brings every
   region home and saves the whole level once the ticks have ended.
 
