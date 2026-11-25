@@ -252,6 +252,15 @@ machine can read it in the process list. Horizon keeps it out of argv:
 - `--session-stdin` takes the same JSON on standard input instead, so nothing touches the disk (for other
   launchers: [the Launch API](api/launch.md)).
 
+**Java instances are the exception.** A Java Edition instance (vanilla or a mod loader) runs Mojang's own
+game, which reads the session only from its arguments, so the launcher starts it the way vanilla's launcher
+does, with `--accessToken <token>` on the command line (`launcher/src/java_launch.rs`). While that game
+runs, another user account on the same computer can read the token from the process list (on Linux
+`/proc/<pid>/cmdline`, on macOS `ps`) and play or join servers as that account until the token expires
+(at most 24 hours). On a computer you share with other people's accounts, prefer Horizon instances; on Linux, mounting
+`/proc` with `hidepid=2` (for example `proc /proc proc defaults,hidepid=2 0 0` in `/etc/fstab`) hides
+other users' processes. Signing out in the launcher doesn't end a token the game already has.
+
 
 - While the game's Splitscreen setting is on (`splitscreen:true` in `horizon-extras.txt`), the
   other signed-in accounts get a session file each too, for splitscreen players to sign in with, listed in `HORIZON_ACCOUNT_SESSIONS` (`[{"name", "uuid", "file"}]`). Each token is renewed
