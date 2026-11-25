@@ -21,7 +21,15 @@ pub(super) fn github_native(
     println!("{}", found.label());
     println!("Source, to read: {}", found.source_url());
     eprintln!("{}", github_mods::WARNING);
-    native_permission(trust)?;
+    // Each GitHub source is code nobody reviewed: allowing native mods once (for the registry, or
+    // another link) is not a yes to this one.
+    if !trust {
+        return Err(
+            "Nothing was downloaded: read the source above, then run again with --trust-native-code."
+                .into(),
+        );
+    }
+    native_permission(true)?;
     let mods = github_mods::fetch(found)?;
     let chosen = github_mods::choose(&mods, only, all);
     let done = chosen.and_then(|chosen| {
@@ -49,4 +57,26 @@ pub(super) fn registry_consent(inventory: &native_mods::RegistryInventory) -> bo
     eprintln!("{}\n{}", inventory.label(), inventory.detail());
     // The headless native route has already required explicit native-code permission.
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_github_install_needs_its_own_trust() {
+        // Native mods may already be allowed on this machine: the link is still refused without
+        // --trust-native-code, before anything is fetched.
+        let home = Path::new("/nonexistent-horizon-home");
+        let found = github_mods::Resolved {
+            owner: "someone".into(),
+            repo: "mod".into(),
+            tag: Some("v1".into()),
+            commit: "0123456789abcdef0123456789abcdef01234567".into(),
+            asset: None,
+        };
+        let refused = github_native(home, false, &found, None, false, false).unwrap_err();
+        assert!(refused.contains("--trust-native-code"), "{refused}");
+        assert!(!home.exists());
+    }
 }

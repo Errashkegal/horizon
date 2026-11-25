@@ -617,7 +617,8 @@ enum ModsCmd {
         /// The instance (default: the selected one)
         #[arg(long)]
         instance: Option<String>,
-        /// Allow native code for this install (remembered; revoke in Settings, Storage)
+        /// Trust this GitHub source's native code: needed for every GitHub install, even once
+        /// native mods are allowed (allowing them is remembered; revoke in Settings, Storage)
         #[arg(long)]
         trust_native_code: bool,
     },
@@ -632,7 +633,8 @@ enum ModsCmd {
         /// The instance (default: the selected one)
         #[arg(long)]
         instance: Option<String>,
-        /// Allow native code for this install (remembered; revoke in Settings, Storage)
+        /// Trust the newer native code from GitHub: needed for every GitHub install, even once
+        /// native mods are allowed (allowing them is remembered; revoke in Settings, Storage)
         #[arg(long)]
         trust_native_code: bool,
     },

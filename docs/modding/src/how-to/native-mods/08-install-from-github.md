@@ -6,9 +6,10 @@ Install a native mod from the Mods page with **Add from GitHub**, or use:
 horizon-launcher mods add-github URL --trust-native-code
 ```
 
-`--trust-native-code` records your consent to run native code. You can omit it after the launcher
-has saved your consent. Native mods run with full access to your computer; read the source before
-installing. Before downloading the package or source, the launcher presents the
+`--trust-native-code` records your consent to run native code. A GitHub install needs it every time,
+for `mods add-github` and for `mods update-github`, even after the launcher has saved your consent:
+each source is code nobody reviewed. Native mods run with full access to your computer; read the
+source before installing. Before downloading the package or source, the launcher presents the
 exact resolved source commit link with its warning so you can review that revision.
 GitHub installs are not reviewed by the Horizon registry.
 

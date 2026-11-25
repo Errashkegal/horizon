@@ -929,7 +929,7 @@ Install a native mod from a GitHub link (docs/modding/src/how-to/native-mods.md,
 - `--mod`: The mod to install when the link holds several
 - `--all`: Install every mod the link holds
 - `--instance`: The instance (default: the selected one)
-- `--trust-native-code`: Allow native code for this install (remembered; revoke in Settings, Storage)
+- `--trust-native-code`: Trust this GitHub source's native code: needed for every GitHub install, even once native mods are allowed (allowing them is remembered; revoke in Settings, Storage)
 
 MCP: none: the player's switch.
 
@@ -942,7 +942,7 @@ Look for newer versions of the native mods installed from GitHub (the latest rel
 - `ID`: One mod (default: all of them)
 - `--check`: Only say what is newer
 - `--instance`: The instance (default: the selected one)
-- `--trust-native-code`: Allow native code for this install (remembered; revoke in Settings, Storage)
+- `--trust-native-code`: Trust the newer native code from GitHub: needed for every GitHub install, even once native mods are allowed (allowing them is remembered; revoke in Settings, Storage)
 
 MCP: none: the player's switch.
 
