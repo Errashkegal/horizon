@@ -422,10 +422,13 @@ def kept_checks(server, site):
     rows.append(('a furnace smelted three raw iron into ingots', found == ['"minecraft:iron_ingot"', '3'], f'output slot: {found}'))
     got = read_console(server, 'data get entity @e[type=minecraft:villager,name=chk_villager,limit=1] Offers.Recipes[0].sell.id',
                        ENTITY_DATA)
-    count = read_console(server, 'execute if entity @e[type=minecraft:villager,name=chk_villager]', re.compile(r'count: (\d+)'))
+    # `execute if` says "Test passed" for one match and "Test passed, count: N" for more.
+    passed = read_console(server, 'execute if entity @e[type=minecraft:villager,name=chk_villager]',
+                          re.compile(r'Test passed(?:, count: (\d+))?'))
+    count = (passed.group(1) or '1') if passed else '0'
     rows.append(('a villager keeps its trade (one villager, selling bread)',
-                 bool(got and got.group(1) == '"minecraft:bread"' and count and count.group(1) == '1'),
-                 f'offer {got.group(1) if got else None}, villagers {count.group(1) if count else 0}'))
+                 bool(got and got.group(1) == '"minecraft:bread"' and count == '1'),
+                 f'offer {got.group(1) if got else None}, villagers {count}'))
     return rows
 
 
