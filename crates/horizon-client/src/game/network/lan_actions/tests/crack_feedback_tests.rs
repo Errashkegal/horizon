@@ -54,6 +54,25 @@ fn cracks(rx: &mpsc::Receiver<Out>) -> Vec<(i32, [i32; 3], u8)> {
     result
 }
 
+fn block_updates(rx: &mpsc::Receiver<Out>) -> Vec<[i32; 3]> {
+    let mut result = Vec::new();
+    for out in rx.try_iter() {
+        let bodies = match out {
+            Out::Packet(body) => vec![body],
+            Out::Packets(bodies) => bodies,
+            Out::Disconnect(_) => panic!("unexpected disconnect"),
+        };
+        for body in bodies {
+            let mut reader = horizon_protocol::buf::Reader::new(&body);
+            let id = reader.varint().unwrap();
+            if let C::BlockUpdate(packet) = C::decode(id, reader.rest()).unwrap() {
+                result.push(packet.pos);
+            }
+        }
+    }
+    result
+}
+
 /// Exercise actual packet handling, dig feedback, and encoded observer packets without
 /// starting a listener, a server loop, a window, or audio output.
 #[test]
@@ -204,6 +223,22 @@ fn crack_packets_follow_start_clock_and_strict_observer_radius() {
         "ABORT clears the crack"
     );
     trace.extend(abort);
+    // An ABORT out of reach with no dig going ends nothing and tells nobody about its block:
+    // neither the guest (a block update) nor the players around it (a crack).
+    let far = [12, 100, 0];
+    game.world.set(far[0], far[1], far[2], stone).unwrap();
+    let _ = block_updates(&receivers[0]);
+    game.lan_guest_packet(
+        1,
+        S::PlayerAction(play::PlayerAction {
+            action: 2,
+            pos: far,
+            direction: 1,
+            sequence: 1,
+        }),
+    );
+    assert!(block_updates(&receivers[0]).is_empty(), "far ABORT");
+    assert!(cracks(&receivers[1]).is_empty(), "far ABORT");
     // A restricted START must not publish the previous dig's mining state for
     // a different target, nor replace its START clock.
     game.lan_guest_packet(1, action(0));
