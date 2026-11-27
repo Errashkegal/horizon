@@ -5090,8 +5090,8 @@ const PLAYER_1_20_2: &str = "{DataVersion: 3578, Pos: [0.5d, 64.0d, 0.5d], Inven
 /// is upgraded as the world opens, so its stacks keep their counts and damage.
 #[test]
 fn the_owners_older_player_file_is_upgraded_as_it_is_read() {
-    let dir = std::env::temp_dir().join(format!("horizon-old-owner-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().to_path_buf();
     let uuid = [0, 0, 0, 5];
     super::write_dat(
         &dir.join("level.dat"),
@@ -5118,7 +5118,6 @@ fn the_owners_older_player_file_is_upgraded_as_it_is_read() {
             (1, "minecraft:diamond_sword".to_owned(), 1, 5),
         ]
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// #20903 `SavedDataStorage.readTagFromDisk`: a map saved by 1.20.2 (DataVersion 3578) in a world
@@ -5126,8 +5125,8 @@ fn the_owners_older_player_file_is_upgraded_as_it_is_read() {
 /// `pos` int array, `Color` is `color`. A file of Horizon's own is read as it is.
 #[test]
 fn an_older_saved_data_file_is_upgraded_as_it_is_read() {
-    let dir = std::env::temp_dir().join(format!("horizon-old-map-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().to_path_buf();
     let map = dir.join("data/minecraft/maps/0.dat");
     let old = horizon_core::nbt::parse_snbt(
         "{DataVersion: 3578, data: {banners: [{Pos: {X: 1, Y: 64, Z: -3}, Color: \"red\"}]}}",
@@ -5146,5 +5145,4 @@ fn an_older_saved_data_file_is_upgraded_as_it_is_read() {
     let own = dir.join("data/horizon/attachments.dat");
     super::write_dat(&own, old.clone()).unwrap();
     assert_eq!(super::read_saved_dat(&own), Some(old));
-    let _ = std::fs::remove_dir_all(&dir);
 }

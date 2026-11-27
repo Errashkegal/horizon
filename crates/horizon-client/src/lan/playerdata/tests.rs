@@ -1186,8 +1186,8 @@ fn a_downloaded_realms_world_finds_the_accounts_player_file() {
 /// read with 26.3's `count` and `components` rules.
 #[test]
 fn an_older_player_file_is_upgraded_as_it_loads() {
-    let dir = std::env::temp_dir().join(format!("horizon-old-guest-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().to_path_buf();
     // `Count` and `tag.Damage`, the format before item components.
     let old = horizon_core::nbt::parse_snbt(
         "{DataVersion: 3578, Pos: [0.5d, 64.0d, 0.5d], Inventory: [\
@@ -1206,5 +1206,4 @@ fn an_older_player_file_is_upgraded_as_it_loads() {
     };
     assert_eq!(slot(0), ("minecraft:diamond".to_owned(), 5, 0));
     assert_eq!(slot(1), ("minecraft:diamond_sword".to_owned(), 1, 5));
-    let _ = std::fs::remove_dir_all(&dir);
 }
