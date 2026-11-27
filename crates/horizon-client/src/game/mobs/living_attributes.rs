@@ -86,7 +86,8 @@ pub(in crate::game) fn explosion_knockback_resistance(cx: &AttributeReads<'_>, m
         let _ = instance.set_base_value(base, &mut Scratch);
         instance
     };
-    let own = if m.species() == horizon_client::mobs::Species::SulfurCube {
+    let sulfur_cube = m.species() == horizon_client::mobs::Species::SulfurCube;
+    let own = if sulfur_cube {
         m.extra
             .armor_attributes
             .as_deref()
@@ -113,11 +114,21 @@ pub(in crate::game) fn explosion_knockback_resistance(cx: &AttributeReads<'_>, m
             map.instance(&handle).ok()
         })
     };
+    // The live map's modifiers from the gear it last collected: the current
+    // gear's replace them below, so a stack a setter changed since counts once.
+    let stale = if sulfur_cube {
+        Vec::new()
+    } else {
+        m.extra.live.worn_modifier_ids(NAME, cx.items)
+    };
     let gear = finalize::equipment_modifiers(m, NAME, cx.items, cx.enchantments);
-    if gear.is_empty() {
+    if gear.is_empty() && stale.is_empty() {
         return own.map_or_else(|| default().value(), Instance::value);
     }
     let mut worn = own.cloned().unwrap_or_else(default);
+    for id in &stale {
+        let _ = worn.remove(id, &mut Scratch);
+    }
     for (id, amount, op) in gear {
         let operation = match op {
             Op::AddValue => Operation::AddValue,

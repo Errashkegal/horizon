@@ -94,6 +94,31 @@ fn a_blast_pushes_a_mob_less_by_its_explosion_knockback_resistance() {
     place(&mut game, zombie, 14.5, blast_protected(&two));
     assert_scaled("two Blast Protection IV", blasted(&mut game), full, 0.0);
 
+    // A chestplate swapped by a setter since the last `collectEquipmentChanges`:
+    // the live map's modifier from the old one leaves, only the new one's counts.
+    let modded = |id: &str, amount: f64| {
+        use horizon_core::nbt::Tag;
+        let mut stack = ItemStack::new("minecraft:iron_chestplate", 1);
+        let row = Tag::compound([
+            ("type", Tag::String(RESISTANCE.into())),
+            ("id", Tag::String(id.into())),
+            ("amount", Tag::Double(amount.to_bits())),
+            ("operation", Tag::String("add_value".into())),
+            ("slot", Tag::String("chest".into())),
+        ]);
+        stack
+            .data_mut()
+            .set_other("minecraft:attribute_modifiers", Some(Tag::List(vec![row])));
+        stack
+    };
+    place(&mut game, zombie, 14.5, |game| {
+        f::set_item_stack(&mut game.mobs[0], f::CHEST, modded("test:old", 0.25));
+        // The write collects the gear, as the tick's pass would.
+        base(0.0)(game);
+        f::set_item_stack(&mut game.mobs[0], f::CHEST, modded("test:new", 0.5));
+    });
+    assert_scaled("chestplate swapped", blasted(&mut game), full, 0.5);
+
     // A sulfur cube's high_resistance body (soul sand) adds 0.7, as a float.
     let cube = "minecraft:sulfur_cube";
     let body = |item: Option<&str>| {
