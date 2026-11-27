@@ -384,7 +384,8 @@ impl Enchantments {
                 .map(|(id, members)| (id, members.into_iter().collect()))
                 .collect::<HashMap<String, HashSet<String>>>()
         };
-        let entity_tags = unordered(read_tag_dir(&data, "entity_type", overlay));
+        // The game's own files less what a pack's filter hides, with the packs' layers over them.
+        let entity_tags = crate::items::load_tags(root, "entity_type", overlay)?;
         let damage_tags = match horizon_world::damage_source::Catalog::load(root, overlay) {
             Ok(catalog) => catalog
                 .tags()
