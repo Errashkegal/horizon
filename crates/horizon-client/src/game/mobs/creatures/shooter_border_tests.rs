@@ -19,13 +19,23 @@ fn block(game: &Game<'_>) -> String {
 
 /// What a player's burning arrow that struck the TNT at `POS` asks for.
 fn flaming_arrow_hits_tnt(game: &mut Game<'_>) {
+    arrow_hits_tnt(game, Some(Who::Player), None);
+}
+
+/// The same arrow shot by a guest: during the tick its owner is the guest's
+/// entity (`tick_projectiles_now`), and `guest` names the guest.
+fn guest_flaming_arrow_hits_tnt(game: &mut Game<'_>) {
+    arrow_hits_tnt(game, Some(Who::Mob(5)), Some(1));
+}
+
+fn arrow_hits_tnt(game: &mut Game<'_>, owner: Option<Who>, guest: Option<u32>) {
     game.arrow_event(
         Vec3::new(4.5, 65.0, 4.5),
         ArrowEvent::Block {
             pos: BlockPos::new(POS[0], POS[1], POS[2]),
             reaction: BlockReaction::PrimeTnt,
-            owner: Some(Who::Player),
-            guest: None,
+            owner,
+            guest,
         },
     );
 }
@@ -48,6 +58,8 @@ fn outside_the_world_border_a_players_projectile_lights_no_tnt_and_breaks_no_pot
     place(&mut game, "minecraft:tnt");
     flaming_arrow_hits_tnt(&mut game);
     assert_eq!(block(&game), "minecraft:tnt", "the TNT is not lit");
+    guest_flaming_arrow_hits_tnt(&mut game);
+    assert_eq!(block(&game), "minecraft:tnt", "nor by a guest's arrow");
     place(&mut game, "minecraft:decorated_pot");
     snowball_hits(&mut game);
     assert_eq!(block(&game), "minecraft:decorated_pot", "the pot stays");

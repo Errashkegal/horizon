@@ -5149,9 +5149,12 @@ impl Game<'_> {
             ArrowEvent::BubbleColumnParticles { pos } => self.bubble_column_particles(pos),
             // `Projectile.mayInteract` of a player's arrow: the shooter's
             // spawn protection and the world border (a mob's was asked in the tick).
+            // A guest's arrow carries the guest's entity as its owner during the
+            // tick (`tick_projectiles_now`), so its `guest` names it too.
             ArrowEvent::Block {
                 pos, owner, guest, ..
-            } if owner == Some(Who::Player) && !self.shooter_may_interact_at(guest, pos) => {}
+            } if (owner == Some(Who::Player) || guest.is_some())
+                && !self.shooter_may_interact_at(guest, pos) => {}
             ArrowEvent::Block {
                 pos,
                 reaction,
