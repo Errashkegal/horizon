@@ -828,27 +828,36 @@ impl Game<'_> {
     /// skin's signed properties); a mannequin's is the `DATA_PROFILE` it was
     /// given, as it saves it (`{}` for `DEFAULT_PROFILE`).
     pub(super) fn avatar_profile(&self, t: Target) -> Option<Tag> {
-        let guest_profile = |g: &horizon_client::lan::guest::Guest| ResolvedProfile {
-            id: g.uuid,
-            name: g.name.clone(),
-            properties: g
-                .properties
-                .iter()
-                .map(|p| (p.name.clone(), p.value.clone(), p.signature.clone()))
-                .collect(),
+        // A guest's `getGameProfile`: the properties its player list entry publishes, which
+        // for the integrated server's owner (who logs in with none) are the signed-in
+        // account's, with a mod's overrides by name.
+        let guest_profile = |conn: u32| {
+            let host = self.lan.as_ref()?;
+            let i = host.hub.guests.iter().position(|g| g.conn == conn)?;
+            let g = &host.hub.guests[i];
+            Some(ResolvedProfile {
+                id: g.uuid,
+                name: g.name.clone(),
+                properties: host
+                    .hub
+                    .listed_profile_properties(i)
+                    .into_iter()
+                    .map(|p| (p.name, p.value, p.signature))
+                    .collect(),
+            })
         };
         let profile = match t {
             // The player in place: a guest's own login profile while their
             // command runs.
-            Target::Player => match self.lan_acting.and_then(|c| self.command_guest(c)) {
-                Some(g) => guest_profile(g),
+            Target::Player => match self.lan_acting.and_then(&guest_profile) {
+                Some(profile) => profile,
                 None => ResolvedProfile {
                     id: horizon_client::lan::playerdata::ints_uuid(self.acting_uuid()),
                     name: self.acting_player_name().to_owned(),
                     properties: Vec::new(),
                 },
             },
-            Target::Guest(conn) => guest_profile(self.command_guest(conn)?),
+            Target::Guest(conn) => guest_profile(conn)?,
             Target::Mob(id) => {
                 let m = self.mobs.iter().find(|m| m.id == id)?;
                 if m.species() != horizon_client::mobs::Species::Mannequin {
