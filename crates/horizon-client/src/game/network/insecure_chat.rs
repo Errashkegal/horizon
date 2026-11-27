@@ -72,12 +72,13 @@ impl Game<'_> {
         }
     }
     /// `handleLogin`'s `serverData != null`: a server joined from the server list, a direct
-    /// connection, LAN or a transfer, not single player's own server (or a replay, or a
-    /// splitscreen guest in the host's world).
+    /// connection, LAN or a transfer, not single player's own server (or a replay). A
+    /// splitscreen guest in the host's world joins it by memory, as `"local"` too; one on the
+    /// host's server has that server's data, as its own client would.
     pub(super) fn connection_has_server_data(&self) -> bool {
         self.remote.as_ref().is_some_and(|remote| {
             !matches!(remote.session.address.as_str(), "local" | "studio-replay")
-        }) && !self.options.split_guest
+        })
     }
 }
 
