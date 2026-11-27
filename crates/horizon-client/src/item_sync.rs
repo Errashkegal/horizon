@@ -296,9 +296,15 @@ pub fn equippable_allows(
                 Some(AllowedEntities::Tag(tag)) => tags
                     .get(&tag)
                     .is_some_and(|members| members.contains(entity)),
-                Some(AllowedEntities::Ids(ids)) => builtin
-                    .and_then(|b| b.get("minecraft:entity_type"))
-                    .is_none_or(|types| ids.iter().any(|&id| types.name(id) == Some(entity))),
+                // An empty set allows nobody, with or without a registry to name ids.
+                Some(AllowedEntities::Ids(ids)) => {
+                    !ids.is_empty()
+                        && builtin
+                            .and_then(|b| b.get("minecraft:entity_type"))
+                            .is_none_or(|types| {
+                                ids.iter().any(|&id| types.name(id) == Some(entity))
+                            })
+                }
             };
         }
     }
@@ -3707,6 +3713,11 @@ mod tests {
         };
         assert!(allows(&tagged, "minecraft:zombie", None));
         assert!(!allows(&tagged, "minecraft:player", None));
+        // An empty id list (a count of one) allows nobody, even with no registry to name ids.
+        let nobody = on_stick(equippable_value(|w| {
+            w.varint(1);
+        }));
+        assert!(!allows(&nobody, "minecraft:player", None));
 
         let mut builtin = Builtin::default();
         builtin.registries.insert(
