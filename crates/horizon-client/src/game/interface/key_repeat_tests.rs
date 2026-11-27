@@ -31,6 +31,7 @@ fn a_held_key_repeats_its_mapping_like_a_press() {
     let hidden = game.ui.hide_gui;
     game.mapped_key(KeyCode::F1, true, false, KeyCode::F1, Source::Keyboard)
         .unwrap();
+    assert_eq!(game.ui.hide_gui, !hidden);
     repeat(&mut game, KeyCode::F1);
     assert_eq!(game.ui.hide_gui, hidden);
     game.mapped_key(KeyCode::F1, false, false, KeyCode::F1, Source::Keyboard)
