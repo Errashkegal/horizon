@@ -8121,9 +8121,15 @@ impl Game<'_> {
             let layers_only = invisible
                 && !seen_invisible
                 && mob.species() != Species::Illusioner
-                && (sulfur_cube_block
-                    || super::native_entity_renderers::living_renderer(mob).is_none());
-            if invisible && outline.is_none() && !layers_only && !seen_invisible {
+                && super::native_entity_renderers::living_renderer(mob).is_none();
+            // A sulfur cube a mod draws stays in the loop for the mod's hooks; what its
+            // renderer drew is cut below, as for any invisible mob the loop draws whole.
+            if invisible
+                && outline.is_none()
+                && !layers_only
+                && !seen_invisible
+                && !sulfur_cube_block
+            {
                 continue;
             }
             let culling = if PRECHECK
@@ -8262,11 +8268,12 @@ impl Game<'_> {
                             &lookup,
                             packed,
                             self.res.mob_data(),
+                            hidden,
                             &mut silhouette,
                         );
                         self.mark_outline(&silhouette, rgb);
                     }
-                    horizon_client::mobs::render::render_layers(
+                    horizon_client::mobs::render::render_layers_with_hidden(
                         mob,
                         alpha as f32,
                         camera,
@@ -8275,6 +8282,7 @@ impl Game<'_> {
                         self.res.mob_data(),
                         &worn,
                         &armor,
+                        hidden,
                         want_parts.then_some(&mut parts),
                         out,
                     );

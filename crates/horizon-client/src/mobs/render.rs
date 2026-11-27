@@ -1964,21 +1964,38 @@ pub fn render_layers(
     parts: Option<&mut Option<mod_api::PosedParts>>,
     out: &mut Vec<Vertex>,
 ) {
-    let base = base_transform(m, alpha, camera);
-    render_visible(
+    render_layers_with_hidden(
         m,
         alpha,
-        base,
+        camera,
         atlas,
         light,
         data,
         worn,
         extra,
-        None,
         Default::default(),
         parts,
         out,
-        None,
+    );
+}
+/// [`render_layers`] with the parts a mod's render hook hid (`mod_render_pre`) left out.
+#[allow(clippy::too_many_arguments)]
+pub fn render_layers_with_hidden(
+    m: &Mob,
+    alpha: f32,
+    camera: glam::DVec3,
+    atlas: Atlas,
+    light: u32,
+    data: &MobData,
+    worn: &WornArmor,
+    extra: &[(&Part, [f32; 4], u32, u32, bool)],
+    hidden: mod_api::HiddenParts,
+    parts: Option<&mut Option<mod_api::PosedParts>>,
+    out: &mut Vec<Vertex>,
+) {
+    let base = base_transform(m, alpha, camera);
+    render_visible(
+        m, alpha, base, atlas, light, data, worn, extra, None, hidden, parts, out, None,
     );
 }
 /// `LivingEntityRenderer.getRenderType` for a body no one sees (`isBodyVisible` false, invisible
@@ -1992,6 +2009,7 @@ pub fn render_outline_body(
     atlas: Atlas,
     light: u32,
     data: &MobData,
+    hidden: mod_api::HiddenParts,
     out: &mut Vec<Vertex>,
 ) {
     render_visible(
@@ -2004,7 +2022,7 @@ pub fn render_outline_body(
         &Default::default(),
         &[],
         Some(body_color(m, alpha)),
-        Default::default(),
+        hidden,
         None,
         out,
         None,
