@@ -61,11 +61,11 @@ SCRIPT.append(('two-riders-first-right', ['paddle Alice true false']))
 SCRIPT.append(('two-riders-first-out', ['cmd Alice ride @s dismount']))
 SCRIPT.append(('two-riders-second-alone', ['paddle Bob true true']))
 # Each client that tracks the boat records the same metadata transition, and
-# the transcript groups a player's lines together (Alice joined first).
-EXPECTED += [f'{label} {index} {value}' for _ in ('Alice', 'Bob')
-             for label, index, value in [('two-riders-both', 11, 'true'), ('two-riders-both', 12, 'true'),
-                                         ('two-riders-first-right', 12, 'false'),
-                                         ('two-riders-second-alone', 12, 'true')]]
+# the transcript groups a player's lines together (Alice joined first): the
+# list is completed by the sound section below, then repeated for each player.
+BOTH_PLAYERS = [('two-riders-both', 11, 'true'), ('two-riders-both', 12, 'true'),
+                ('two-riders-first-right', 12, 'false'),
+                ('two-riders-second-alone', 12, 'true')]
 
 # The paddle sound: a boat in water (its box reaches below the surface, so
 # `getStatus` is IN_WATER) that Alice drives while Bob is near. Each player's
@@ -83,6 +83,10 @@ SCRIPT.append(('sound-setup', [
 ]))
 SCRIPT.append(('sound-paddle', ['paddle Alice true true']))
 SCRIPT.append(('sound-stop', ['paddle Alice false false', 'sounds off']))
+# Driving the boat changes its paddle metadata too, seen by both players.
+BOTH_PLAYERS += [('sound-paddle', 11, 'true'), ('sound-paddle', 12, 'true'),
+                 ('sound-stop', 11, 'false'), ('sound-stop', 12, 'false')]
+EXPECTED += [f'{label} {index} {value}' for _ in ('Alice', 'Bob') for label, index, value in BOTH_PLAYERS]
 PADDLE_SOUND = 'minecraft:entity.boat.paddle_water'
 HEARD = [f'{player} heard {PADDLE_SOUND}' for player in ('Alice', 'Bob')]
 
