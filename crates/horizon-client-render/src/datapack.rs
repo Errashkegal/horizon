@@ -99,7 +99,7 @@ impl DataPack {
     /// The `pack.mcmeta` as JSON, empty when it is missing or unreadable.
     fn mcmeta(&self) -> serde_json::Value {
         self.read("pack.mcmeta")
-            .and_then(|b| serde_json::from_slice(&b).ok())
+            .and_then(|b| crate::packs::parse_meta(&b))
             .unwrap_or_default()
     }
 }
@@ -1553,10 +1553,14 @@ mod tests {
             "a_lower/data/test/tags/function/load.json",
             r#"{"values":["test:lower"]}"#,
         );
+        // With a byte order mark, which the metadata reader skips as discovery's does.
         write(
             "b_higher/pack.mcmeta",
-            r#"{"pack":{"description":"higher"},
-                "filter":{"block":[{"namespace":"test","path":"^function/|^recipe/"}]}}"#,
+            concat!(
+                "\u{FEFF}",
+                r#"{"pack":{"description":"higher"},
+                "filter":{"block":[{"namespace":"test","path":"^function/|^recipe/"}]}}"#
+            ),
         );
         write(
             "b_higher/data/test/function/higher.mcfunction",
