@@ -54,9 +54,16 @@ impl Hub {
             }
             for e in effects {
                 let changed = told.iter().find(|s| s.id == e.id).is_none_or(|s| {
-                    let counted_down =
-                        e.duration == s.duration || (s.duration > 0 && e.duration == s.duration - 1);
-                    let refresh = e.duration != s.duration && e.duration > 0 && e.duration % 600 == 0;
+                    // A finite effect counts down by one each tick; one that stayed the same
+                    // was given again (`MobEffectInstance.update` → `onEffectUpdated`). An
+                    // infinite one (-1) stays the same.
+                    let counted_down = if s.duration > 0 {
+                        e.duration == s.duration - 1
+                    } else {
+                        e.duration == s.duration
+                    };
+                    let refresh =
+                        e.duration != s.duration && e.duration > 0 && e.duration % 600 == 0;
                     s.amplifier != e.amplifier || s.flags != e.flags || !counted_down || refresh
                 });
                 if changed {

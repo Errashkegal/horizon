@@ -2196,6 +2196,9 @@ fn a_ridden_mobs_effects_go_to_its_rider_from_mounting_to_dismounting() {
     hub.sync_vehicle_effects(0, Some((40, &[effect(levitation, 600, 2)])));
     hub.sync_vehicle_effects(0, Some((40, &[effect(levitation, 599, 2)])));
     assert_eq!(sent(), ["update 40 0 600x2 flags 6"]);
+    // The same duration again: it was given again, not counted down.
+    hub.sync_vehicle_effects(0, Some((40, &[effect(levitation, 599, 2)])));
+    assert_eq!(sent(), ["update 40 0 599x2 flags 6"]);
     // A stronger Levitation and a new Slow Falling.
     hub.sync_vehicle_effects(
         0,
