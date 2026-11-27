@@ -559,6 +559,13 @@ pub fn overlays_for(meta: &serde_json::Value, current: Format) -> Result<Vec<Str
         };
         // `OverlayEntry.isApplicable`.
         if range.0 <= current && current <= range.1 {
+            // `DIR_VALIDATOR` lets `.` and `..` through, and vanilla's
+            // `Path.resolve` then opens the pack or the folder holding it.
+            // Keep every overlay inside the pack.
+            if !stays_inside(directory) {
+                log::warn!("Ignoring overlay \"{directory}\": not a folder inside the pack");
+                continue;
+            }
             out.push(directory.to_owned());
         }
     }

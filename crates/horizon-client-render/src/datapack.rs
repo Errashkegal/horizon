@@ -2164,6 +2164,34 @@ mod tests {
     }
 
     #[test]
+    fn an_overlay_cannot_leave_its_pack() {
+        // `DIR_VALIDATOR` accepts `..`: the overlay must not read the folder
+        // that holds the pack.
+        let dir = tempfile::tempdir().unwrap();
+        let write = |p: &str, t: &str| {
+            let path = dir.path().join("datapacks").join(p);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, t).unwrap();
+        };
+        write(
+            "up/pack.mcmeta",
+            r#"{"pack":{"description":"up","min_format":[94,0],"max_format":[200,0]},
+                "overlays":{"entries":[{"min_format":[94,0],"max_format":[200,0],"directory":".."}]}}"#,
+        );
+        write("up/data/up/function/own.mcfunction", "say own");
+        write("data/up/function/outside.mcfunction", "say outside");
+
+        let packs = discover(dir.path());
+        assert_eq!(
+            packs.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+            ["file/up"]
+        );
+        let store = DataStore::load(&[&packs[0]]);
+        assert!(store.functions.contains_key("up:own"));
+        assert!(!store.functions.contains_key("up:outside"));
+    }
+
+    #[test]
     fn packs_provide_functions_and_tags() {
         let dir = std::env::temp_dir().join(format!("hz-datapack-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);

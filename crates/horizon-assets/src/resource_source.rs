@@ -374,6 +374,12 @@ impl ResourceSource {
         if overlays.is_empty() {
             return Ok(base);
         }
+        if let Some(outside) = overlays.iter().find(|o| !stays_inside(o.as_str())) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("overlay {outside} leaves the pack"),
+            ));
+        }
         let mut stack = overlays
             .iter()
             .rev()
