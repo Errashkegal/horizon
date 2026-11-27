@@ -35,7 +35,19 @@ impl Binding {
                     Err(error) => return Err(error),
                 }
             }
-            if !entries.is_empty() {
+            // A registry a pack's filter emptied is loaded with no entries (`any` and `not`
+            // resolve to none), not missing like one a root has no files for.
+            let emptied = entries.is_empty() && !overlay.hidden.is_empty() && {
+                let mut unfiltered = HashMap::new();
+                load_kind(
+                    &root.join("data"),
+                    registry,
+                    &mut unfiltered,
+                    &PackOverlay::NONE,
+                )?;
+                !unfiltered.is_empty()
+            };
+            if !entries.is_empty() || emptied {
                 universes.insert(registry, entries.into_keys().collect());
             }
         }
