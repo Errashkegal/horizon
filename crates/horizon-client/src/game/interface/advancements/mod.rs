@@ -2187,7 +2187,18 @@ impl Game<'_> {
         let me = self.player_entity_for("minecraft:fishing_rod_hooked");
         let rod = item_view(rod);
         let hooked = hooked.clone();
-        let items: Vec<ItemView> = hooked_stack.into_iter().chain(items).map(item_view).collect();
+        // `custom_data` projected: an empty compound is the actual absence, so
+        // a `minecraft:custom_data` requirement fails on a stack without it.
+        let items: Vec<ItemView> = hooked_stack
+            .into_iter()
+            .chain(items)
+            .map(|stack| ItemView {
+                custom_data: Some(horizon_core::nbt::Tag::Compound(
+                    stack.custom_data().cloned().unwrap_or_default(),
+                )),
+                ..item_view(stack)
+            })
+            .collect();
         self.trigger("minecraft:fishing_rod_hooked", move |c, w| {
             let pctx = adv::Entities {
                 this: Some(&me),

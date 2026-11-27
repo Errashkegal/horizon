@@ -315,6 +315,7 @@ fn reeling_in_a_hooked_dropped_item_tests_its_stack() {
                 r#"{"criteria":{
                     "cod":{"trigger":"minecraft:fishing_rod_hooked","conditions":{"item":{"items":"minecraft:cod"}}},
                     "salmon":{"trigger":"minecraft:fishing_rod_hooked","conditions":{"item":{"items":"minecraft:salmon"}}},
+                    "tagged":{"trigger":"minecraft:fishing_rod_hooked","conditions":{"item":{"items":"minecraft:cod","predicates":{"minecraft:custom_data":"{tagged:1b}"}}}},
                     "an_item":{"trigger":"minecraft:fishing_rod_hooked","conditions":{"entity":[{"condition":"minecraft:entity_properties","entity":"this","predicate":{"entity_type":"minecraft:item"}}]}}
                 }}"#,
             )
@@ -362,6 +363,7 @@ fn reeling_in_a_hooked_dropped_item_tests_its_stack() {
             let has = |c: &str| game.adv.progress.has("test:fishy", c);
             assert!(has("cod"), "the hooked item's stack meets `item`");
             assert!(!has("salmon"), "a different item does not");
+            assert!(!has("tagged"), "a stack without the custom data does not");
             assert!(has("an_item"), "the hooked item is the trigger's entity");
         });
     });
