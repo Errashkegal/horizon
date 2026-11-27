@@ -213,8 +213,10 @@ impl Game<'_> {
             return;
         };
         let cracked = play.digging.take().filter(|_| play.last_progress >= 0);
+        // A delayed destroy's crack outlives its dig (STOP ended it), and its tick can send it
+        // again after another dig was aborted.
+        let delayed = play.delayed.take();
         play.mining = None;
-        play.delayed = None;
         // Respawning gives it a new ServerPlayerGameMode: the clock goes with the body, and its
         // `gameTicks` count again from 0 (a dead guest's tick doesn't advance them meanwhile).
         play.game_ticks = 0;
@@ -222,7 +224,8 @@ impl Game<'_> {
         play.destroy_delay = 0;
         play.using = None;
         play.last_progress = -1;
-        if let Some((pos, _)) = cracked {
+        // `destroyBlockProgress(id, pos, -1)` drops the breaker's one crack wherever it is.
+        if let Some(pos) = cracked.map(|(pos, _)| pos).or(delayed.map(|(pos, _)| pos)) {
             self.guest_crack_gone(conn, pos);
         }
     }
