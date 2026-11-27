@@ -306,6 +306,26 @@ fn a_gated_title_asks_for_the_multiplayer_lists_steps() {
     ));
 }
 
+/// A gated title asks for the Realms screen a Realm's disconnect screen goes back to, as for
+/// the multiplayer list's other steps: the disconnect screen stays until the game applies it.
+#[test]
+fn a_gated_title_asks_for_realms_after_a_realm_disconnect() {
+    let mut f = Fixture::new();
+    f.title.mode = Mode::Multiplayer(crate::multiplayer::Screen::Disconnected {
+        reason: Text::empty(),
+        retry: None,
+        lines: std::cell::Cell::new(1),
+        back: crate::multiplayer::DisconnectBack::Realms,
+    });
+    f.title.gated = true;
+    f.title.escape();
+    assert!(matches!(
+        f.title.mode,
+        Mode::Multiplayer(crate::multiplayer::Screen::Disconnected { .. })
+    ));
+    assert!(matches!(f.title.take_requested(), Some(Mode::Realms(_))));
+}
+
 #[test]
 #[ignore = "daily"]
 fn f5_reloads_the_server_list() {

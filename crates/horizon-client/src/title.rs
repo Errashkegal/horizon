@@ -3752,9 +3752,11 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
     }
     /// A Realm's disconnect screen's Back: `RealmsConnect.onlineScreen`, the Realms screen
     /// the player joined from. Its `lastScreen` is not the screen showing, so
-    /// `redirectToPdpIfNoRealms` stays off.
+    /// `redirectToPdpIfNoRealms` stays off. Through `set_mode`: a gated title asks for it.
     fn open_realms_after_disconnect(&mut self) {
-        self.mode = Mode::Realms(crate::realms::Screen::with_saves(Some(self.saves.clone())));
+        self.set_mode(Mode::Realms(crate::realms::Screen::with_saves(Some(
+            self.saves.clone(),
+        ))));
     }
     /// The account fetches vanilla starts in `Minecraft`'s constructor
     /// (`userPropertiesFuture`, `profileFuture`), run once per launch on a thread, only
