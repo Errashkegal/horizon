@@ -278,6 +278,13 @@ impl WorldRequest {
             level.dimension = d.clone();
             level.position = None;
         }
+        // Persist new metadata on the worker too, before publishing the world, and before
+        // the generation below reads the world's data pack selection and features from it:
+        // a new world's `DataPacks` (Create World's `DataPackConfig`, which `WorldLoader`
+        // loads the new world's registries with) are only in `level` until then.
+        if !save_root.join("level.dat").exists() {
+            level.write(&save_root)?;
+        }
         // Bone meal's and saplings' features, over the world's data packs like its generator:
         // a pack's tree is a feature here too. The same entries, so the bundle loads once.
         growth::install_live_features(
@@ -361,10 +368,6 @@ impl WorldRequest {
             };
         }
 
-        // Persist new metadata on the worker too, before publishing the world.
-        if !save_root.join("level.dat").exists() {
-            level.write(&save_root)?;
-        }
         Ok(PreparedWorld {
             save_root,
             shapes,
