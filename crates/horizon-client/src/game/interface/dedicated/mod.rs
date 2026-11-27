@@ -1702,13 +1702,17 @@ impl Game<'_> {
                 self.level.spawn = Some([f64::from(x), f64::from(y), f64::from(z)]);
                 self.level.world_spawn.get_or_insert([x, y, z]);
                 // setInitialSpawn's bonus chest, by the spawn just found, from the
-                // world's saved `bonus_chest`. Its chunk loads first (getChunk(FULL)).
+                // world's saved `bonus_chest`. Its chunk loads first (getChunk(FULL)),
+                // and so do the four beside it: a side torch's support can lie there,
+                // and vanilla's level loads that chunk when the torch reads it.
                 if !self.spawn_hook_cancelled
                     && horizon_client::save::WorldGen::read(&self.world_root)
                         .is_some_and(|g| g.bonus_chest)
                 {
-                    self.streaming
-                        .load_full_chunk(&mut self.world, (x >> 4, z >> 4));
+                    for [dx, dz] in [[0, 0], [-1, 0], [1, 0], [0, -1], [0, 1]] {
+                        let key = ((x >> 4) + dx, (z >> 4) + dz);
+                        self.streaming.load_full_chunk(&mut self.world, key);
+                    }
                     self.place_bonus_chest([x, y, z])?;
                 }
                 self.streaming.extra.clear();
