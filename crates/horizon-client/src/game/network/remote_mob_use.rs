@@ -105,9 +105,10 @@ impl Game<'_> {
             // Wolf, Cat and Parrot.mobInteract: a tame pet answers its owner
             // only, and a parrot only on the ground.
             Species::Wolf | Species::Cat | Species::Parrot => {
+                // The server's tags when it sent them (`Game::items`), as the
+                // server's own `mobInteract` reads them.
                 let tag = |t: &str| {
-                    self.res
-                        .items()
+                    self.items()
                         .item_tags
                         .get(t)
                         .is_some_and(|t| t.contains(item))
