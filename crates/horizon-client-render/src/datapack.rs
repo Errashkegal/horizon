@@ -862,6 +862,9 @@ impl DataStore {
         conditions: Option<&horizon_world::conditions::LoadConditions>,
     ) -> Self {
         let mut s = Self::default();
+        // Ids with an entry in `s.errors`, so an override scans the errors only
+        // when a lower pack's copy of that function failed.
+        let mut failed_functions = std::collections::BTreeSet::<String>::new();
         for pack in packs {
             // `tags` walks the whole tags tree, so a `tags/function` file is
             // listed by both kinds: handle every file once.
@@ -907,7 +910,9 @@ impl DataStore {
                     // read or fails `CommandFunction.fromLines`, the function
                     // is gone, and a lower pack's copy or error never counts.
                     s.functions.remove(&id);
-                    s.errors.retain(|(old, _)| old != &id);
+                    if failed_functions.remove(&id) {
+                        s.errors.retain(|(old, _)| old != &id);
+                    }
                     match pack
                         .source
                         .read(&f)
@@ -917,7 +922,10 @@ impl DataStore {
                         Ok(func) => {
                             s.functions.insert(id, func);
                         }
-                        Err(e) => s.errors.push((id, e)),
+                        Err(e) => {
+                            failed_functions.insert(id.clone());
+                            s.errors.push((id, e));
+                        }
                     }
                 } else if let Some(id) = resource_id(&f, "tags/function", ".json")
                     && let Some(bytes) = pack.read(&f)
