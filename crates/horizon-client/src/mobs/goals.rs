@@ -860,12 +860,9 @@ impl Mob {
         }
         match who {
             Who::Player => self.spares_players(w),
-            Who::Mob(id) => {
-                // `Mob.canAttack` refuses a Ghast for every mob.
-                w.seen(id).is_some_and(|s| s.species == Species::Ghast)
-                    || (self.species() == Species::IronGolem
-                        && w.seen(id).is_some_and(|s| s.species == Species::Creeper))
-            }
+            Who::Mob(id) => w
+                .seen(id)
+                .is_some_and(|s| refuses_attack_type(self.species(), s.species)),
         }
     }
     /// The setter's own refusal (arismoko/horizon#1175), one rule both the write handle and
@@ -1684,6 +1681,13 @@ fn illager_spares(attacker: Species, target: &Seen) -> bool {
     ) && target.baby
         && matches!(target.species, Species::Villager | Species::WanderingTrader)
 }
+/// `Mob.canAttackType` (`IronGolem.canAttackType`): a Ghast is never a mob's target, and a
+/// Creeper never an iron golem's. `TargetingConditions.test` asks it when a target is found
+/// and when it is kept.
+pub fn refuses_attack_type(attacker: Species, target: Species) -> bool {
+    target == Species::Ghast || (attacker == Species::IronGolem && target == Species::Creeper)
+}
+
 /// TargetGoal.canContinueToUse
 pub fn target_continue(st: &mut TargetState, must_see: bool, m: &mut Mob, cx: &mut Cx) -> bool {
     let Some(who) = m.ai.target else { return false };
@@ -1772,6 +1776,7 @@ impl Goal for NearestTarget {
                     s.id != id
                         && !s.playing_dead
                         && !illager_spares(attacker, s)
+                        && !refuses_attack_type(attacker, s.species)
                         && area.is_none_or(|a| s.bounds.intersects(a))
                         && (own.is_none()
                             || !crate::scoreboard::teams_allied(own, teams.of(Who::Mob(s.id))))
