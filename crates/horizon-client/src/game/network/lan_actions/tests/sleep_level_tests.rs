@@ -63,3 +63,39 @@ fn a_player_in_another_level_neither_counts_hears_nor_wakes() {
         assert_eq!(bed(13), Some([5, 64, 5]), "still asleep in the Nether");
     });
 }
+
+/// A fake player's UUID may name a record in another level too: the wake
+/// finds the level's own sleeper again by connection, not that record.
+#[test]
+#[ignore = "daily"]
+fn a_record_sharing_the_uuid_in_another_level_is_not_woken_instead() {
+    with_guests(|game| {
+        for conn in [12, 13] {
+            game.lan
+                .as_mut()
+                .unwrap()
+                .hub
+                .update_guest(conn, |g| {
+                    // The Nether's record comes first in the list.
+                    g.dimension = if conn == 12 {
+                        "minecraft:the_nether"
+                    } else {
+                        "minecraft:overworld"
+                    }
+                    .to_owned();
+                    g.uuid = 12;
+                    g.bed = Some([5, 64, 5]);
+                    g.sleeping = true;
+                    g.sleep_timer = 100;
+                })
+                .unwrap();
+        }
+        assert_eq!(game.dim.id(), "minecraft:overworld");
+
+        game.wake_guests();
+        let guests = &game.lan.as_ref().unwrap().hub.guests;
+        let bed = |conn: u32| guests.iter().find(|g| g.conn == conn).unwrap().bed;
+        assert_eq!(bed(13), None, "woken in the Overworld");
+        assert_eq!(bed(12), Some([5, 64, 5]), "still asleep in the Nether");
+    });
+}

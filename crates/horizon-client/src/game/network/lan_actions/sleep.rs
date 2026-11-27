@@ -65,7 +65,7 @@ impl Game<'_> {
             return;
         };
         let g = &host.hub.guests[gi];
-        let player = g.uuid;
+        let (player, conn) = (g.uuid, g.conn);
         if let Some(head) = g.bed
             && mod_api::__private::listened(mod_api::HookId::PlayerBedLeave)
         {
@@ -73,11 +73,12 @@ impl Game<'_> {
             self.native_player_bed_leave(player, &name, head, wake_immediately, update_level);
         }
         // A listener may have woken the guest already, or changed the list:
-        // find the guest again; `wake` does nothing to one already awake.
+        // find the guest again by connection (a fake player's UUID may also
+        // name a record in another level); `wake` does nothing to one already awake.
         let Some(host) = self.lan.as_mut() else {
             return;
         };
-        let Some(gi) = host.hub.guests.iter().position(|g| g.uuid == player) else {
+        let Some(gi) = host.hub.guests.iter().position(|g| g.conn == conn) else {
             return;
         };
         host.hub.wake(gi, wake_immediately);
@@ -293,19 +294,20 @@ impl Game<'_> {
             return;
         };
         // A bed-leave listener may change the list: wake whom the level held
-        // when the wake began, found again by UUID.
-        let here: Vec<u128> = host
+        // when the wake began, found again by connection (a fake player's UUID
+        // may also name a record in another level).
+        let here: Vec<u32> = host
             .hub
             .guests
             .iter()
             .filter(|g| host.hub.here(g))
-            .map(|g| g.uuid)
+            .map(|g| g.conn)
             .collect();
-        for uuid in here {
+        for conn in here {
             let Some(i) = self
                 .lan
                 .as_ref()
-                .and_then(|host| host.hub.guests.iter().position(|g| g.uuid == uuid))
+                .and_then(|host| host.hub.guests.iter().position(|g| g.conn == conn))
             else {
                 continue;
             };
