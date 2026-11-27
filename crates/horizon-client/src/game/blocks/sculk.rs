@@ -166,11 +166,13 @@ impl SculkState {
         std::mem::swap(&mut self.last_health, &mut other.last_health);
     }
 
-    /// Exchange the level-held parts (its sculk block entities and the
-    /// chunks scanned for them) with another level's (game/world/levels.rs).
+    /// Exchange the level-held parts (its sculk block entities, the chunks
+    /// scanned for them, and its minecarts' and boats' steps) with another
+    /// level's (game/world/levels.rs).
     pub(super) fn swap_level(&mut self, other: &mut Self) {
         std::mem::swap(&mut self.index, &mut other.index);
         std::mem::swap(&mut self.known, &mut other.known);
+        std::mem::swap(&mut self.vehicle_steps, &mut other.vehicle_steps);
     }
 }
 /// An insertion-ordered set of block positions (`Level.blockEntityTickers`
