@@ -76,7 +76,14 @@ impl Game<'_> {
             .join(ns)
             .join(format!("{path}.nbt"));
         let name = format!("data/{ns}/structure/{path}.nbt");
-        let resource = self.fns.data_resource(&name, Some(&self.pack.data_source));
+        // The built-in layers as `Game::resource` orders them: the game's own data unless
+        // `vanilla` is disabled, then the passive content.
+        let mut base = Vec::new();
+        if !self.cmds.vanilla_disabled {
+            base.push(&self.pack.data_source);
+        }
+        base.push(&self.pack.data_changes);
+        let resource = self.fns.data_resource(&name, &base);
         read_template_data(&saved, &prepared, resource)
     }
     /// `BlockPosArgument.getLoadedBlockPos(pos)`, or the source's block.

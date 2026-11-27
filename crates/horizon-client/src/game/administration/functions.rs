@@ -357,13 +357,13 @@ impl FnState {
     }
 
     /// The highest selected source providing this data resource, `base` (the
-    /// built-in pack) at its place among the world's packs.
-    pub(super) fn data_resource(
-        &self,
+    /// built-in pack's layers, lowest first) at its place among the world's packs.
+    pub(super) fn data_resource<'a>(
+        &'a self,
         name: &str,
-        base: Option<&horizon_assets::resource_source::ResourceSource>,
+        base: &[&'a horizon_assets::resource_source::ResourceSource],
     ) -> Option<horizon_assets::resource_source::Resource> {
-        self.selected_sources(base)
+        self.selected_sources(base.iter().copied())
             .into_iter()
             .rev()
             .find(|source| source.contains(name))
