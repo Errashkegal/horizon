@@ -6,7 +6,8 @@ use crate::game::pack_finders;
 use std::path::{Path, PathBuf};
 
 /// The world's pack selection while a safe-mode load runs. Dropped before `keep`, the load
-/// failed and vanilla saves nothing, so the file goes back to what it was.
+/// failed and vanilla saves nothing, so the file goes back to what it was; so it does when
+/// `keep` cannot save.
 pub(super) struct SafeMode {
     world: PathBuf,
     before: Option<Option<Vec<u8>>>,
@@ -35,13 +36,14 @@ impl SafeMode {
     /// The load succeeded: save the selection it used (`enabled`, `vanilla` left out as Horizon's
     /// file always leaves it) the way vanilla's level.dat holds it.
     pub(super) fn keep(mut self, enabled: &[String]) {
-        self.before = None;
-        if let Err(e) = horizon_client::datapack::save_safe_mode_selection(&self.world, enabled) {
-            log_from(
+        match horizon_client::datapack::save_safe_mode_selection(&self.world, enabled) {
+            Ok(()) => self.before = None,
+            // `Drop` puts the world's own selection back rather than leave the safe one.
+            Err(e) => log_from(
                 "main",
                 "WARN",
                 &format!("Horizon: couldn't save the safe-mode data pack selection: {e}"),
-            );
+            ),
         }
     }
 }

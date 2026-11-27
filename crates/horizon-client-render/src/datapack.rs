@@ -1383,11 +1383,24 @@ pub fn select_safe_mode(world: &Path, packs: &[DataPack]) -> std::io::Result<Opt
     };
     let disabled: Vec<&str> = packs.iter().map(|p| p.id.as_str()).collect();
     std::fs::create_dir_all(world)?;
-    std::fs::write(
+    replace_file(
         &file,
-        serde_json::json!({"enabled": [], "disabled": disabled}).to_string(),
+        serde_json::json!({"enabled": [], "disabled": disabled})
+            .to_string()
+            .as_bytes(),
     )?;
     Ok(before)
+}
+
+/// Write `file` through a sibling and rename it over, so a failed write leaves the old
+/// file whole.
+fn replace_file(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let tmp = file.with_extension("json.tmp");
+    std::fs::write(&tmp, bytes)
+        .and_then(|()| std::fs::rename(&tmp, file))
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(&tmp);
+        })
 }
 
 /// `Main.main`'s `access.saveDataTag` after a safe-mode load: the selection that loaded
@@ -1397,9 +1410,11 @@ pub fn select_safe_mode(world: &Path, packs: &[DataPack]) -> std::io::Result<Opt
 /// "Found new data pack"), while a feature pack only the old selection had stays off.
 pub fn save_safe_mode_selection(world: &Path, enabled: &[String]) -> std::io::Result<()> {
     let empty: [&str; 0] = [];
-    std::fs::write(
-        world.join("datapacks.json"),
-        serde_json::json!({"enabled": enabled, "disabled": empty}).to_string(),
+    replace_file(
+        &world.join("datapacks.json"),
+        serde_json::json!({"enabled": enabled, "disabled": empty})
+            .to_string()
+            .as_bytes(),
     )
 }
 
