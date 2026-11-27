@@ -2144,7 +2144,18 @@ pub fn ai_step(
     b.walk_off = (b.walk_off - 1).max(0);
     b.seen_admire = (b.seen_admire - 1).max(0);
     b.ate_recently = (b.ate_recently - 1).max(0);
+    let universal_ended = b.universal_anger == 1;
     b.universal_anger = (b.universal_anger - 1).max(0);
+    // `StopAttackingIfTargetInvalid` once `UNIVERSAL_ANGER` runs out: a player
+    // `findNearestValidAttackTarget` no longer picks (one wearing gold) is dropped,
+    // as the `anger` countdown above does.
+    if universal_ended
+        && m.ai.target == Some(Who::Player)
+        && !hostile_to_player(m, w)
+        && let super::TargetChange::Set(target) = w.change_target(m, true, None)
+    {
+        m.ai.target = target;
+    }
     // The admired item is in the off hand; a spear in use counts up instead.
     if m.extra.using_item > 0 && m.extra.off_hand_id().is_some() {
         m.extra.using_item -= 1;
