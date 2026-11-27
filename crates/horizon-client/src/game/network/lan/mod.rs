@@ -2548,6 +2548,13 @@ impl Game<'_> {
                     .rules
                     .bool_at(horizon_client::gamerules::vanilla::ELYTRA_MOVEMENT_CHECK),
             );
+            // Before `poll`: a player placed while the packets drain gets the
+            // rule as it is now in Login (`PlayerList.placeNewPlayer`).
+            host.hub.set_reduced_debug_info(
+                self.ui
+                    .rules
+                    .bool_at(horizon_client::gamerules::vanilla::REDUCED_DEBUG_INFO),
+            );
             Self::sync_hub_mod_flags(&mut host.hub);
             let pass = self.level_pass;
             let mut events = if pass.first {
