@@ -1379,14 +1379,16 @@ impl Game<'_> {
                 }
             }
         }
-        // The levels only `Loaded` areas name: streamed and sent, never ticked.
-        if result.is_ok() {
-            result = self.run_view_passes(&order);
-        }
-        // The levels left out still tick their border, as every `ServerLevel.tick` does.
+        // The levels left out still tick their border, as every `ServerLevel.tick` does. Before
+        // the view passes, which leave the last viewed level in place: every level left out is
+        // parked here, and a viewed one is sent its border as it now is.
         if result.is_ok() && running == Some(true) {
             let _span = horizon_client::spans::guard("idle_borders");
             result = self.tick_idle_borders(&order);
+        }
+        // The levels only `Loaded` areas name: streamed and sent, never ticked.
+        if result.is_ok() {
+            result = self.run_view_passes(&order);
         }
         if let Some(&first) = order.first()
             && self.dim != first
