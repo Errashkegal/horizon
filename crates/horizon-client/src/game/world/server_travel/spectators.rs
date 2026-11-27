@@ -250,6 +250,15 @@ impl Game<'_> {
                 t.with = Some(With::Landed(at, yaw));
             }
         }
+        // Spectators still queued for a level's guests' tick (the exit was already lit, so
+        // the arrival landed first) take the landing with them when they go.
+        for travel in &mut self.cmds.camera_travels {
+            if let Some(portal) = &mut travel.along.portal
+                && portal.leader == With::Entity(uuid)
+            {
+                portal.leader = With::Landed(at, yaw);
+            }
+        }
     }
 
     /// Whether a spectator taken along still waits for the traveller it
@@ -262,12 +271,17 @@ impl Game<'_> {
         }
     }
 
-    /// Where a spectator taken along lands, and its yaw: where the traveller
-    /// landed, with its rotation (the spectator's was the camera's). One whose
-    /// traveller is gone lands at the approximate exit, keeping `yaw`.
-    pub(super) fn spectator_landing(&self, with: With, target: Vec3, yaw: f32) -> (Vec3, f32) {
+    /// Where a spectator taken along lands, its yaw, and the pitch it takes: where the
+    /// traveller landed, with its rotation (the spectator's was the camera's). One whose
+    /// traveller is gone lands at the approximate exit, keeping `yaw` and its pitch.
+    pub(super) fn spectator_landing(
+        &self,
+        with: With,
+        target: Vec3,
+        yaw: f32,
+    ) -> (Vec3, f32, Option<f32>) {
         match with {
-            With::Landed(at, turned) => (at, turned),
+            With::Landed(at, turned) => (at, turned, None),
             With::Player(conn) => self
                 .lan
                 .as_ref()
@@ -277,10 +291,14 @@ impl Game<'_> {
                         .iter()
                         .find(|g| g.conn == conn && host.hub.here(g))
                 })
-                .map_or((target, yaw), |g| {
-                    (Vec3::new(g.position[0], g.position[1], g.position[2]), g.yaw)
+                .map_or((target, yaw, None), |g| {
+                    (
+                        Vec3::new(g.position[0], g.position[1], g.position[2]),
+                        g.yaw,
+                        Some(g.pitch),
+                    )
                 }),
-            With::Entity(_) => (target, yaw),
+            With::Entity(_) => (target, yaw, None),
         }
     }
 }

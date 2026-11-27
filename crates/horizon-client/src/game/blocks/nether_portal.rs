@@ -1590,12 +1590,10 @@ impl Game<'_> {
     fn send_through_portal(&mut self, id: u32, entry: BlockPos) {
         let arrivals = self.portals.arrivals.len();
         // The entities that leave with it, whose spectators follow them
-        // (`Entity.teleportSpectators` for each passenger and the vehicle).
-        let travellers = if self.cmds.guest_cameras.is_empty() {
-            Vec::new()
-        } else {
-            self.passenger_tree(id)
-        };
+        // (`Entity.teleportSpectators` for each passenger and the vehicle):
+        // taken once the tree may travel, so a passenger a hook kept back stays
+        // with its spectators.
+        let mut travellers = Vec::new();
         // `Entity.handlePortal`: setPortalCooldown before the teleport, which
         // restoreFrom copies to the arriving entity.
         let cooldown = self.dimension_changing_delay(id);
@@ -1605,6 +1603,7 @@ impl Game<'_> {
             if !self.may_travel_through(id, &plan) {
                 return;
             }
+            travellers = self.portal_travellers(id);
             let tnt_used_portal = self.tnts.iter().any(|t| t.id == id);
             let Some((tag, state)) = self.take_lone_traveller(id) else {
                 return;
@@ -1622,6 +1621,7 @@ impl Game<'_> {
             if !self.may_travel_through(id, &plan) {
                 return;
             }
+            travellers = self.portal_travellers(id);
             let Some((mut tag, state)) = self.take_vehicle_tree_transfer(id) else {
                 return;
             };
@@ -1644,6 +1644,7 @@ impl Game<'_> {
             if !self.may_travel_through(id, &plan) {
                 return;
             }
+            travellers = self.portal_travellers(id);
             self.release_vehicle_container(id);
             let Some((tag, state)) = self.take_vehicle_tree_transfer(id) else {
                 return;
@@ -1666,6 +1667,7 @@ impl Game<'_> {
             if !self.may_travel_through(id, &plan) {
                 return;
             }
+            travellers = self.portal_travellers(id);
             self.release_vehicle_container(id);
             let Some((mut tag, state)) = self.take_vehicle_tree_transfer(id) else {
                 return;
@@ -1699,6 +1701,15 @@ impl Game<'_> {
                 self.queue_portal_spectators(&travellers, plan, uuid);
             }
             self.native_entity_portal(self.dim.id(), id, [entry.x, entry.y, entry.z]);
+        }
+    }
+    /// The network ids of the tree `id` heads, when a guest watches through
+    /// one of them (`Entity.teleportSpectators` runs for each).
+    fn portal_travellers(&self, id: u32) -> Vec<u32> {
+        if self.cmds.guest_cameras.is_empty() {
+            Vec::new()
+        } else {
+            self.passenger_tree(id)
         }
     }
     /// Whether the entity with this UUID still waits in `portals.arrivals`
@@ -2012,6 +2023,10 @@ impl Game<'_> {
             transferred,
         });
         self.portals.dirty = true;
+        // Entity.teleportSpectators: the guests watching the block go with it.
+        if f.id != 0 {
+            self.queue_portal_spectators(&[f.id], plan, Some(uuid));
+        }
         Some(plan.dim)
     }
 

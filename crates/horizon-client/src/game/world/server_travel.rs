@@ -1006,8 +1006,9 @@ impl Game<'_> {
             return;
         }
         // ServerPlayer.teleport: the spectators watching through the player, or through the
-        // vehicle it carries along, go through the same portal and land where it lands. The
-        // credits are no teleport (`PlayerList.respawn` makes a new player).
+        // vehicle it carries along or that vehicle's passengers, go through the same portal
+        // and land where it lands. The credits are no teleport (`PlayerList.respawn` makes a
+        // new player).
         if !credits_respawn {
             let along = Along {
                 to: target,
@@ -1020,8 +1021,11 @@ impl Game<'_> {
                 }),
             };
             self.teleport_spectators(entity_id, &along);
-            if let Some(vehicle) = vehicle.and_then(|id| i32::try_from(id).ok()) {
-                self.teleport_spectators(vehicle, &along);
+            // The vehicle and every passenger it carries along (`arrive_vehicle` moves the
+            // whole tree), each with its own spectators.
+            if let Some(vehicle) = vehicle {
+                let tree = self.passenger_tree(vehicle);
+                self.teleport_spectators_of(&tree, &along);
             }
         }
     }
@@ -1234,7 +1238,13 @@ impl Game<'_> {
             };
             let yaw = host.hub.guests[i].yaw;
             let (position, yaw) = if let Some(with) = trip.with {
-                self.spectator_landing(with, trip.target, yaw)
+                let (at, yaw, pitch) = self.spectator_landing(with, trip.target, yaw);
+                if let Some(pitch) = pitch
+                    && let Some(host) = self.lan.as_mut()
+                {
+                    host.hub.guests.update(i, |guest| guest.pitch = pitch);
+                }
+                (at, yaw)
             } else if let Some(config) = trip.respawn {
                 let (conn, consume) = (trip.conn, trip.consume);
                 let found = self.as_guest(conn, |g| g.resolve_server_respawn(config, consume));
