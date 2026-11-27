@@ -1941,11 +1941,12 @@ impl Game<'_> {
                         MobEvent::Sound(s, _, volume, pitch) => {
                             self.audio.play(&full_id(s), Some(center), volume, pitch);
                         }
-                        MobEvent::SourcedSound(s, sound_source, _, volume, pitch) => {
+                        // Entity.playSound: where the event recorded it (the feet).
+                        MobEvent::SourcedSound(s, sound_source, at, volume, pitch) => {
                             self.audio.play_on(
                                 sound_source.index(),
                                 &full_id(s),
-                                Some(center),
+                                Some(at),
                                 volume,
                                 pitch,
                             );
