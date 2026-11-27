@@ -1385,10 +1385,17 @@ fn upgrade_player_json(text: &str, ty: Ty) -> Option<String> {
         return None;
     }
     let version = super::dynamic::as_int(json_to_tag(&parsed).get("DataVersion"), 1343);
+    if version >= CURRENT {
+        return None;
+    }
     // A fix that fails leaves the file to be read as it is.
-    (version < CURRENT)
-        .then(|| std::panic::catch_unwind(|| upgraded_json(&parsed, ty, CURRENT)).ok())
-        .flatten()
+    match std::panic::catch_unwind(|| upgraded_json(&parsed, ty, CURRENT)) {
+        Ok(out) => Some(out),
+        Err(_) => {
+            log::warn!("Horizon: upgrading an older {ty:?} file failed; it is read as saved");
+            None
+        }
+    }
 }
 /// `ServerStatsCounter.parse`: `DataFixTypes.STATS.updateToCurrentVersion` on a statistics file
 /// (`players/stats/<uuid>.json`) as it is read; see [`upgrade_player_json`].
