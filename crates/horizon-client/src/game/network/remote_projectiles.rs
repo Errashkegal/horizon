@@ -200,7 +200,15 @@ pub(super) fn remote_projectile_item(
     };
     match projectiles[i].kind {
         ProjectileKind::Snowball | ProjectileKind::Egg => {
-            projectiles.update(i, |p| p.set_thrown_item(&stack));
+            // An empty stack puts the kind's own item back, not the one synced before.
+            let empty = stack.count == 0 || &*stack.item == "minecraft:air";
+            projectiles.update(i, |p| {
+                if empty {
+                    p.item = None;
+                } else {
+                    p.set_thrown_item(&stack);
+                }
+            });
         }
         _ if projectiles[i].kind.is_item_fireball() => {
             projectiles.update(i, |p| p.set_item(stack));
@@ -605,8 +613,11 @@ impl Game<'_> {
                 (8, Value::Item(stack)) => Some(stack),
                 _ => None,
             })
-            && let Some(stack) = self.to_stack(stack)
         {
+            // An empty stack is an update too: it resets the item (`to_stack` drops it).
+            let stack = self
+                .to_stack(stack)
+                .unwrap_or_else(|| ItemStack::new("minecraft:air", 0));
             remote_projectile_item(&mut self.creatures.projectiles, id, stack);
         }
         for (index, _, value) in values {
