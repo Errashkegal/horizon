@@ -6704,6 +6704,8 @@ impl Game<'_> {
         let mut eat: Option<(&'static str, f32, f32)> = None;
         let mut fed_mob_left = false;
         let feet = [m.position.x, m.position.y, m.position.z];
+        // Its `getSoundSource()`, read now: a love-mode hook may remove the mob.
+        let mob_source = m.sound_source();
         let mut handled = true;
         let mut ignited_creeper = false;
         let mut clear_wolf_target = false;
@@ -7317,9 +7319,8 @@ impl Game<'_> {
                 // The mob's own `playSound` or `onEquipItem` (wolf armor put on,
                 // sheared off or repaired, a creeper lit): its `getSoundSource()`,
                 // which an `item.*` name alone would put on PLAYERS.
-                let source = self.mobs[index].sound_source().index();
                 self.audio
-                    .play_on(source, &name, Some(feet), volume, pitch);
+                    .play_on(mob_source.index(), &name, Some(feet), volume, pitch);
             }
         }
         if consume
