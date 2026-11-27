@@ -1975,10 +1975,11 @@ impl Game<'_> {
             if let Some(p) = self.player.as_mut() {
                 p.velocity = pulled(p.velocity);
             }
-        } else if self.controls_boat(hooked) {
-            if let Some(i) = self.boats.iter().position(|b| b.id == hooked) {
-                self.boats.update(i, |b| b.velocity = pulled(b.velocity));
-            }
+        } else if self.controls_boat(hooked)
+            && let Some(i) = self.boats.iter().position(|b| b.id == hooked)
+        {
+            // `controls_boat` holds for any vehicle it steers first: a mount falls through.
+            self.boats.update(i, |b| b.velocity = pulled(b.velocity));
         } else if self.driven_mount().is_some_and(|m| m.id == hooked)
             && let Some(m) = self.mob_index.get_mut(&mut self.mobs, hooked)
         {
