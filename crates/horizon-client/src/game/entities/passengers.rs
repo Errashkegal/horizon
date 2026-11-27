@@ -203,9 +203,9 @@ impl Game<'_> {
             .filter_map(|g| g.vehicle)
             .chain(self.riding.filter(|_| self.player.is_some()))
             .collect();
+        // Retained passengers too: a resident vehicle's first rider may be off level.
         let mobs: std::collections::HashSet<u32> = self
-            .mobs
-            .iter()
+            .mob_objects()
             .filter(|m| m.extra.mount.is_some() && riders::is_mob(m))
             .map(|m| m.id)
             .collect();
