@@ -136,9 +136,9 @@ fn trusted_who(w: &MobWorld, uuid: [i32; 4]) -> Option<Who> {
 fn hurt_by(w: &MobWorld, who: Who) -> (Option<Who>, i64) {
     match who {
         // `PlayerView.hurt_by` keeps the 100 ticks `LivingEntity.tick` keeps it.
+        // The player `trusted_who` and `can_defend` read.
         Who::Player => w
-            .player
-            .as_ref()
+            .selected_player()
             .and_then(|p| p.hurt_by)
             .map_or((None, 0), |(by, at)| (Some(by), at)),
         Who::Mob(id) => w
