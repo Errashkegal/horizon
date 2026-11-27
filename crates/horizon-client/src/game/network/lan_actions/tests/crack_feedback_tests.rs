@@ -35,7 +35,8 @@ fn observer(conn: u32, position: [f64; 3], dimension: &str) -> (Guest, mpsc::Rec
     (guest, rx)
 }
 
-/// The packets a guest was sent.
+/// The packets a guest was sent. A crack packet must decode; other packets that don't are
+/// skipped.
 fn received(rx: &mpsc::Receiver<Out>) -> Vec<C> {
     let mut result = Vec::new();
     for out in rx.try_iter() {
@@ -47,7 +48,9 @@ fn received(rx: &mpsc::Receiver<Out>) -> Vec<C> {
         for body in bodies {
             let mut reader = horizon_protocol::buf::Reader::new(&body);
             let id = reader.varint().unwrap();
-            if let Ok(packet) = C::decode(id, reader.rest()) {
+            if id == horizon_protocol::ids::play::clientbound::BLOCK_DESTRUCTION {
+                result.push(C::decode(id, reader.rest()).unwrap());
+            } else if let Ok(packet) = C::decode(id, reader.rest()) {
                 result.push(packet);
             }
         }
