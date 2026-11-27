@@ -5,7 +5,6 @@
 //! `water_movement_efficiency` in `LivingEntity.travelInWater`
 //! (horizon-rust/horizon#20780).
 use super::*;
-use crate::items::ItemStack;
 use horizon_items::equipment::{FEET, HEAD};
 use horizon_world::registry::BlockRegistry;
 use std::sync::Arc;
@@ -32,7 +31,8 @@ fn pool(world: &mut crate::world::World, registry: &BlockRegistry) {
 }
 
 /// A pillager (not undead, so it drowns) on the pool's floor, wearing `gear`
-/// (slot, item, enchantment, level) if any, its gear's modifiers collected as
+/// (slot, item, enchantment, level) if any as a loot table equips it (a plain
+/// item, its enchantment in the gear store), its gear's modifiers collected as
 /// the server's equipment pass does.
 fn pillager(
     w: &MobWorld,
@@ -47,16 +47,20 @@ fn pillager(
     let defaults = horizon_world::item_defaults::read(&vanilla.root).unwrap();
     let enchantments = crate::enchant::Enchantments::load(&vanilla.root, &defaults).unwrap();
     if let Some((slot, item, enchantment, level)) = gear {
-        let mut stack = ItemStack::new(item, 1);
-        stack.enchant(enchantment, level);
-        m.extra.set_slot_stack(slot, Some(stack));
+        crate::mobs::finalize::set_item(&mut m, slot, item);
+        crate::mobs::finalize::set_slot_enchantments(
+            &mut m,
+            slot,
+            vec![(Arc::from(enchantment), level)],
+        );
     }
+    let worn = crate::mobs::finalize::worn_equipment(&m);
     m.extra
         .live
         .collect_equipment_changes(
             w.attributes,
             &m.kind.id,
-            &m.extra.equipment,
+            worn.as_ref().unwrap_or(&m.extra.equipment),
             w.items.expect("the test world's items"),
             &enchantments,
             Vec::new,
@@ -90,7 +94,10 @@ fn a_respiration_helmet_spares_a_drowning_mobs_air() {
             types,
             Some((HEAD, "minecraft:iron_helmet", "minecraft:respiration", 3)),
         );
-        assert_eq!(helmet.live_attribute("minecraft:oxygen_bonus", 0.0), 3.0);
+        assert_eq!(
+            helmet.live_attribute(w.attributes, "minecraft:oxygen_bonus", 0.0),
+            3.0
+        );
         let air = air_after(helmet, level);
         // 100 draws kept with probability 3/4: about 25 air lost.
         assert!(
@@ -130,7 +137,7 @@ fn depth_strider_boots_speed_a_mob_through_water() {
             Some((FEET, "minecraft:iron_boots", "minecraft:depth_strider", 3)),
         );
         assert_eq!(
-            boots.live_attribute("minecraft:water_movement_efficiency", 0.0),
+            boots.live_attribute(w.attributes, "minecraft:water_movement_efficiency", 0.0),
             1.0
         );
         let strider = stride(boots, level);

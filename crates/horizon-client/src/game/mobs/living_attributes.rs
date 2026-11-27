@@ -26,6 +26,8 @@ pub(in crate::game) fn collect_equipment(
     m: &mut Mob,
 ) {
     horizon_client::mobs::armor::prepare(m, catalog);
+    // A loot-equipped piece's enchantments are in the gear store only.
+    let worn = finalize::worn_equipment(m);
     let mut live = std::mem::take(&mut m.extra.live);
     let seed = || {
         horizon_client::entity_nbt::attribute_entries(m)
@@ -36,7 +38,7 @@ pub(in crate::game) fn collect_equipment(
     let changed = live.collect_equipment_changes(
         catalog,
         &m.kind.id,
-        &m.extra.equipment,
+        worn.as_ref().unwrap_or(&m.extra.equipment),
         items,
         enchantments,
         seed,

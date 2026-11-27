@@ -2044,14 +2044,14 @@ fn keeps_its_air(m: &Mob) -> bool {
 /// `LivingEntity.decreaseAirSupply`: the air one tick of drowning costs. With
 /// an `oxygen_bonus` (a Respiration helmet's), a draw of the mob's random keeps
 /// the air when it is at least `1 / (bonus + 1)`; with none, nothing is drawn.
-fn decrease_air_supply(m: &mut Mob) -> i32 {
+fn decrease_air_supply(m: &mut Mob, w: &MobWorld) -> i32 {
     let default = m
         .kind
         .attributes
         .get("minecraft:oxygen_bonus")
         .copied()
         .unwrap_or(0.0);
-    let bonus = m.live_attribute("minecraft:oxygen_bonus", default);
+    let bonus = m.live_attribute(w.attributes, "minecraft:oxygen_bonus", default);
     i32::from(!(bonus > 0.0 && m.random.next_double() >= 1.0 / (bonus + 1.0)))
 }
 
@@ -2150,7 +2150,7 @@ fn base_tick(
             let consume = if keeps_its_air(m) {
                 0
             } else if drowns {
-                decrease_air_supply(m)
+                decrease_air_supply(m, w)
             } else {
                 1
             };

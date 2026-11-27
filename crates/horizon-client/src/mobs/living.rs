@@ -1875,6 +1875,7 @@ impl Mob {
             // `getAttributeValue(WATER_MOVEMENT_EFFICIENCY)`: Depth Strider
             // boots add theirs (horizon-rust/horizon#20780).
             let mut efficiency = self.live_attribute(
+                w.attributes,
                 "minecraft:water_movement_efficiency",
                 self.kind.water_efficiency,
             ) as f32;
