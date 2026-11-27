@@ -2637,7 +2637,7 @@ pub(super) fn skull_kind(item: &str) -> Option<&'static str> {
 impl Game<'_> {
     /// The armor stands a mob's `getEntitiesOfClass(LivingEntity.class)` can pick
     /// ([`horizon_client::mobs::MobWorld::armor_stands`]): `canBeSeenByAnyone` leaves out an
-    /// invisible stand and a marker, and `canBeSeenAsEnemy` an `Invulnerable` one.
+    /// invisible stand and a marker, and `canBeSeenAsEnemy` an invulnerable one.
     pub(in crate::game) fn armor_stand_targets(&self) -> Vec<(u32, horizon_client::mobs::TargetInfo)> {
         self.armor_stands
             .iter()
@@ -2652,7 +2652,12 @@ impl Game<'_> {
                     bounds,
                     hitbox: bounds,
                     alive: true,
-                    can_be_seen_as_enemy: !self.saved_invulnerability(a.id).0,
+                    // `Entity.isInvulnerable`: the `Invulnerable` flag, or a hurt's window still
+                    // open (`isTemporarilyInvulnerable`, `invulnerableTime > 0`).
+                    can_be_seen_as_enemy: {
+                        let (flag, window) = self.saved_invulnerability(a.id);
+                        !flag && window <= 0
+                    },
                     is_player: false,
                     creative: false,
                     passenger: a.vehicle.is_some(),
