@@ -277,22 +277,20 @@ impl Game<'_> {
         if self.sign_edit.is_some() {
             self.close_sign_editor();
         }
-        if self.ui.chat_screen.is_some() {
-            self.chat_screen_interrupted();
-            self.ui.in_bed_chat = false;
-        }
         if before == Screen::Dead {
             // `Gui.setScreen(null)` for a dying player: a new DeathScreen,
             // its buttons waiting again (`DeathScreen.init`).
+            self.close_chat_interrupted();
             self.ui.death_time = 0;
             self.ui.death_confirm = None;
             return;
         }
         self.set_screen(Screen::Playing);
         if self.screen == before && before != Screen::Playing {
-            // A mod's `screen_opening` kept the screen.
+            // A mod's `screen_opening` kept the screen, and a kept chat its box.
             return;
         }
+        self.close_chat_interrupted();
         match before {
             Screen::Inventory | Screen::Creative => self.mod_browser_closed(),
             Screen::Paused => self.pause_focus = None,
@@ -335,6 +333,13 @@ impl Game<'_> {
         }
         if self.screen == Screen::Playing {
             self.capture(true);
+        }
+    }
+    /// An open chat goes with the INTERRUPTED reason: its text stays the draft.
+    fn close_chat_interrupted(&mut self) {
+        if self.ui.chat_screen.is_some() {
+            self.chat_screen_interrupted();
+            self.ui.in_bed_chat = false;
         }
     }
     pub(super) fn remote_close_local_body(&mut self) {
