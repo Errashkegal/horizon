@@ -300,6 +300,7 @@ impl Game<'_> {
         // the first water source block its path from last tick crossed.
         if self.remote.is_none()
             && f.velocity.length_squared() > 1.0
+            && self.is_concrete_powder(f.state)
             && let Some(water) = self.concrete_water_clip(f)
         {
             at = water;
@@ -333,12 +334,16 @@ impl Game<'_> {
     /// `FallingBlockEntity.tick`'s `isStuckInWater`: a concrete-powder block
     /// whose cell `at` holds water stops falling there.
     pub(in crate::game) fn concrete_stuck_in_water(&self, state: BlockStateId, at: [i32; 3]) -> bool {
+        self.is_concrete_powder(state)
+            && self.res.facts().get(self.world.block(at[0], at[1], at[2])).fluid
+                == horizon_client::blocks::Fluid::Water
+    }
+    /// `FallingBlockEntity.tick`'s `blockState.getBlock() instanceof ConcretePowderBlock`.
+    fn is_concrete_powder(&self, state: BlockStateId) -> bool {
         self.res
             .behaviours()
             .data(state)
             .is(horizon_world::level::classes::Class::ConcretePowder)
-            && self.res.facts().get(self.world.block(at[0], at[1], at[2])).fluid
-                == horizon_client::blocks::Fluid::Water
     }
     /// `FallingBlockEntity.tick`'s clip for concrete powder moving faster than
     /// a block a tick: `Level.clip` from last tick's position to this one with
