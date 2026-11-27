@@ -884,9 +884,15 @@ impl Game<'_> {
         if self.fight.deferred_gateways.is_empty() {
             return Ok(());
         }
-        for pos in std::mem::take(&mut self.fight.deferred_gateways) {
+        let queue = std::mem::take(&mut self.fight.deferred_gateways);
+        for (i, &pos) in queue.iter().enumerate() {
             if self.gateway_chunks_loaded(pos) {
-                self.place_gateway(pos)?;
+                // A placement that fails stays queued with the rest (placing again is
+                // harmless: it writes the same blocks).
+                if let Err(e) = self.place_gateway(pos) {
+                    self.fight.deferred_gateways.extend_from_slice(&queue[i..]);
+                    return Err(e);
+                }
                 self.fight.dirty = true;
             } else {
                 self.fight.deferred_gateways.push(pos);
