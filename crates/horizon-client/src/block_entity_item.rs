@@ -85,8 +85,18 @@ pub fn spawn_egg_op_warning(stack: &crate::items::ItemStack) -> bool {
 /// `minecraft:entity_data`. An egg that keeps its item's default (or carries
 /// data without an id) spawns the type its item names; one that removed the
 /// component (`pig_spawn_egg[!entity_data]`) spawns nothing (None), as does
-/// a stack that is no spawn egg.
+/// a stack that is no spawn egg: every use of it is behind `instanceof SpawnEggItem`
+/// (`Mob.checkAndHandleImportantInteractions`, the eggs' own use and dispense).
 pub fn spawn_egg_type(stack: &crate::items::ItemStack) -> Option<String> {
+    if !stack.item.ends_with("_spawn_egg") {
+        return None;
+    }
+    entity_data_type(stack)
+}
+
+/// The entity type a stack's `minecraft:entity_data` names (`TypedEntityData.type`), on
+/// any item, else a spawn egg's own; None when the component was removed.
+pub fn entity_data_type(stack: &crate::items::ItemStack) -> Option<String> {
     let data = stack.data();
     if data.is_some_and(|d| d.other("!minecraft:entity_data").is_some()) {
         return None;
@@ -791,6 +801,18 @@ mod tests {
             spawn_egg_type(&crate::items::ItemStack::new("minecraft:stick", 1)),
             None
         );
+        // A stick that carries a pig's `entity_data` is no spawn egg: it spawns nothing and
+        // breeds no piglet, though its component still names the pig.
+        let mut stick = crate::items::ItemStack::new("minecraft:stick", 1);
+        (stick.damage, stick.extra) = crate::item_data::decode_components(Some(&snbt(
+            "{\"minecraft:entity_data\":{id:\"minecraft:pig\"}}",
+        )));
+        assert_eq!(spawn_egg_type(&stick), None);
+        assert!(!crate::mobs::finalize::spawn_egg_is_for(
+            &stick,
+            "minecraft:pig"
+        ));
+        assert_eq!(entity_data_type(&stick), Some("minecraft:pig".into()));
     }
 
     #[test]

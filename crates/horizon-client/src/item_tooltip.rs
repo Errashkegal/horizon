@@ -658,8 +658,8 @@ pub fn bees_line(
 /// "Disabled in Peaceful" under an egg whose entity type is not allowed there
 /// (`EntityType.isAllowedInPeaceful`). The type is the one in the egg's
 /// `entity_data` component, else the egg's own (`zombie_spawn_egg`), as
-/// `block_entity_item::spawn_egg_type` reads it. `allowed_in_peaceful` answers for an entity type id; one it does not know
-/// is allowed.
+/// `block_entity_item::entity_data_type` reads it. `allowed_in_peaceful` answers for an
+/// entity type id; one it does not know is allowed.
 pub fn spawn_egg_peaceful_line(
     stack: &ItemStack,
     peaceful: bool,
@@ -673,7 +673,7 @@ pub fn spawn_egg_peaceful_line(
     // `TypedEntityData.addToTooltip` hangs on the `entity_data` component, whatever the item;
     // a spawn egg without its own has its mob as the default, and one that
     // removed it (`[!entity_data]`) shows nothing.
-    let id = crate::block_entity_item::spawn_egg_type(stack)?;
+    let id = crate::block_entity_item::entity_data_type(stack)?;
     (!allowed_in_peaceful(&id)).then(|| {
         translate("item.spawn_egg.peaceful").unwrap_or_else(|| "item.spawn_egg.peaceful".into())
     })
