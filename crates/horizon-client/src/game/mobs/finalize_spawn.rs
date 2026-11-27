@@ -44,8 +44,21 @@ impl finalize::FinalizeLevel for FinalizeGame<'_, '_> {
         biome_or_plains(self.biome_name(pos))
     }
     fn biome_tag(&self, tag: &str, pos: [i32; 3]) -> bool {
-        self.biome_name(pos)
-            .is_some_and(|b| self.game.res.mob_data().biome_has(tag, &b))
+        let Some(biome) = self.biome_name(pos) else {
+            return false;
+        };
+        // The world's packs' biome tags over the game's own, as the server binds
+        // them: a pack's variant may name a tag only its pack defines.
+        if let Some(tags) = self
+            .game
+            .world_tables
+            .as_ref()
+            .and_then(|t| t.pack_tags.get("worldgen/biome"))
+        {
+            let tag = horizon_client::mobs::pack_variants::qualified(tag);
+            return tags.get(&tag).is_some_and(|t| t.contains(&biome));
+        }
+        self.game.res.mob_data().biome_has(tag, &biome)
     }
     fn structures_with_piece_at(&self, pos: [i32; 3]) -> Vec<String> {
         self.game.structures_at(pos)

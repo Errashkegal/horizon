@@ -175,8 +175,10 @@ impl FinalizeLevel for Level<'_> {
         self.biome.to_owned()
     }
     fn biome_tag(&self, tag: &str, _: [i32; 3]) -> bool {
-        self.data
-            .biome_tags
+        // The world's packs' tags when it gave them (`set_spawn_registries`).
+        self.registries
+            .biome_tags()
+            .unwrap_or(&self.data.biome_tags)
             .get(tag)
             .is_some_and(|b| b.contains(self.biome))
     }

@@ -279,6 +279,12 @@ pub struct SpawnRegistries {
     /// The sound variant registries with the sound sets packs and mods give
     /// ([`SpawnRegistries::install_sounds`]).
     sound_sets: Vec<(&'static str, super::pack_variants::SoundRegistry)>,
+    /// Each registry's entry names, which a saved name must be among
+    /// ([`SpawnRegistries::install_sounds`]).
+    world_names: Vec<(&'static str, std::collections::HashSet<String>)>,
+    /// The world's biome tags (its packs' over the game's own), which a `#tag`
+    /// biome condition reads during world generation; None for the game's own.
+    biome_tags: Option<std::collections::HashMap<String, std::collections::HashSet<String>>>,
 }
 impl SpawnRegistries {
     /// The variant registries of a resources directory alone (every namespace
@@ -315,13 +321,25 @@ impl SpawnRegistries {
             members
         };
         let mut sound_sets = Vec::new();
+        let mut world_names: Vec<(&'static str, std::collections::HashSet<String>)> = Vec::new();
         let mut r = |dir: &'static str| {
-            let entries = super::pack_variants::entries(root, dir, overlay);
+            // An entry left without an index (its registry is full) could not be
+            // kept by a mob: it is left out rather than spawned as the default.
+            let entries: Vec<(String, Value)> = super::pack_variants::entries(root, dir, overlay)
+                .into_iter()
+                .filter(|(id, _)| add_variant_entry(dir, id))
+                .collect();
+            world_names.push((
+                dir,
+                entries
+                    .iter()
+                    .map(|(id, _)| super::pack_variants::short(id).to_owned())
+                    .collect(),
+            ));
             let packed: std::collections::HashSet<&str> =
                 overlay.kind(dir).map(|(id, _)| id).collect();
             let mut sounds = std::collections::HashMap::new();
             for (id, value) in &entries {
-                add_variant_entry(dir, id);
                 if dir.ends_with("_sound_variant")
                     && (packed.contains(id.as_str()) || !id.starts_with("minecraft:"))
                 {
@@ -360,16 +378,37 @@ impl SpawnRegistries {
             cat_sound: r("cat_sound_variant"),
             wolf_sound: r("wolf_sound_variant"),
             sound_sets: Vec::new(),
+            world_names: Vec::new(),
+            biome_tags: None,
         };
         registries.sound_sets = sound_sets;
+        registries.world_names = world_names;
         registries
+    }
+    /// These registries with the world's biome tags ([`Self::biome_tags`]).
+    pub fn with_biome_tags(
+        mut self,
+        tags: Option<std::collections::HashMap<String, std::collections::HashSet<String>>>,
+    ) -> Self {
+        self.biome_tags = tags;
+        self
+    }
+    /// The world's biome tags, its packs' over the game's own, when it gave them.
+    pub fn biome_tags(
+        &self,
+    ) -> Option<&std::collections::HashMap<String, std::collections::HashSet<String>>> {
+        self.biome_tags.as_ref()
     }
     /// Makes this world's sound variants the ones mobs play and breed: the
     /// sound sets a pack or a mod gave (`variant_sound`) and the registries'
-    /// entries ([`random_sound_variant`]). The open world's server calls it.
+    /// entries ([`random_sound_variant`]). Also makes its entry names the ones a
+    /// save may name ([`world_variant_index`]). The open world's server calls it.
     pub fn install_sounds(&self) {
         for (dir, sounds) in &self.sound_sets {
             super::pack_variants::install_sound_registry(dir, sounds.clone());
+        }
+        for (dir, names) in &self.world_names {
+            super::pack_variants::install_world_names(dir, names.clone());
         }
     }
 }
@@ -2529,8 +2568,10 @@ fn sound_registry(s: Species) -> Option<&'static str> {
     })
 }
 /// Gives the entry `id` of the variant registry `dir` the index its mobs keep,
-/// when it is none of the game's own entries (`pack_variants::add`).
-fn add_variant_entry(dir: &'static str, id: &str) {
+/// when it is none of the game's own entries (`pack_variants::add`). Whether the
+/// entry has an index: false when its registry has no room left.
+fn add_variant_entry(dir: &'static str, id: &str) -> bool {
+    let name = super::pack_variants::short(id);
     const SPECIES: [Species; 7] = [
         Species::Pig,
         Species::Cow,
@@ -2542,20 +2583,28 @@ fn add_variant_entry(dir: &'static str, id: &str) {
     ];
     for s in SPECIES {
         if let Some((registry, builtin)) = variant_registry(s).filter(|(r, _)| *r == dir) {
-            super::pack_variants::add(
-                registry,
-                id,
-                |n| builtin_variant_index(s, n).is_some(),
-                256 - builtin,
-            );
-            return;
+            return builtin_variant_index(s, name).is_some()
+                || super::pack_variants::add(
+                    registry,
+                    id,
+                    |n| builtin_variant_index(s, n).is_some(),
+                    256 - builtin,
+                )
+                .is_some();
         }
         if sound_registry(s) == Some(dir) {
             let builtin = sound_variants(s);
-            super::pack_variants::add(dir, id, |n| builtin.contains(&n), 256 - builtin.len());
-            return;
+            return builtin.contains(&name)
+                || super::pack_variants::add(
+                    dir,
+                    id,
+                    |n| builtin.contains(&n),
+                    256 - builtin.len(),
+                )
+                .is_some();
         }
     }
+    true
 }
 /// [`variant_index`] of an entry a server's registry names: one the game does
 /// not know yet (a pack's, sent with the registries) takes an index first.
@@ -2569,6 +2618,21 @@ pub fn add_variant(s: Species, name: &str) -> u8 {
 /// a name the registry doesn't have.
 pub fn variant_index(s: Species, name: &str) -> u8 {
     find_variant_index(s, name).unwrap_or(0)
+}
+/// [`find_variant_index`] of a name a save holds (`VariantUtils.readVariant`):
+/// an entry a pack or a mod added counts only when the open world's registry
+/// has it, though another world of this process gave it an index.
+pub fn world_variant_index(s: Species, name: &str) -> Option<u8> {
+    let i = find_variant_index(s, name)?;
+    let (registry, builtin) = variant_registry(s)?;
+    ((i as usize) < builtin || super::pack_variants::world_has(registry, name)).then_some(i)
+}
+/// [`sound_index`] of a name a save holds, as [`world_variant_index`].
+pub fn world_sound_index(s: Species, name: &str) -> Option<u8> {
+    let i = sound_index(s, name)?;
+    ((i as usize) < sound_variants(s).len()
+        || super::pack_variants::world_has(sound_registry(s)?, name))
+    .then_some(i)
 }
 /// [`variant_index`], None for a name the registry doesn't have.
 pub fn find_variant_index(s: Species, name: &str) -> Option<u8> {

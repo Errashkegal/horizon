@@ -2239,7 +2239,7 @@ fn mob_from_nbt_at(
     // registry lacks leaves the variant as it was.
     if crate::mobs::finalize::saves_variant_name(m.species())
         && let Some(v) = text(tag.get("variant"))
-        && let Some(i) = crate::mobs::finalize::find_variant_index(m.species(), &v)
+        && let Some(i) = crate::mobs::finalize::world_variant_index(m.species(), &v)
     {
         m.extra.variant = i;
     }
@@ -2249,7 +2249,7 @@ fn mob_from_nbt_at(
         m.extra.egg_time = t as i32;
     }
     if let Some(v) = text(tag.get("sound_variant")) {
-        m.extra.sound_variant = crate::mobs::finalize::sound_index(m.species(), &v);
+        m.extra.sound_variant = crate::mobs::finalize::world_sound_index(m.species(), &v);
     }
     match m.species() {
         crate::mobs::Species::Fox => {

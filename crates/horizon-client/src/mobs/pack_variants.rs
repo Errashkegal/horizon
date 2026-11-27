@@ -10,7 +10,7 @@
 use horizon_world::loot::PackOverlay;
 use serde_json::Value;
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     path::Path,
     sync::{PoisonError, RwLock},
 };
@@ -115,7 +115,7 @@ pub fn add(
         return Some(i);
     }
     if names.len() >= room {
-        log::warn!("Horizon: {registry} has too many entries; {name} is drawn as the default");
+        log::warn!("Horizon: {registry} has too many entries; {name} is left out");
         return None;
     }
     names.push(Box::leak(name.to_owned().into_boxed_str()));
@@ -194,6 +194,24 @@ pub fn sound(registry: &str, name: &str, kind: &str, baby: bool) -> Option<Strin
         .map(str::to_owned)
 }
 
+/// The open world's entry names of each variant registry: a save naming an
+/// entry another world of this process added doesn't find it here.
+static WORLD_NAMES: RwLock<BTreeMap<&'static str, HashSet<String>>> = RwLock::new(BTreeMap::new());
+
+/// Puts the open world's entry names of `registry` in place of the last world's.
+pub fn install_world_names(registry: &'static str, names: HashSet<String>) {
+    let mut all = WORLD_NAMES.write().unwrap_or_else(PoisonError::into_inner);
+    all.insert(registry, names);
+}
+
+/// Whether the open world's `registry` has the entry `name`; true before a
+/// world installs its names (a client of another server, a tool).
+pub fn world_has(registry: &str, name: &str) -> bool {
+    let all = WORLD_NAMES.read().unwrap_or_else(PoisonError::into_inner);
+    all.get(registry)
+        .is_none_or(|names| names.contains(short(name)))
+}
+
 /// The open world's entries of the sound variant registry `registry`, in
 /// registration order; None before a world installs it.
 pub fn sound_names(registry: &str) -> Option<Vec<String>> {
@@ -259,5 +277,17 @@ mod tests {
         assert_eq!(add("test_variant", "mypack:third", builtin, 2), None);
         assert_eq!(added_name("test_variant", 1), Some("fog"));
         assert_eq!(added_index("test_variant", "minecraft:fog"), Some(1));
+    }
+
+    #[test]
+    fn a_name_only_another_world_added_is_not_the_open_worlds() {
+        const R: &str = "test_world_variant";
+        // World A added `mypack:ghost`; world B, open now, has only the game's own.
+        assert_eq!(add(R, "mypack:ghost", |_| false, 4), Some(0));
+        assert!(world_has(R, "mypack:ghost"), "no world yet");
+        install_world_names(R, HashSet::from(["pale".to_owned()]));
+        assert!(!world_has(R, "mypack:ghost"));
+        assert!(world_has(R, "minecraft:pale"));
+        assert_eq!(added_index(R, "mypack:ghost"), Some(0));
     }
 }
