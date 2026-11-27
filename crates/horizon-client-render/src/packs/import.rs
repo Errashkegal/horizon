@@ -126,11 +126,15 @@ fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
             if kind.is_symlink() {
                 // Only a link the validator allows gets here. `Files.walk` does not
                 // follow it and `Files.copy` copies what it points at: a folder
-                // arrives empty, a file whole.
-                if fs::metadata(entry.path())?.is_dir() {
+                // arrives empty, a file whole. Anything else (a FIFO would block the
+                // open) is refused before it is opened.
+                let pointed = fs::metadata(entry.path())?;
+                if pointed.is_dir() {
                     fs::create_dir(&target)?;
-                } else {
+                } else if pointed.is_file() {
                     fs::copy(entry.path(), target)?;
+                } else {
+                    return Err(invalid());
                 }
             } else if kind.is_dir() {
                 fs::create_dir(&target)?;
