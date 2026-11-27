@@ -291,6 +291,19 @@ pub(super) fn overlay_files(
     }
     files.into_iter().collect()
 }
+/// The `/datapack disable` and `enable` suggestions: the selected packs after
+/// the built-in one, and the packs found but not selected.
+fn datapack_names(enabled: &[String], packs: &[Arc<DataPack>]) -> (Vec<String>, Vec<String>) {
+    let selected = std::iter::once("vanilla".to_owned())
+        .chain(enabled.iter().cloned())
+        .collect();
+    let available = packs
+        .iter()
+        .filter(|p| !enabled.contains(&p.id))
+        .map(|p| p.id.clone())
+        .collect();
+    (selected, available)
+}
 
 impl FnState {
     /// The enabled world packs in resource priority order, highest first: a
@@ -621,16 +634,8 @@ impl Game<'_> {
             .cloned()
             .collect();
 
-        reg.datapacks_enabled = std::iter::once("vanilla".to_owned())
-            .chain(self.fns.enabled.iter().cloned())
-            .collect();
-        reg.datapacks_disabled = self
-            .fns
-            .packs
-            .iter()
-            .filter(|p| !self.fns.enabled.contains(&p.id))
-            .map(|p| p.id.clone())
-            .collect();
+        (reg.datapacks_enabled, reg.datapacks_disabled) =
+            datapack_names(&self.fns.enabled, &self.fns.packs);
         // A pack's worldgen ids join the completion registries
         // (`command-registries.json` lists only the game's own), and so do
         // its worldgen tag ids for the `#tag` completions. The packs are the
@@ -1576,6 +1581,11 @@ impl Game<'_> {
         .collect();
         self.fns.enabled = datapack::selected_ids(packs.iter().map(Arc::as_ref), &self.fns.enabled);
         self.fns.packs = packs;
+        // `/datapack enable` and `disable` suggest from the repository the
+        // reload left (`getAvailablePacks`, `getSelectedPacks`).
+        let reg = &mut self.ui.registries;
+        (reg.datapacks_enabled, reg.datapacks_disabled) =
+            datapack_names(&self.fns.enabled, &self.fns.packs);
     }
     /// `ReloadCommand.reloadPacks`: no message of its own. It reloads the
     /// server's data as `/reload` does (`reload_datapacks`), the content

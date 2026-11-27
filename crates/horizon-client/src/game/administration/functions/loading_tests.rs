@@ -109,6 +109,10 @@ fn datapack_list_rescans_the_world_folder() {
         assert_eq!(game.fns.enabled, ["file/base"]);
         assert!(game.fns.packs.iter().any(|pack| pack.id == "file/new"));
         assert!(!game.fns.packs.iter().any(|pack| pack.id == "file/gone"));
+        // So do the `enable` and `disable` suggestions.
+        let reg = &game.ui.registries;
+        assert!(reg.datapacks_disabled.iter().any(|id| id == "file/new"));
+        assert!(!reg.datapacks_enabled.iter().any(|id| id == "file/gone"));
         assert!(game.run_command("datapack enable \"file/new\""));
         assert_eq!(game.fns.enabled, ["file/base", "file/new"]);
         assert!(game.fns.store.predicates.contains_key("prl:new"));
