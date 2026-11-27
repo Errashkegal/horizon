@@ -130,6 +130,23 @@ fn a_banner_marker_keeps_a_component_name() {
     assert_eq!(banners[1].get("name"), Some(&name), "the style is saved");
 }
 
+/// A map file's unstyled `{text: "Base"}` is the same name as the banner's own
+/// `"Base"` (both decode to `Component.literal("Base")`), so `checkBanners`
+/// keeps the marker.
+#[test]
+fn an_unstyled_banner_name_matches_the_banners_string() {
+    let tag = Tag::compound([
+        ("pos", Tag::IntArray(vec![7, 70, -11])),
+        ("color", Tag::String("red".into())),
+        (
+            "name",
+            Tag::compound([("text", Tag::String("Base".into()))]),
+        ),
+    ]);
+    let banner = MapBanner::from_nbt(&tag).unwrap();
+    assert_eq!(banner.name, Some(Tag::String("Base".into())));
+}
+
 /// Sorted, typed NBT transport shared with the Java oracle for these cases.
 fn canonical(tag: &Tag) -> String {
     match tag {

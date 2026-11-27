@@ -71,7 +71,9 @@ impl MapBanner {
     }
     /// `MapBanner.CODEC`: `name` is `ComponentSerialization.CODEC` read with
     /// `lenientOptionalFieldOf`, so a string, a compound or a non-empty list
-    /// is a name and anything else is none.
+    /// is a name and anything else is none. It is read as the banner's own
+    /// name is (`block_entity_nbt::component`), so an unstyled `{text: ...}`
+    /// is the same name as the string the banner holds and the marker stays.
     fn from_nbt(tag: &Tag) -> Option<Self> {
         // DyeColor.CODEC is read leniently: white when missing or unknown.
         let color = horizon_client::save::text(tag.get("color"))
@@ -80,7 +82,10 @@ impl MapBanner {
         Some(Self {
             pos: block_pos(tag.get("pos"))?,
             color,
-            name: tag.get("name").filter(|name| is_component(name)).cloned(),
+            name: tag
+                .get("name")
+                .filter(|name| is_component(name))
+                .and_then(horizon_client::block_entity_nbt::component),
         })
     }
 }
