@@ -1451,8 +1451,34 @@ fn a_silent_dragons_client_copy_neither_flaps_nor_growls() {
             let growls = dragon_sounds(game, "minecraft:entity.ender_dragon.growl");
             if silent {
                 assert_eq!((flaps, growls), (0, 0), "a silent dragon is heard");
+                // `--growlTime` is skipped too: the countdown keeps its start.
+                assert_eq!(game.dragon.as_ref().unwrap().growl, 100);
             } else {
                 assert!(flaps > 0 && growls > 0, "flaps {flaps}, growls {growls}");
+            }
+            // A dead copy whose countdown has run out growls on its next tick
+            // and restarts the countdown at 200..400, unless it is silent.
+            let mut dragon = Dragon::new(Vec3::new(0.5, 100.0, 0.5), 0.0, 0);
+            dragon.id = 15;
+            dragon.growl = 0;
+            game.dragon.replace(dragon);
+            game.remote_dragon_data(
+                15,
+                &[
+                    (4, 0, Value::Bool(silent)),
+                    (9, 0, Value::Float(0.0)),
+                    (16, 0, Value::Int(0)),
+                ],
+            );
+            game.audio.capture = Some(Vec::new());
+            game.tick_remote_dragon(None);
+            let growls = dragon_sounds(game, "minecraft:entity.ender_dragon.growl");
+            let growl = game.dragon.as_ref().unwrap().growl;
+            if silent {
+                assert_eq!((growls, growl), (0, 0), "a dead silent dragon growls");
+            } else {
+                assert_eq!(growls, 1, "a dead dragon's growl");
+                assert!((200..400).contains(&growl), "growl time {growl}");
             }
         }
     });
