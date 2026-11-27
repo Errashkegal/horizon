@@ -7,9 +7,18 @@ use super::super::native_entity_refs::tests::with_client_game;
 use super::*;
 use horizon_protocol::packets::play::{self, Clientbound as C};
 
-/// The source of the newest instance of `name` in the sound engine.
-fn newest_source(game: &Game<'_>, name: &str) -> &'static str {
-    let instance = (0..=1000u64)
+/// The newest instance id in the sound engine, 0 for none: instances made
+/// after this call have larger ids.
+fn newest_instance(game: &Game<'_>) -> u64 {
+    (0..=1000u64)
+        .rev()
+        .find(|id| game.audio.engine.instance(*id).is_some())
+        .unwrap_or(0)
+}
+
+/// The source of the newest instance of `name` made after instance `after`.
+fn newest_source(game: &Game<'_>, name: &str, after: u64) -> &'static str {
+    let instance = (after + 1..=1000u64)
         .rev()
         .filter_map(|id| game.audio.engine.instance(id))
         .find(|i| i.identifier == name)
@@ -55,19 +64,22 @@ fn level_event(game: &mut Game<'_>, kind: i32, data: i32, global: bool) {
 fn level_event_sounds_play_on_the_source_the_handler_names() {
     with_client_game(|game| {
         let _server = sounding_client(game);
+        let before = newest_instance(game);
         level_event(game, 1043, 0, false);
         assert_eq!(
-            newest_source(game, "minecraft:item.book.page_turn"),
+            newest_source(game, "minecraft:item.book.page_turn", before),
             "block"
         );
+        let before = newest_instance(game);
         level_event(game, 2006, 1, false);
         assert_eq!(
-            newest_source(game, "minecraft:entity.dragon_fireball.explode"),
+            newest_source(game, "minecraft:entity.dragon_fireball.explode", before),
             "hostile"
         );
+        let before = newest_instance(game);
         level_event(game, 1038, 0, true);
         assert_eq!(
-            newest_source(game, "minecraft:block.end_portal.spawn"),
+            newest_source(game, "minecraft:block.end_portal.spawn", before),
             "hostile"
         );
     });
@@ -90,13 +102,16 @@ fn a_totem_plays_on_its_holders_sound_source() {
             (41, "neutral"),
             (42, "hostile"),
         ] {
+            // Each event must make its own instance: an earlier entity's
+            // totem doesn't answer for this one.
+            let before = newest_instance(game);
             game.handle_packet(C::EntityEvent(play::EntityEvent {
                 id,
                 event: crate::game::totem::TOTEM_EVENT,
             }))
             .unwrap();
             assert_eq!(
-                newest_source(game, "minecraft:item.totem.use"),
+                newest_source(game, "minecraft:item.totem.use", before),
                 source,
                 "entity {id}"
             );
