@@ -4177,10 +4177,13 @@ mod tests {
     /// `FlatLevelSource.getBaseHeight` reads layer indices up to `getMaxY()` (319) only, so a
     /// structure's base height is Y 256, inside the stone (26.3 bytecode, #20690).
     #[test]
+    #[ignore = "daily"]
     fn a_superflat_base_height_reads_layers_up_to_the_top_y_as_an_index() {
-        let Some(data) = prepared_data() else {
-            return;
-        };
+        let root = test_root();
+        let registry: &'static BlockRegistry = Box::leak(Box::new(
+            crate::level::data::load_registry(&root).expect("registry"),
+        ));
+        let data = GeneratorData::load(&root.join("worldgen"), registry).expect("worldgen data");
         let settings = FlatSettings {
             layers: vec![
                 ("minecraft:bedrock".into(), 1),
