@@ -589,8 +589,14 @@ impl Game<'_> {
             })
             && self.end.eye_positions().any(|(e, _)| e == id)
         {
-            if let Some(stack) = self.to_stack(stack) {
-                self.end.remote_eye_item(id, stack);
+            match self.to_stack(stack) {
+                Some(stack) => {
+                    self.end.remote_eye_item(id, stack);
+                }
+                // An empty stack replaces the old one; a stack refused for its
+                // unnegotiated components leaves it.
+                None if stack.is_none() => self.end.remote_eye_cleared(id),
+                None => {}
             }
             return;
         }

@@ -249,6 +249,13 @@ impl EndState {
         e.item = EyeOfEnder::stack_of(&stack);
         true
     }
+    /// An explicit empty `DATA_ITEM_STACK` from the server: the client assigns it as it is
+    /// (`SynchedEntityData.assignValue`, not `setItem`), so the eye draws nothing.
+    pub(super) fn remote_eye_cleared(&mut self, id: u32) {
+        if let Some(e) = self.eyes.iter_mut().find(|e| e.id == id) {
+            e.item = ItemStack::new("minecraft:air", 0);
+        }
+    }
     /// Where each eye in flight was last tick and is now (the hitbox view).
     pub(super) fn eye_motions(&self) -> impl Iterator<Item = (glam::DVec3, glam::DVec3)> + '_ {
         self.eyes.iter().map(|e| (e.previous, e.position))

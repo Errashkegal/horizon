@@ -1012,7 +1012,11 @@ impl Game<'_> {
         {
             let e = add_state(out, id, "minecraft:eye_of_ender", position, 0.0, false);
             e.velocity = velocity;
-            if &*stack.item != "minecraft:ender_eye" || stack.count != 1 || stack.extra.is_some() {
+            if &*stack.item != "minecraft:ender_eye"
+                || stack.count != 1
+                || stack.damage != 0
+                || stack.extra.is_some()
+            {
                 e.meta.push((
                     8,
                     serializer::ITEM_STACK,
