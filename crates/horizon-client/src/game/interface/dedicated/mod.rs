@@ -191,6 +191,8 @@ impl ForceUpgrade {
 /// as vanilla's `LevelStorageAccess` does. A world the open refuses (level data that does not read,
 /// another series) is left untouched: the open below refuses it as before.
 fn force_upgrade_existing_world(world_dir: &Path, upgrade: ForceUpgrade) -> Result<()> {
+    // First, as vanilla's `LevelStorageAccess`: a world another instance holds is left unchanged.
+    let _lock = horizon_client::save::SessionLock::acquire(world_dir)?;
     if horizon_client::save::fall_back_to_level_dat_old(world_dir) {
         ::log::warn!(
             "Horizon: level.dat of \"{}\" did not read; level.dat_old took its place",
@@ -202,7 +204,6 @@ fn force_upgrade_existing_world(world_dir: &Path, upgrade: ForceUpgrade) -> Resu
     {
         return Ok(());
     }
-    let _lock = horizon_client::save::SessionLock::acquire(world_dir)?;
     // `DataFixers.getFileFixer().fix`: an older world is brought to the current layout first.
     horizon_client::save::upgrade_older_world(world_dir)?;
     force_upgrade(world_dir, upgrade, Duration::from_secs(1));
