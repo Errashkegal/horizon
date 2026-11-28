@@ -373,7 +373,7 @@ impl Game<'_> {
     /// Awards the player in place the tenths a hit's victims resisted and absorbed (the mobs'
     /// `dealt_resisted` and `dealt_absorbed`), as `damage_dealt_resisted` and
     /// `damage_dealt_absorbed`.
-    fn award_dealt_stats(&mut self, resisted: i32, absorbed: i32) {
+    pub(super) fn award_dealt_stats(&mut self, resisted: i32, absorbed: i32) {
         if resisted > 0 {
             self.award_custom_stat("damage_dealt_resisted", resisted);
         }
