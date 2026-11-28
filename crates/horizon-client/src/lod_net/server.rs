@@ -7,6 +7,7 @@ use super::{
     Bucket, IN_FLIGHT, MAX_DISTANCE, Offer, PER_SECOND, Request, SIDE,
     cache::{self, TileCache},
     encode_tile, refusal, reply,
+    timing::{self, Worked},
 };
 use crate::streaming::{LodSampler, LodSource};
 use std::{
@@ -64,6 +65,9 @@ pub struct Service {
     worker: Option<Worker>,
     /// Replies the worker finished, waiting for their connection.
     ready: VecDeque<Completed>,
+    /// Where the time goes, logged while `HORIZON_FAR_TIMING` is set.
+    report: timing::Report,
+    timing: bool,
 }
 /// A tile admitted, waiting for the worker.
 pub struct Job {
@@ -78,6 +82,9 @@ struct Completed {
     conn: u32,
     level: String,
     data: Vec<u8>,
+    /// When the job was pushed, and when its reply was ready.
+    queued: Instant,
+    finished: Instant,
 }
 
 impl Service {
@@ -88,6 +95,8 @@ impl Service {
             biome_names: Arc::new(biome_names),
             worker: None,
             ready: VecDeque::new(),
+            report: timing::Report::new(Instant::now()),
+            timing: timing::enabled(),
         }
     }
     /// The offer Horizon clients hear.
@@ -117,6 +126,7 @@ impl Service {
         let request = match Request::decode(data) {
             Ok(request) if token => request,
             _ => {
+                self.report.ignored += 1;
                 player.strikes += 1;
                 return if player.strikes >= STRIKES {
                     Verdict::Kick
@@ -125,10 +135,12 @@ impl Service {
                 };
             }
         };
-        if !open
-            || !request.allowed(self.distance, position)
-            || player.in_flight >= IN_FLIGHT as usize
-        {
+        if player.in_flight >= IN_FLIGHT as usize {
+            self.report.full += 1;
+            return Verdict::Refuse(refusal(request.id));
+        }
+        if !open || !request.allowed(self.distance, position) {
+            self.report.refused += 1;
             return Verdict::Refuse(refusal(request.id));
         }
         player.in_flight += 1;
@@ -145,10 +157,13 @@ impl Service {
     pub fn push(&mut self, job: Job) {
         let names = self.biome_names.clone();
         let worker = self.worker.get_or_insert_with(|| Worker::start(names));
+        let now = Instant::now();
         let mut queue = lock(&worker.shared.queue);
         match queue.players.iter_mut().find(|(conn, _)| *conn == job.conn) {
-            Some((_, jobs)) => jobs.push_back(job),
-            None => queue.players.push_back((job.conn, VecDeque::from([job]))),
+            Some((_, jobs)) => jobs.push_back((job, now)),
+            None => queue
+                .players
+                .push_back((job.conn, VecDeque::from([(job, now)]))),
         }
         drop(queue);
         worker.shared.wake.notify_one();
@@ -167,18 +182,44 @@ impl Service {
             self.ready.extend(lock(&worker.shared.done).drain(..));
         }
         let players = &mut self.players;
+        let report = &mut self.report;
+        let now = Instant::now();
         self.ready.retain_mut(
             |reply| match send(reply.conn, &reply.level, &mut reply.data) {
                 Delivery::Sent => {
                     if let Some(p) = players.get_mut(&reply.conn) {
                         p.in_flight = p.in_flight.saturating_sub(1);
                     }
+                    report
+                        .tick
+                        .add(now.saturating_duration_since(reply.finished));
+                    report
+                        .total
+                        .add(now.saturating_duration_since(reply.queued));
                     false
                 }
-                Delivery::Busy => true,
+                Delivery::Busy => {
+                    report.busy += 1;
+                    true
+                }
                 Delivery::Gone => false,
             },
         );
+        if self.timing {
+            let worker = self.worker.as_ref();
+            self.report.log_if_due(now, || {
+                worker.map_or_else(Worked::default, |w| {
+                    std::mem::take(&mut *lock(&w.shared.worked))
+                })
+            });
+        }
+    }
+    /// What the worker did since the timing summary last took it.
+    #[cfg(test)]
+    fn worked(&self) -> Worked {
+        self.worker
+            .as_ref()
+            .map_or_else(Worked::default, |w| *lock(&w.shared.worked))
     }
 }
 
@@ -196,11 +237,13 @@ struct WorkerShared {
     /// Replies sampled, for [`Service::deliver`].
     done: Mutex<Vec<Completed>>,
     tiles: Mutex<TileCache>,
+    /// Queue and sampling times since the last timing summary.
+    worked: Mutex<Worked>,
 }
 #[derive(Default)]
 struct Queue {
     /// Each player's tiles, players in turn.
-    players: VecDeque<(u32, VecDeque<Job>)>,
+    players: VecDeque<(u32, VecDeque<(Job, Instant)>)>,
     stop: bool,
 }
 impl Worker {
@@ -210,6 +253,7 @@ impl Worker {
             wake: Condvar::new(),
             done: Mutex::default(),
             tiles: Mutex::new(TileCache::new(cache::MAX_BYTES)),
+            worked: Mutex::default(),
         });
         let worker = shared.clone();
         let thread = thread::Builder::new()
@@ -220,14 +264,21 @@ impl Worker {
                 // A sampler per level, kept while its level's source is the same.
                 let mut samplers: HashMap<String, (Arc<dyn LodSource>, Box<dyn LodSampler>)> =
                     HashMap::new();
-                while let Some(job) = worker.next() {
+                while let Some((job, queued)) = worker.next() {
+                    let taken = Instant::now();
+                    lock(&worker.worked)
+                        .queue
+                        .add(taken.saturating_duration_since(queued));
                     let r = job.request;
                     let kept = lock(&worker.tiles).get(&job.level, &job.source, &r);
                     if let Some(reply) = kept {
+                        lock(&worker.worked).hits += 1;
                         lock(&worker.done).push(Completed {
                             conn: job.conn,
                             level: job.level,
                             data: reply,
+                            queued,
+                            finished: Instant::now(),
                         });
                         continue;
                     }
@@ -262,10 +313,16 @@ impl Worker {
                     if sampled {
                         lock(&worker.tiles).put(&job.level, &job.source, &r, &tile);
                     }
+                    let finished = Instant::now();
+                    lock(&worker.worked)
+                        .sample
+                        .add(finished.saturating_duration_since(taken));
                     lock(&worker.done).push(Completed {
                         conn: job.conn,
                         level: job.level,
                         data: reply(r.id, &tile),
+                        queued,
+                        finished,
                     });
                 }
             })
@@ -278,7 +335,7 @@ impl Worker {
 }
 impl WorkerShared {
     /// The next player's next tile, None once the service stops.
-    fn next(&self) -> Option<Job> {
+    fn next(&self) -> Option<(Job, Instant)> {
         let mut queue = lock(&self.queue);
         loop {
             if queue.stop {
@@ -378,6 +435,8 @@ mod tests {
                 conn,
                 level: "minecraft:overworld".into(),
                 data: Vec::new(),
+                queued: now,
+                finished: now,
             });
         }
         service.deliver(|conn, _| {
@@ -470,6 +529,12 @@ mod tests {
         }
         let got = replies(&mut service, 5);
         assert_eq!(got.len(), 5);
+        // Five jobs waited in the queue; one was sampled, four came from the cache.
+        let worked = service.worked();
+        assert_eq!(
+            (worked.queue.count(), worked.sample.count(), worked.hits),
+            (5, 1, 4)
+        );
         assert_eq!(
             columns.load(std::sync::atomic::Ordering::Relaxed),
             SIDE * SIDE
