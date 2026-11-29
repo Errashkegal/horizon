@@ -1316,7 +1316,7 @@ impl Game<'_> {
         self.lan_update_tag_sources(&mut encoder);
         let far = (net.lod_distance > 0)
             .then(|| horizon_client::lod_net::Service::new(net.lod_distance, biome_names.clone()));
-        let lan = Lan::start_with(sync.clone(), net)?;
+        let lan = Lan::start_far(sync.clone(), net, far.as_ref().map(|f| f.front()))?;
         let mut hub = Hub::new(lan, sync, encoder, config, self.loop_context.clone());
         self.bind_guest_residency(&mut hub);
         self.passages.record_on(&mut hub);
@@ -2986,7 +2986,7 @@ impl Game<'_> {
         }
         drop(holding);
         self.flush_attachment_sync();
-        self.flush_far_terrain();
+        self.settle_far_terrain();
         if let Some(host) = self.lan.as_ref() {
             lan::flush_all(host.hub.guests.iter().map(|g| &g.sender));
         }

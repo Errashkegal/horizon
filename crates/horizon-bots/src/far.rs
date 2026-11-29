@@ -1,9 +1,12 @@
 //! `--far D`: a bot asks the server for its far terrain (`horizon:lod`,
 //! crates/horizon-client/src/lod_net.rs) as a Horizon client with LOD Distance
 //! D does: the tiles of a far-terrain plan around where it stands, nearest
-//! first, within the server's limits (8 waiting, 64 a second). It makes one
-//! pass of the plan and says how long it took; `--far-dump DIR` keeps every
-//! tile it got, to compare servers byte for byte.
+//! first, within the server's limits (8 waiting, 64 a second; `--far-inflight`
+//! asks for fewer waiting). It sends a request on the tick and again as soon as
+//! a reply makes room, as the client's samplers do. It makes one pass of the
+//! plan and says how long it took and the round trips' median and 95th
+//! percentile (one waiting at a time: the time of one tile on an idle server);
+//! `--far-dump DIR` keeps every tile it got, to compare servers byte for byte.
 use horizon_protocol::buf::{Reader, Writer};
 use std::{
     collections::{HashMap, VecDeque},
@@ -100,7 +103,10 @@ struct State {
     lost: u64,
     bytes: u64,
     planned: usize,
-    latency_ms: Vec<u64>,
+    /// Round trips in microseconds.
+    latency_us: Vec<u64>,
+    /// Requests waiting at once at most.
+    in_flight: usize,
     dump: Option<std::io::BufWriter<std::fs::File>>,
     /// A dump couldn't be created or written: it misses tiles the counts include.
     dump_failed: bool,
@@ -112,11 +118,19 @@ pub struct Far(Mutex<State>);
 
 impl Far {
     /// Plan the tiles around `at` (blocks), once.
-    pub fn start(&self, at: [f64; 3], detail: i32, distance: u32, dump: Option<PathBuf>) {
+    pub fn start(
+        &self,
+        at: [f64; 3],
+        detail: i32,
+        distance: u32,
+        in_flight: usize,
+        dump: Option<PathBuf>,
+    ) {
         let mut s = self.0.lock().unwrap();
         if s.started.is_some() {
             return;
         }
+        s.in_flight = in_flight.clamp(1, IN_FLIGHT);
         s.todo = plan(
             [at[0].floor() as i32, at[2].floor() as i32],
             detail,
@@ -158,7 +172,7 @@ impl Far {
             s.lost += 1;
         }
         let mut out = Vec::new();
-        while s.waiting.len() < IN_FLIGHT && s.tokens >= 1.0 {
+        while s.waiting.len() < s.in_flight && s.tokens >= 1.0 {
             let Some(tile) = s.todo.pop_front() else {
                 break;
             };
@@ -184,7 +198,7 @@ impl Far {
         let Some((tile, sent)) = s.waiting.remove(&(id as u32)) else {
             return;
         };
-        s.latency_ms.push(sent.elapsed().as_millis() as u64);
+        s.latency_us.push(sent.elapsed().as_micros() as u64);
         s.bytes += data.len() as u64;
         if status != 0 {
             s.refused += 1;
@@ -212,11 +226,12 @@ impl Far {
         {
             s.dump_failed = true;
         }
-        s.latency_ms.sort_unstable();
+        s.latency_us.sort_unstable();
+        // Milliseconds, to a microsecond.
         let p = |q: usize| {
-            s.latency_ms
-                .get((s.latency_ms.len() * q / 100).min(s.latency_ms.len().saturating_sub(1)))
-                .copied()
+            s.latency_us
+                .get((s.latency_us.len() * q / 100).min(s.latency_us.len().saturating_sub(1)))
+                .map(|us| *us as f64 / 1000.0)
         };
         serde_json::json!({
             "planned": s.planned,
@@ -293,7 +308,13 @@ mod tests {
     fn a_dump_that_cannot_be_written_is_reported_and_the_counts_stay() {
         let far = Far::default();
         // A directory can't be created as a file, on every system.
-        far.start([8.0, 64.0, 8.0], 4, 8, Some(std::env::temp_dir()));
+        far.start(
+            [8.0, 64.0, 8.0],
+            4,
+            8,
+            IN_FLIGHT,
+            Some(std::env::temp_dir()),
+        );
         assert!(!far.requests().is_empty());
         // Request 0 served (status 0), with a three-byte body.
         far.reply(&[0, 0, 1, 2, 3]);

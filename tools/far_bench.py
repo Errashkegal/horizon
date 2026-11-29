@@ -25,6 +25,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import statistics
 import subprocess
@@ -138,7 +139,8 @@ def make_world(binary, scratch, out):
     return folder / 'world'
 
 
-def run(binary, label, bots, layout, distance, world, scratch, out, dump, bots_bin, seconds, baseline=False):
+def run(binary, label, bots, layout, distance, world, scratch, out, dump, bots_bin, seconds, baseline=False,
+        bot_args=()):
     name = f'{label}-{layout}-{bots}-{int(time.time() * 1000) % 100000}'
     folder = scratch / name
     folder.mkdir(parents=True)
@@ -159,6 +161,7 @@ def run(binary, label, bots, layout, distance, world, scratch, out, dump, bots_b
         command.remove('--far-exit')
     if dump_dir:
         command += ['--far-dump', dump_dir]
+    command += list(bot_args)
     try:
         # Both counters start before any request; whole-server CPU includes bot joins and setup.
         pid = s.process.pid
@@ -218,6 +221,8 @@ def run(binary, label, bots, layout, distance, world, scratch, out, dump, bots_b
         'mspt': {k: statistics.mean(t[k] for t in ticks) for k in ('average', 'p95')} if ticks else None,
         'latency_ms_p50': statistics.median(lat) if (lat := [p['latency_ms_p50'] for p in per
                                                               if p['latency_ms_p50'] is not None]) else None,
+        'latency_ms_p95': statistics.median(lat) if (lat := [p['latency_ms_p95'] for p in per
+                                                              if p.get('latency_ms_p95') is not None]) else None,
         'timing': server_timing,
         'dump_failed': any(p.get('dump_failed') for p in per),
         'tiles': str(dump_dir) if dump_dir else None,
@@ -408,6 +413,8 @@ def main():
     p.add_argument('--seconds', type=int, default=45, help='how long the bots ask for tiles')
     p.add_argument('--world', help='a saved world every run starts from a copy of (made there when missing)')
     p.add_argument('--dump', action='store_true')
+    p.add_argument('--bot-args', default='', help='more arguments for horizon-bots, e.g. "--far-inflight 1" '
+                   '(one tile at a time: the round trip of a tile on an idle server)')
     p.add_argument('--baseline', action='store_true',
                    help='the bots ask for no far terrain and stay --seconds: MSPT with the same players and no tiles')
     p.add_argument('--identity', action='store_true', help='saved chunks against the generator, then exit')
@@ -448,7 +455,7 @@ def main():
                         continue
                     for label, binary in bins:
                         r = run(binary, label, bots, layout, a.distance, world, scratch, out, a.dump,
-                                a.bots_bin, a.seconds, a.baseline)
+                                a.bots_bin, a.seconds, a.baseline, shlex.split(a.bot_args))
                         r['run'] = i
                         results.append(r)
                         print(json.dumps(r), flush=True)

@@ -108,6 +108,7 @@ horizon-bots: load-test bots for a Minecraft Java Edition 26.3 server (offline m
                          LOD Distance D does: one pass of its plan, nearest first; the report gives each
                          bot's tiles, bytes and seconds (src/far.rs), and each second's line how many bots
                          finished their pass (far_done)
+  --far-inflight N       requests waiting at once at most, 1 to 8; default 8 (1: each tile's round trip alone)
   --far-after S          start asking S seconds after joining (after a /tp to spread the bots); default 3
   --far-exit             stop (and write the report) once every bot has finished its far pass, instead of at --seconds
   --far-dump DIR         keep every tile each bot got in DIR/<name>.tiles, to compare servers byte for byte
@@ -213,6 +214,7 @@ struct Options {
     /// --far: far terrain out to this many chunks (0: none), from this long after joining.
     far: u32,
     far_after: f64,
+    far_inflight: usize,
     far_exit: bool,
     far_dump: Option<String>,
 }
@@ -251,6 +253,7 @@ fn options() -> Result<Options, String> {
         timer: 1.0,
         far: 0,
         far_after: 3.0,
+        far_inflight: 8,
         far_exit: false,
         far_dump: None,
     };
@@ -332,6 +335,7 @@ fn options() -> Result<Options, String> {
                 }
             }
             "--far-after" => o.far_after = value.parse().map_err(|_| number("seconds"))?,
+            "--far-inflight" => o.far_inflight = value.parse().map_err(|_| number("1 to 8"))?,
             "--far-dump" => o.far_dump = Some(value),
             "--give" => {
                 for part in value.split(',') {
@@ -1095,10 +1099,21 @@ fn read(
                 Ok(())
             }
             cb::CUSTOM_PAYLOAD => {
+                let mut sent = Ok(());
                 if r.string(32767).is_ok_and(|channel| channel == far::CHANNEL) {
                     bot.far.reply(&body[body.len() - r.remaining()..]);
+                    // The next requests go as soon as a reply makes room, not on the next tick.
+                    for data in bot.far.requests() {
+                        sent = send(
+                            play::Serverbound::CustomPayload(configuration::CustomPayload {
+                                channel: far::CHANNEL.into(),
+                                data,
+                            })
+                            .encode(),
+                        );
+                    }
                 }
-                Ok(())
+                sent
             }
             cb::KEEP_ALIVE => match r.i64() {
                 Ok(v) => send(raw(sb::KEEP_ALIVE, |w| w.i64(v))),
@@ -1539,7 +1554,8 @@ fn run_bot(
         if o.far > 0 && joined.elapsed().as_secs_f64() >= o.far_after {
             let dump =
                 (o.far_dump.as_ref()).map(|dir| PathBuf::from(dir).join(format!("{name}.tiles")));
-            bot.far.start(pos, i32::from(o.view_distance), o.far, dump);
+            bot.far
+                .start(pos, i32::from(o.view_distance), o.far, o.far_inflight, dump);
             for data in bot.far.requests() {
                 send(
                     play::Serverbound::CustomPayload(configuration::CustomPayload {

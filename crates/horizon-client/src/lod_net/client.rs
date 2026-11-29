@@ -1,9 +1,10 @@
 //! The client side of `horizon:lod`: far terrain a server samples, as the
 //! `LodSource` of a client of another machine's world. Each sampling thread
-//! queues one tile request, which the game thread sends with its own packets
-//! ([`Inbox::requests`]), and waits for its reply, which the network thread
-//! hands over ([`Inbox::deliver`]), within the server's [`Offer`]. A tile
-//! refused, lost or unreadable comes back as no columns: `Lod` asks again.
+//! queues one tile request, which goes out at once through the connection's
+//! [`Sink`] (the game thread sends what the sink couldn't, with its own
+//! packets: [`Inbox::requests`]), and waits for its reply, which the network
+//! thread hands over ([`Inbox::deliver`]), within the server's [`Offer`]. A
+//! tile refused, lost or unreadable comes back as no columns: `Lod` asks again.
 use super::{Bucket, Offer, Request, SIDE, decode_reply, reply_id};
 use crate::lod::{Column, Surface};
 use crate::streaming::{LodSampler, LodSource};
@@ -20,6 +21,10 @@ use std::{
 /// How long a client waits for a tile before asking again.
 const TIMEOUT: Duration = Duration::from_secs(30);
 
+/// Sends a request's payload to the server from any thread; false when the
+/// connection can't take it now (it is configuring again, or gone).
+pub type Sink = Arc<dyn Fn(&[u8]) -> bool + Send + Sync>;
+
 /// A connection's far terrain requests: their replies come in on the network
 /// thread ([`Self::deliver`]) and go to the sampler waiting for each. One per
 /// connection, so the server's limits hold across the far terrains (one per
@@ -28,6 +33,8 @@ const TIMEOUT: Duration = Duration::from_secs(30);
 pub struct Inbox {
     state: Mutex<InboxState>,
     changed: Condvar,
+    /// Where requests go as soon as they are queued, once the connection is made.
+    sink: Mutex<Option<Sink>>,
 }
 #[derive(Default)]
 struct InboxState {
@@ -54,10 +61,35 @@ impl Inbox {
         drop(state);
         self.changed.notify_all();
     }
-    /// The requests to send now, from the game thread.
+    /// The requests to send now, from the game thread: those the sink
+    /// couldn't take (or all of them, with no sink).
     pub fn requests(&self) -> Vec<Vec<u8>> {
         let mut state = self.state.lock().unwrap();
         state.outbox.drain(..).map(|(_, data)| data).collect()
+    }
+    /// Requests go out through `sink` from now on, from the thread that queues
+    /// each, instead of waiting for the game thread's next tick.
+    pub fn attach(&self, sink: Sink) {
+        *self.sink.lock().unwrap() = Some(sink);
+    }
+    /// Sends what is queued through the sink. What it refuses stays queued
+    /// for [`Self::requests`].
+    fn flush(&self) {
+        let Some(sink) = self.sink.lock().unwrap().clone() else {
+            return;
+        };
+        let batch = std::mem::take(&mut self.state.lock().unwrap().outbox);
+        let refused: Vec<_> = batch.into_iter().filter(|(_, data)| !sink(data)).collect();
+        if refused.is_empty() {
+            return;
+        }
+        let mut state = self.state.lock().unwrap();
+        for (id, data) in refused {
+            // One forgotten meanwhile (a reset) is not sent late.
+            if state.waiting.contains_key(&id) {
+                state.outbox.push((id, data));
+            }
+        }
     }
     /// The far terrain ends (another dimension, a disconnect): its samplers
     /// stop waiting at once. Requests still at the server keep their slot
@@ -119,6 +151,8 @@ impl Inbox {
                 let (tx, rx) = mpsc::channel();
                 state.waiting.insert(request.id, (now, Some(tx)));
                 state.outbox.push((request.id, request.encode()));
+                drop(state);
+                self.flush();
                 return Some(rx);
             }
             state = self
@@ -261,6 +295,43 @@ mod tests {
         let state = inbox.state.lock().unwrap();
         assert!(state.waiting.is_empty() && state.outbox.is_empty() && state.bucket.is_none());
         drop(state);
+    }
+
+    #[test]
+    fn a_request_goes_out_as_soon_as_a_sampler_queues_it() {
+        let inbox = Arc::new(Inbox::default());
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let open = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        inbox.attach({
+            let (sent, open) = (sent.clone(), open.clone());
+            Arc::new(move |data: &[u8]| {
+                open.load(Ordering::Relaxed) && {
+                    sent.lock().unwrap().push(data.to_vec());
+                    true
+                }
+            })
+        });
+        let offer = Offer::new(64);
+        let epoch = inbox.epoch();
+        // No game tick runs: the sink has the request at once, none is left for the tick.
+        let _first = inbox.send(epoch, offer, request(0)).unwrap();
+        assert_eq!(sent.lock().unwrap().len(), 1);
+        assert!(inbox.requests().is_empty());
+        // A connection that can't take it now (configuring again) leaves it for the tick.
+        open.store(false, Ordering::Relaxed);
+        let _second = inbox.send(epoch, offer, request(16)).unwrap();
+        assert_eq!(sent.lock().unwrap().len(), 1);
+        let left = inbox.requests();
+        assert_eq!(left.len(), 1);
+        assert_eq!(Request::decode(&left[0]).unwrap().x, 16);
+        // The connection reconfigured for another server: the slots are free, and a
+        // request after it goes out at once again.
+        inbox.reset();
+        open.store(true, Ordering::Relaxed);
+        let epoch = inbox.epoch();
+        let _third = inbox.send(epoch, offer, request(32)).unwrap();
+        assert_eq!(sent.lock().unwrap().len(), 2);
+        assert!(inbox.requests().is_empty());
     }
 
     #[test]

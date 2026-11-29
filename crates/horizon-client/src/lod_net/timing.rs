@@ -1,9 +1,11 @@
 //! Where a far tile's time goes at the server, as one summary line every
 //! [`INTERVAL`] while `HORIZON_FAR_TIMING=1` (off by default, nothing per tile
 //! is logged): the wait in the queue, the sampling and encoding, and
-//! the wait for the tick that sends the reply. Together with the client's own
-//! round trip, what is left over is the request's wait for its first tick and
-//! the network.
+//! the wait for the reply to be sent (the label stays `tick wait`: before the
+//! connections sent from their own threads it was the wait for the tick; now
+//! it is about nothing unless the player waits for the tick to settle it in
+//! its level, or its connection has a backlog). Together with the client's own
+//! round trip, what is left over is the network.
 use std::time::{Duration, Instant};
 
 /// How often the summary line is logged.
@@ -59,7 +61,7 @@ pub struct Worked {
     pub hits: u64,
 }
 
-/// What the game thread saw since the last summary, and when it logs next.
+/// What the connections and the threads that send saw since the last summary, and when it logs next.
 pub struct Report {
     since: Instant,
     /// From a reply being ready to it being sent (or refused for its level).
