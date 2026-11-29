@@ -18,7 +18,13 @@
 //! samples on background threads for
 //! every player in turn, sending each tile as soon as it is done (`server`):
 //! far terrain takes the ticks' time for one position and level a player a
-//! tick, and no more than those threads' time besides.
+//! tick, and no more than those threads' time besides. A thread takes the
+//! tile of a player's that is nearest to where the player is now, not the one
+//! asked first; a queued tile the player has left behind (past the distance
+//! and `SLACK` from where it is now, or in a level it left) is refused
+//! without a sample, which frees its slot, and the client asks again for what
+//! it still wants. The protocol has no cancel message: a client has at most
+//! [`IN_FLIGHT`] tiles waiting, so what it could cancel is a few samples.
 //!
 //! It is off unless the owner sets the key: far tiles show the generator's
 //! terrain far beyond view distance, which helps crack a world's seed.
@@ -64,7 +70,8 @@ pub const PER_SECOND: u32 = 256;
 /// Columns on a tile's side (`lod::CELLS`).
 pub const SIDE: usize = 16;
 /// How much farther than the allowed distance a tile may be, in chunks: the
-/// player moved between the client's request and the server's check.
+/// player moved between the client's request and the server's check, or since
+/// (a queued tile past it is refused, not sampled).
 const SLACK: u32 = 8;
 /// Biomes one tile may name at most.
 const MAX_BIOMES: usize = 256;
@@ -183,14 +190,21 @@ impl Request {
         if self.x.rem_euclid(size) != 0 || self.z.rem_euclid(size) != 0 {
             return false;
         }
+        let reach = f64::from((distance + SLACK) * 16);
+        self.gap_squared(position) <= reach * reach
+    }
+    /// The squared distance in blocks from `position` to the tile's nearest
+    /// point (0 inside it): how near a player is to what the tile shows, as the
+    /// client orders its tiles.
+    pub fn gap_squared(&self, position: [f64; 3]) -> f64 {
+        let size = self.stride.saturating_mul(SIDE as i32);
         let gap = |c: f64, lo: i32| {
             (f64::from(lo) - c)
                 .max(c - f64::from(lo) - f64::from(size))
                 .max(0.0)
         };
         let (dx, dz) = (gap(position[0], self.x), gap(position[2], self.z));
-        let reach = f64::from((distance + SLACK) * 16);
-        dx * dx + dz * dz <= reach * reach
+        dx * dx + dz * dz
     }
 }
 
