@@ -23,7 +23,7 @@
 //! it on the connection), or meets a view of the new level and is refused,
 //! and no request of the new level is judged against the old one.
 use super::{
-    Bucket, IN_FLIGHT, MAX_DISTANCE, Offer, PER_SECOND, Request, SIDE,
+    Bucket, MAX_DISTANCE, Offer, Request, SIDE,
     cache::{self, TileCache},
     encode_tile, refusal, reply, reply_id,
     throttle::Throttle,
@@ -45,9 +45,10 @@ use std::{
     time::Instant,
 };
 
-/// Tiles the server lets a player ask for at once, past [`PER_SECOND`]: the
+/// Tiles the server lets a player ask for at once, past the offer's rate (as
+/// a multiple of it, so a second's worth of the burst is four seconds'): the
 /// network bunches requests the client spaced out.
-const SERVER_BURST: f64 = 4.0 * PER_SECOND as f64;
+const BURST_SECONDS: f64 = 4.0;
 /// Requests a Horizon client never sends (unreadable, or past the offer's
 /// rate) a player may make before they are disconnected.
 pub const STRIKES: u32 = 64;
@@ -115,6 +116,9 @@ struct View {
 
 /// One player's limits at the server, and what waits for the tick.
 struct Player {
+    /// What the player was offered: the limits it is held to (a client keeps
+    /// to the offer it read, so a server's numbers may change between versions).
+    offer: Offer,
     bucket: Bucket,
     /// Requests admitted whose reply the player's connection hasn't taken.
     in_flight: usize,
@@ -153,9 +157,11 @@ enum Refused {
 }
 
 impl Player {
-    fn new(now: Instant) -> Self {
+    fn new(offer: Offer, now: Instant) -> Self {
+        let rate = f64::from(offer.per_second);
         Self {
-            bucket: Bucket::new(f64::from(PER_SECOND), SERVER_BURST, now),
+            offer,
+            bucket: Bucket::new(rate, BURST_SECONDS * rate, now),
             in_flight: 0,
             strikes: 0,
             view: None,
@@ -182,7 +188,7 @@ impl Player {
                 };
             }
         };
-        if self.in_flight >= IN_FLIGHT as usize {
+        if self.in_flight >= self.offer.in_flight as usize {
             return Admit::Refuse(refusal(request.id), Refused::Full);
         }
         if self.view.is_none() {
@@ -424,12 +430,14 @@ pub struct Front(Weak<WorkerShared>);
 impl Front {
     /// A player whose connection entered play, reached through `wire`.
     pub fn seat(&self, conn: u32, wire: Arc<dyn Wire>) -> Arc<Seat> {
+        // A stopped service offered nothing: its seats refuse every request.
+        let offer = self.0.upgrade().map_or_else(|| Offer::new(0), |s| Offer::new(s.distance));
         Arc::new(Seat {
             conn,
             service: self.0.clone(),
             wire,
             gone: AtomicBool::new(false),
-            player: Mutex::new(Player::new(Instant::now())),
+            player: Mutex::new(Player::new(offer, Instant::now())),
         })
     }
 }
@@ -905,22 +913,41 @@ mod tests {
         (columns.clone(), Arc::new(Counted(columns)))
     }
 
+    /// A player at the origin, in the Overworld, held to `offer`.
+    fn player(offer: Offer, source: &Arc<dyn LodSource>, now: Instant) -> Player {
+        let mut player = Player::new(offer, now);
+        player.view = Some(View {
+            position: [0.0; 3],
+            level: OVERWORLD.into(),
+            source: Some(source.clone()),
+        });
+        player
+    }
+
+    /// What a player's slots and burst are, by asking until each refuses.
+    fn limits_of(offer: Offer, source: &Arc<dyn LodSource>, now: Instant) -> (usize, usize) {
+        let served = |a: Admit| matches!(a, Admit::Serve(..));
+        let mut one = player(offer, source, now);
+        let mut slots = 0;
+        while served(one.admit(64, &request(0, 0), now)) {
+            slots += 1;
+        }
+        // Out-of-reach requests are refused, and charged like any: the rest of the burst.
+        let mut spent = slots + 1;
+        while matches!(one.admit(64, &request(0, 1 << 20), now), Admit::Refuse(..)) {
+            spent += 1;
+        }
+        (slots, spent)
+    }
+
     #[test]
     fn players_are_held_to_their_rate_and_slots() {
         let now = Instant::now();
         let (_, source) = counted();
-        let new = || {
-            let mut player = Player::new(now);
-            player.view = Some(View {
-                position: [0.0; 3],
-                level: OVERWORLD.into(),
-                source: Some(source.clone()),
-            });
-            player
-        };
         let served = |a: Admit| matches!(a, Admit::Serve(..));
-        let mut one = new();
-        for _ in 0..IN_FLIGHT {
+        let offer = Offer::new(64);
+        let mut one = player(offer, &source, now);
+        for _ in 0..offer.in_flight {
             assert!(served(one.admit(64, &request(0, 0), now)));
         }
         // Every slot taken: refused until a reply leaves.
@@ -928,14 +955,14 @@ mod tests {
             panic!("slots full");
         };
         assert_eq!(reply, refusal(5));
-        let mut two = new();
+        let mut two = player(offer, &source, now);
         assert!(served(two.admit(64, &request(0, 0), now)));
         // Out of reach: refused, and charged like any request.
         assert!(matches!(
             two.admit(64, &request(0, 1 << 20), now),
             Admit::Refuse(_, Refused::Other)
         ));
-        let mut spent = IN_FLIGHT as usize + 1;
+        let mut spent = offer.in_flight as usize + 1;
         while matches!(
             one.admit(64, &request(0, 1 << 20), now),
             Admit::Refuse(..)
@@ -943,7 +970,7 @@ mod tests {
             spent += 1;
         }
         // The burst spent, every request is a strike, up to a kick.
-        assert_eq!(spent, SERVER_BURST as usize);
+        assert_eq!(spent, (BURST_SECONDS * f64::from(offer.per_second)) as usize);
         for _ in 1..STRIKES - 1 {
             assert!(matches!(
                 one.admit(64, &request(0, 0), now),
@@ -964,6 +991,33 @@ mod tests {
     }
 
     #[test]
+    fn a_player_is_held_to_the_offer_it_was_given_not_the_servers_newest() {
+        // A client of an older server reads 8 waiting and 64 a second and keeps to it; the
+        // server's limits for any player are the numbers it offered that player. Independent
+        // expected values: the slots are the offer's, the burst four seconds of its rate.
+        let now = Instant::now();
+        let (_, source) = counted();
+        for (in_flight, per_second) in [(8, 64), (32, 256), (3, 10)] {
+            let offer = Offer {
+                distance: 64,
+                in_flight,
+                per_second,
+            };
+            assert_eq!(
+                limits_of(offer, &source, now),
+                (in_flight as usize, 4 * per_second as usize),
+                "{in_flight} waiting, {per_second} a second"
+            );
+        }
+        // The offer a server makes is the one its players are held to.
+        let offer = Offer::new(64);
+        assert_eq!(
+            limits_of(offer, &source, now),
+            (offer.in_flight as usize, 4 * offer.per_second as usize)
+        );
+    }
+
+    #[test]
     fn a_player_who_breaks_the_limits_is_kicked() {
         let (_, source) = counted();
         let service = Service::with_workers(64, Vec::new(), 1);
@@ -975,6 +1029,28 @@ mod tests {
         assert_eq!(results[STRIKES as usize - 1], Handled::Kick);
         // Nothing was answered: the client sent none it can read.
         assert_eq!(tap.count(), 0);
+    }
+
+    #[test]
+    fn a_player_asking_faster_than_the_offer_is_kicked_after_its_burst_and_strikes() {
+        let (_, source) = counted();
+        let service = Service::with_workers(64, Vec::new(), 1);
+        let (seat, tap) = seat(&service, 1, OVERWORLD, &source);
+        let offer = service.offer();
+        let now = Instant::now();
+        // Requests out of reach are answered with a refusal as long as the bucket has tokens;
+        // past the offer's burst each is a strike, and the 64th of them kicks.
+        let burst = 4 * offer.per_second as usize;
+        for i in 0..burst {
+            assert_eq!(seat.request(&request(0, 1 << 20), now), Handled::Ok, "request {i}");
+        }
+        wait_for("the burst refused", || tap.count() == burst);
+        for _ in 1..STRIKES {
+            assert_eq!(seat.request(&request(0, 1 << 20), now), Handled::Ok);
+        }
+        assert_eq!(seat.request(&request(0, 1 << 20), now), Handled::Kick);
+        // The strikes were not answered.
+        assert_eq!(tap.count(), burst);
     }
 
     #[test]

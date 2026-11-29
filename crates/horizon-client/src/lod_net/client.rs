@@ -174,7 +174,7 @@ pub struct RemoteSource {
     biomes: HashMap<String, u16>,
     /// Block states this client knows.
     states: u32,
-    /// Samplers made: no more than requests may wait.
+    /// Samplers made: the owner's and no more forks than requests may wait.
     samplers: AtomicUsize,
 }
 impl RemoteSource {
@@ -226,6 +226,11 @@ impl LodSource for RemoteSource {
             approximate: false,
         })
     }
+    /// One sampling thread for each request the server lets wait, whatever
+    /// the client's cores: a thread here waits for the network, not the CPU.
+    fn waiting_samplers(&self) -> Option<usize> {
+        Some(self.offer.in_flight as usize)
+    }
 }
 struct RemoteSampler {
     source: Arc<RemoteSource>,
@@ -233,10 +238,11 @@ struct RemoteSampler {
 }
 impl LodSampler for RemoteSampler {
     /// Each sampling thread waits for one request: no more threads than the
-    /// server lets requests wait.
+    /// server lets requests wait. The sampler the owner keeps (`Lod`'s
+    /// worker, which samples itself only when it has no forks) is not one.
     fn fork(&self) -> Option<Box<dyn LodSampler>> {
         let samplers = &self.source.samplers;
-        if samplers.load(Ordering::Relaxed) >= self.source.offer.in_flight as usize {
+        if samplers.load(Ordering::Relaxed) > self.source.offer.in_flight as usize {
             return None;
         }
         Some(self.source.clone().sampler())
@@ -332,6 +338,50 @@ mod tests {
         let _third = inbox.send(epoch, offer, request(32)).unwrap();
         assert_eq!(sent.lock().unwrap().len(), 2);
         assert!(inbox.requests().is_empty());
+    }
+
+    #[test]
+    fn a_client_keeps_as_many_requests_waiting_as_the_offer_allows_not_more() {
+        // Whatever a server offers (this one's newest 32, an older one's 8), the client
+        // gets a thread for each request the offer lets wait, and no more.
+        for in_flight in [8, 32] {
+            let offer = Offer {
+                distance: 64,
+                in_flight,
+                per_second: 1000,
+            };
+            let inbox = Arc::new(Inbox::default());
+            let sent = Arc::new(Mutex::new(Vec::new()));
+            inbox.attach({
+                let sent = sent.clone();
+                Arc::new(move |data: &[u8]| {
+                    sent.lock().unwrap().push(Request::decode(data).unwrap().x);
+                    true
+                })
+            });
+            let source = RemoteSource::new(inbox.clone(), offer, HashMap::new(), 10);
+            assert_eq!(source.waiting_samplers(), Some(in_flight as usize));
+            // What `Lod` does: the owner's sampler, and forks of it as the source asks for.
+            let owner = source.clone().sampler();
+            let mut threads = Vec::new();
+            while let Some(mut sampler) = owner.fork() {
+                let x = threads.len() as i32 * 256;
+                threads.push(std::thread::spawn(move || sampler.grid(x, 0, 1, SIDE)));
+            }
+            assert_eq!(threads.len(), in_flight as usize);
+            // Each thread has its request at the server; none is answered.
+            let start = Instant::now();
+            while sent.lock().unwrap().len() < in_flight as usize {
+                assert!(start.elapsed() < Duration::from_secs(5), "requests went out");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert_eq!(inbox.state.lock().unwrap().waiting.len(), in_flight as usize);
+            // The far terrain ends: every thread stops waiting.
+            inbox.cancel();
+            for thread in threads {
+                assert!(thread.join().unwrap().is_empty());
+            }
+        }
     }
 
     #[test]
