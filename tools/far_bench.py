@@ -78,14 +78,14 @@ SPAN = r'(?:avg ([\d.]+) max ([\d.]+)|-)'
 SUMMARY = re.compile(
     rf'\[far\] (\d+)s: sent (\d+) \((\d+) cached, [\d.]+/s\) \| queue ms {SPAN} \| sample ms {SPAN} \| '
     rf'worker busy (\d+)% \| tick wait ms {SPAN} \| queued to sent ms {SPAN} \| '
-    r'refused: (\d+) slots full, (\d+) other; (\d+) ignored; (\d+) held')
+    r'refused: (\d+) slots full, (\d+) other; (\d+) ignored; (\d+) held(?: for backlog \| (\d+) workers)?')
 
 
 def timing(log):
     """The server's `[far]` summary lines in `log`, as one: milliseconds a tile waited in the worker's queue,
     took to sample and encode (tiles not cached), waited for the tick that sent it, and from push to sent
-    (means weighted by tiles, longest of the maxes), the worker's busy share (mean of the lines), and the
-    refusals. None when the server logged none."""
+    (means weighted by tiles, longest of the maxes), each sampling thread's busy share (mean of the lines),
+    their number (1 in the older single-thread lines), and the refusals. None when the server logged none."""
     try:
         text = log.read_text(errors='replace')
     except OSError:
@@ -110,6 +110,7 @@ def timing(log):
         'queued_to_sent_ms': span(10, sent), 'worker_busy_percent': statistics.mean(int(g[7]) for g in lines),
         'refused_slots_full': sum(int(g[12]) for g in lines), 'refused_other': sum(int(g[13]) for g in lines),
         'ignored': sum(int(g[14]) for g in lines), 'held_for_backlog': sum(int(g[15]) for g in lines),
+        'workers': max(int(g[16] or 1) for g in lines),
     }
 
 

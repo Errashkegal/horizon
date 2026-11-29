@@ -1,6 +1,6 @@
 //! Where a far tile's time goes at the server, as one summary line every
 //! [`INTERVAL`] while `HORIZON_FAR_TIMING=1` (off by default, nothing per tile
-//! is logged): the wait in the worker's queue, the sampling and encoding, and
+//! is logged): the wait in the queue, the sampling and encoding, and
 //! the wait for the tick that sends the reply. Together with the client's own
 //! round trip, what is left over is the request's wait for its first tick and
 //! the network.
@@ -47,14 +47,15 @@ impl Span {
     }
 }
 
-/// What the worker saw since the last summary.
+/// What the sampling threads saw since the last summary, all together.
 #[derive(Clone, Copy, Default)]
 pub struct Worked {
-    /// From a job's push to the worker taking it.
+    /// From a job's push to a thread taking it.
     pub queue: Span,
-    /// Sampling and encoding the tiles not already kept.
+    /// Sampling and encoding the tiles not already kept (the threads' times added up).
     pub sample: Span,
-    /// Tiles answered from the cache.
+    /// Tiles answered without a sample of their own: from the cache, or by the
+    /// sample of the same tile a thread was making.
     pub hits: u64,
 }
 
@@ -74,7 +75,7 @@ pub struct Report {
     pub busy: u64,
 }
 impl Report {
-    pub fn new(now: Instant) -> Self {
+    pub fn starting_at(now: Instant) -> Self {
         Self {
             since: now,
             tick: Span::default(),
@@ -86,18 +87,20 @@ impl Report {
         }
     }
     /// Log the summary when [`INTERVAL`] has passed and anything happened.
-    pub fn log_if_due(&mut self, now: Instant, worked: impl FnOnce() -> Worked) {
+    /// `workers` threads sampled: their busy share is per thread.
+    pub fn log_if_due(&mut self, now: Instant, workers: usize, worked: impl FnOnce() -> Worked) {
         let elapsed = now.saturating_duration_since(self.since);
         if elapsed < INTERVAL {
             return;
         }
         let worked = worked();
-        let busy = worked.sample.total.as_secs_f64() / elapsed.as_secs_f64() * 100.0;
+        let busy = worked.sample.total.as_secs_f64() / (elapsed.as_secs_f64() * workers as f64)
+            * 100.0;
         if self.total.count + worked.hits + self.full + self.refused + self.ignored > 0 {
             log::info!(
                 "[far] {:.0}s: sent {} ({} cached, {:.1}/s) | queue ms {} | sample ms {} | \
                  worker busy {busy:.0}% | tick wait ms {} | queued to sent ms {} | \
-                 refused: {} slots full, {} other; {} ignored; {} held for backlog",
+                 refused: {} slots full, {} other; {} ignored; {} held for backlog | {workers} workers",
                 elapsed.as_secs_f64(),
                 self.total.count,
                 worked.hits,
@@ -112,6 +115,6 @@ impl Report {
                 self.busy,
             );
         }
-        *self = Self::new(now);
+        *self = Self::starting_at(now);
     }
 }
