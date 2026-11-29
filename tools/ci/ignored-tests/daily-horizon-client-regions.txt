@@ -1,6 +1,8 @@
 # Region hand-offs: a region splits itself, a region absorbs another, with real games, players and chunks.
 horizon-client game::regions::tests::a_region_whose_players_walked_apart_splits_itself_and_each_part_keeps_its_state lib daily resources
 horizon-client game::regions::tests::a_region_that_finds_no_spare_game_keeps_everything_and_asks_for_one lib daily resources
+horizon-client game::regions::tests::a_region_that_split_is_not_drawn_back_by_the_ground_it_no_longer_needs lib daily resources
+horizon-client game::regions::tests::a_region_whose_players_stand_just_past_the_merge_distance_does_not_split lib daily resources
 horizon-client game::regions::tests::a_region_absorbed_by_another_hands_over_its_entities_players_chunks_and_sections lib daily resources
 horizon-client game::regions::tests::a_player_teleported_onto_another_regions_ground_is_handed_to_that_region_by_a_task lib daily resources
 horizon-client game::regions::tests::a_region_asks_the_region_of_a_player_for_their_place_and_gets_it_a_tick_later lib daily resources

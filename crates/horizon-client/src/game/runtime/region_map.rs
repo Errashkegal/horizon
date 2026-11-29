@@ -132,6 +132,19 @@ impl SectionMap {
         }
     }
 
+    /// Sets what `section` is to `id`, if `id` owns it, weaker or stronger: a region's sections keep the kinds its
+    /// last cut gave them, so its merges are worked out on the area it needs now. Whether `id` owns it.
+    pub fn set_kind(&self, id: RegionId, section: Section, kind: Kind) -> bool {
+        let mut shard = write(self.shard(section));
+        match shard.get_mut(&section) {
+            Some(o) if o.id == id => {
+                o.kind = kind;
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// Gives up `section` if `id` owns it.
     pub fn release(&self, id: RegionId, section: Section) {
         let mut shard = write(self.shard(section));

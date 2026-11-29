@@ -1975,7 +1975,10 @@ fn two_players_walk_together_until_their_regions_merge_and_apart_until_they_spli
             && region_of_player(g, "Alpha").is_some()
             && region_of_player(g, "Alpha") == region_of_player(g, "Bravo")
     });
-    walk(&mut game, 24.5, far, "the walk apart");
+    // A region splits only once its parts are `SPLIT_SLACK` sections further apart than a merge needs: Bravo walks
+    // three sections past where it started.
+    let apart = far + 192.0;
+    walk(&mut game, 24.5, apart, "the walk apart");
     until(&mut game, "two regions again", 240, |g| {
         regions_of(g, Dim::Overworld) == 2
             && region_of_player(g, "Alpha").is_some()

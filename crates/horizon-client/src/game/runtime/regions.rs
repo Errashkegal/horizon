@@ -50,6 +50,10 @@ const _: fn() = || {
 pub(super) const SECTION_SHIFT: i32 = 2;
 /// Ticking sections this many sections apart or closer are one region.
 pub(super) const MERGE_RADIUS: i32 = 2;
+/// How much further apart than a merge needs a region's parts must be before it splits itself, in sections: the
+/// gap between the two keeps a player who walks to and fro across the merge distance from splitting and merging
+/// their region at every step, each split and merge moving all its chunks, entities and players (#16273).
+pub(super) const SPLIT_SLACK: i32 = 2;
 
 /// Which region each loaded chunk belongs to.
 pub(super) struct Regions {
@@ -157,6 +161,19 @@ impl Regions {
         view: i32,
         anchors: &[((i32, i32), i32)],
     ) -> Self {
+        Self::joined_within(ticking, players, view, anchors, 0)
+    }
+
+    /// [`Regions::with_anchors`] with sections up to `slack` sections further apart than a merge needs still one
+    /// region: the cut a region splits itself by ([`SPLIT_SLACK`]). The sections and their kinds are the same;
+    /// only how they group differs.
+    pub(super) fn joined_within(
+        ticking: impl IntoIterator<Item = (i32, i32)>,
+        players: &[(i32, i32)],
+        view: i32,
+        anchors: &[((i32, i32), i32)],
+        slack: i32,
+    ) -> Self {
         let mut kind: FxHashMap<(i32, i32), u8> = FxHashMap::default();
         for (x, z) in ticking {
             kind.insert((x >> SECTION_SHIFT, z >> SECTION_SHIFT), TICKING);
@@ -192,7 +209,7 @@ impl Regions {
             let mut stack = vec![start];
             while let Some((x, z)) = stack.pop() {
                 let mine = kind[&(x, z)];
-                let reach = if mine == TICKING { MERGE_RADIUS } else { 1 };
+                let reach = if mine == TICKING { MERGE_RADIUS } else { 1 } + slack;
                 for dx in -reach..=reach {
                     for dz in -reach..=reach {
                         let next = (x + dx, z + dz);
@@ -204,9 +221,9 @@ impl Regions {
                         }
                         let apart = dx.abs().max(dz.abs());
                         let joins = if mine == TICKING && theirs == TICKING {
-                            apart <= MERGE_RADIUS
+                            apart <= MERGE_RADIUS + slack
                         } else {
-                            apart <= 1
+                            apart <= 1 + slack
                         };
                         if joins {
                             region.insert(next, count);
@@ -2626,13 +2643,15 @@ impl Game<'_> {
     /// The end of a region game's own tick: the sections its players and ticking chunks need now, worked out on
     /// its own thread against the level's [`SectionMap`] that every region reads.
     ///
-    /// - A region whose sections fall into separate groups splits itself: each group but the one with most
-    ///   players is handed to a spare game ([`Game::carve_into`]). A game for it may be missing; the region
-    ///   then tries again at the end of its next tick.
+    /// - A region whose sections fall into separate groups, [`SPLIT_SLACK`] sections further apart than a merge
+    ///   needs, splits itself: each group but the one with most players is handed to a spare game
+    ///   ([`Game::carve_into`]). A game for it may be missing; the region then tries again at the end of its next
+    ///   tick.
     /// - Sections it needs and no region owns are claimed; a section another region owns, or one within the merge
     ///   radius of another region's, asks for a merge with that region, done at the next tick boundary
     ///   ([`Game::merge_regions`]).
-    /// - Sections it no longer needs are given up once enough pile up ([`SHRINK_SLACK`]).
+    /// - Sections it no longer needs are rings until they are given up, once enough pile up ([`SHRINK_SLACK`]); the
+    ///   ones it needs take the kinds this cut gives them.
     ///
     /// The chunks of an area that grew are loaded by the region's own streamer; no landing is needed for them.
     pub(super) fn region_topology(&mut self) -> Report {
@@ -2692,7 +2711,9 @@ impl Game<'_> {
         if self.regions.topology_seen == Some(seen) {
             return report;
         }
-        let cut = Regions::with_anchors(ticking, &players, view, &anchors);
+        // Split only past the slack: parts that come within the merge radius merge, and parts between the two
+        // distances stay as they are.
+        let cut = Regions::joined_within(ticking, &players, view, &anchors, SPLIT_SLACK);
         let mut players_in = vec![0usize; cut.count];
         for &p in &players {
             if let Some(r) = cut.of_chunk(p) {
@@ -2735,18 +2756,19 @@ impl Game<'_> {
         // What it needs and does not own yet: claimed now, or a merge with whoever owns it.
         let mut owners: FxHashSet<RegionId> = FxHashSet::default();
         for (&section, &kind) in &desired {
-            if self
-                .regions
-                .area
-                .get(&section)
-                .is_some_and(|&have| have >= kind)
-            {
-                continue;
+            if let Some(have) = self.regions.area.get_mut(&section) {
+                // Its kind is what the cut says now, weaker too: a section that ticked once and is now only in
+                // a view does not reach a region two sections away.
+                if *have != kind && link.shared.map.set_kind(link.id, section, kind) {
+                    *have = kind;
+                }
+                if *have == kind {
+                    continue;
+                }
             }
             match link.shared.map.claim(link.id, section, kind) {
                 Claim::Held => {
-                    let have = self.regions.area.entry(section).or_insert(kind);
-                    *have = (*have).max(kind);
+                    self.regions.area.insert(section, kind);
                     // Needed again before it was unloaded: it stays.
                     self.regions
                         .leaving
@@ -2767,6 +2789,20 @@ impl Game<'_> {
             .filter(|s| !desired.contains_key(s))
             .copied()
             .collect();
+        // Until it is given up, a section it no longer needs is a ring: nothing in it ticks (`pause_border_sections`
+        // keeps rings still) and it asks for no merge, here or in another region's check. Kept at its old kind, it
+        // drew a region this one had just split off back into it, and the merged region split again at its next
+        // check, over and over (#16273).
+        for &section in &stale {
+            if self.regions.area.get(&section) != Some(&super::region_map::Kind::Ring)
+                && link
+                    .shared
+                    .map
+                    .set_kind(link.id, section, super::region_map::Kind::Ring)
+            {
+                self.regions.area.insert(section, super::region_map::Kind::Ring);
+            }
+        }
         if stale.len() >= SHRINK_SLACK {
             // Given up once its streamer has unloaded their chunks ([`Game::release_left_sections`]).
             let mut leaving = self
@@ -3726,9 +3762,17 @@ pub(super) mod tests {
     pub(in crate::game) fn region_of_two_far_players(
         test: impl FnOnce(&mut Game<'_>, Box<Game<'static>>, Arc<SetShared>, Arc<Spares>),
     ) {
+        region_of_two_players(300, test);
+    }
+
+    /// [`region_of_two_far_players`] with the second player in chunk `(far_chunk, 0)`.
+    pub(in crate::game) fn region_of_two_players(
+        far_chunk: i32,
+        test: impl FnOnce(&mut Game<'_>, Box<Game<'static>>, Arc<SetShared>, Arc<Spares>),
+    ) {
         use horizon_core::geometry::Vec3;
         crate::game::native_guest_turn_tests::with_guests(|game| {
-            let far = 4800.0;
+            let far = f64::from(far_chunk * 16);
             game.lan
                 .as_mut()
                 .unwrap()
@@ -3738,7 +3782,7 @@ pub(super) mod tests {
                     g.health = 7.5;
                 })
                 .unwrap();
-            for (cx, cz) in [(0, 0), (300, 0)] {
+            for (cx, cz) in [(0, 0), (far_chunk, 0)] {
                 for dx in -1..=1 {
                     for dz in -1..=1 {
                         game.world.chunks.insert(
@@ -3771,7 +3815,7 @@ pub(super) mod tests {
             let ticking: Vec<(i32, i32)> = game.world.chunks.keys().copied().collect();
             let cut = Regions::new(
                 ticking,
-                &[(0, 0), (300, 0)],
+                &[(0, 0), (far_chunk, 0)],
                 game.lan.as_ref().unwrap().hub.config.view_distance + 1,
             );
             assert_eq!(cut.count, 2);
@@ -3873,6 +3917,81 @@ pub(super) mod tests {
             assert_eq!(mob_ids(a), [101, 202]);
             assert_eq!(guest_conns(a), [12, 13]);
             assert_eq!(a.regions.topology_seen, None);
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn a_region_that_split_is_not_drawn_back_by_the_ground_it_no_longer_needs() {
+        region_of_two_far_players(|a, spare, shared, spares| {
+            // Ground the far player walked away from: sections the region still holds as it held them (ticking),
+            // next to the far player's area, with nobody in them and nothing ticking now.
+            let link = a.regions.link.clone().unwrap();
+            let edge = a
+                .regions
+                .area
+                .keys()
+                .filter(|s| s.0 > 50)
+                .map(|s| s.0)
+                .min()
+                .unwrap();
+            for sz in -1..=1 {
+                for sx in [edge - 2, edge - 1] {
+                    assert_eq!(
+                        shared.map.claim(link.id, (sx, sz), Kind::Ticking),
+                        Claim::Held
+                    );
+                    a.regions.area.insert((sx, sz), Kind::Ticking);
+                }
+            }
+            spares.give(spare);
+            let report = a.region_topology();
+            assert_eq!(report.born.len(), 1, "the far player's region splits off");
+            // The two stand apart: neither asks to merge with the other, so the split is not undone at the next
+            // tick boundary (it was, about five times a second, on a world with 20 roaming players).
+            assert_eq!(*shared.merges.lock().unwrap(), Default::default());
+            let born = &report.born[0];
+            assert!(
+                shared
+                    .map
+                    .neighbours(link.id, &a.regions.area)
+                    .is_empty()
+            );
+            assert!(
+                shared
+                    .map
+                    .neighbours(born.id, &born.game.regions.area)
+                    .is_empty()
+            );
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn a_region_whose_players_stand_just_past_the_merge_distance_does_not_split() {
+        // The chunks round each player tick: the first player's in section 0, the second's (chunks 12 to 14) in
+        // section 3, one section past the merge radius. Two regions if they had come from two places; one that
+        // does not split if they walked apart from one. A player walking to and fro across the merge distance
+        // would otherwise split and merge their region at every step.
+        region_of_two_players(13, |a, spare, shared, spares| {
+            assert_eq!(MERGE_RADIUS, 2);
+            assert_eq!(a.lan.as_ref().unwrap().hub.config.view_distance, 2);
+            spares.give(spare);
+            let report = a.region_topology();
+            assert!(report.born.is_empty(), "nothing splits off");
+            assert_eq!(spares.wanted.load(Ordering::Relaxed), 0);
+            assert_eq!(guest_conns(a), [12, 13]);
+            assert_eq!(*shared.merges.lock().unwrap(), Default::default());
+            // The second player walks on, far away: now it splits.
+            a.lan
+                .as_mut()
+                .unwrap()
+                .hub
+                .update_guest(13, |g| g.position[0] += 1600.0)
+                .unwrap();
+            let report = a.region_topology();
+            assert_eq!(report.born.len(), 1);
+            assert_eq!(report.born[0].conns, [13]);
         });
     }
 

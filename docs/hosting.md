@@ -948,7 +948,9 @@ a player, an operator or a mod sees differently with it on; with it off, nothing
 with the chunks, block entities, entities and players in them. It ticks them on its own thread and its own schedule,
 loads, generates, lights and saves them itself, and splits and merges by itself (when its players walk apart, the
 far ones' part becomes a region of its own at the end of its tick; two regions whose sections come within two
-sections of each other merge at the next tick boundary). The server thread keeps a small **global tick** that owns
+sections of each other merge at the next tick boundary). A region splits only once its parts are two sections further
+apart than a merge needs, so a player who walks to and fro at the merge distance doesn't split and merge their region
+at every step, and the sections a region no longer needs (until it gives them up) draw no other region into it. The server thread keeps a small **global tick** that owns
 no chunks: the clock, the weather, the world border, the game rules and the level data, the player list and Tab
 list, the scoreboard, teams, custom boss bars and command storage, chat sessions and the chat filter, ops, bans and
 the whitelist, the level-wide spawners, `/datapack`, `/reload` and `/forceload`, and the ground no region owns
