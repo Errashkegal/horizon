@@ -24,7 +24,7 @@
 //! and no request of the new level is judged against the old one.
 use super::{
     Bucket, MAX_DISTANCE, Offer, Request, SIDE,
-    cache::{self, TileCache},
+    cache::TileCache,
     encode_tile, refusal, reply, reply_id,
     throttle::Throttle,
     timing::{self, Worked},
@@ -634,7 +634,7 @@ impl WorkerShared {
             wake: Condvar::new(),
             parked: Condvar::new(),
             allowed: AtomicUsize::new(workers),
-            tiles: Mutex::new(TileCache::new(cache::MAX_BYTES)),
+            tiles: Mutex::new(TileCache::new(super::caches().memory)),
             worked: Mutex::default(),
             blocked: Mutex::default(),
             report: Mutex::new(timing::Report::starting_at(Instant::now())),

@@ -5732,6 +5732,21 @@ fn decode_lod_surfaces(
 }
 
 impl SaveDir {
+    /// What the generator takes from the world beyond the dimension's folder: the world's seed and
+    /// generation settings, as a short digest (empty for a world that has none).
+    fn world_generation(&self) -> String {
+        use sha2::Digest;
+        self.root
+            .ancestors()
+            .nth(3)
+            .and_then(|world| read_saved_data(world, "world_gen_settings"))
+            .map_or_else(String::new, |settings| {
+                sha2::Sha256::digest(format!("{settings:?}"))
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect()
+            })
+    }
     /// `lod_surfaces`, decoded once for all far sampling threads: each saved
     /// chunk lies under far tiles of several levels, sampled on any thread.
     fn lod_surfaces_shared(
@@ -5816,8 +5831,9 @@ impl<G: ChunkGenerator> ChunkGenerator for Persistent<G> {
             self.save.shape,
             self.registry.registry.len(),
             self.biomes.list.len(),
-        )
-        .map(Arc::new);
+            || self.save.world_generation(),
+            crate::lod_net::caches().disk,
+        );
         Box::new(SavedLodSampler {
             generator: self,
             inner,

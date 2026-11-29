@@ -87,6 +87,33 @@ class FarTimingTests(unittest.TestCase):
         self.assertEqual(got['dropped_unsampled'], 7)
         self.assertEqual((got['refused_slots_full'], got['refused_other'], got['held_for_backlog']), (2, 3, 1))
 
+    def test_a_pass_on_a_server_that_served_before_counts_only_its_own_lines(self):
+        first = ('[far] 10s: sent 100 (0 cached, 10.0/s) | queue ms avg 1.0 max 2.0 | sample ms avg 5.0 max 9.0 '
+                 '| worker busy 10% | tick wait ms avg 0.0 max 0.0 | queued to sent ms avg 6.0 max 9.0 '
+                 '| refused: 0 slots full, 0 other; 0 ignored; 0 held for backlog\n')
+        second = first.replace('sent 100 (0 cached', 'sent 40 (40 cached').replace('sample ms avg 5.0 max 9.0', 'sample ms -')
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / 'server.log'
+            log.write_text(first)
+            start = log.stat().st_size
+            log.write_text(first + second)
+            got = bench.timing(log, start)
+        self.assertEqual((got['sent'], got['cached'], got['sample_ms']), (40, 40, None))
+
+
+class FarDiskTests(unittest.TestCase):
+    def test_what_a_server_keeps_of_far_terrain_is_counted_per_folder(self):
+        with tempfile.TemporaryDirectory() as directory:
+            world = Path(directory)
+            bake = world / 'dimensions' / 'minecraft' / 'overworld' / 'horizon_lod'
+            bake.mkdir(parents=True)
+            (bake / 'a.bin').write_bytes(b'x' * 100)
+            (bake / 'b.bin').write_bytes(b'y' * 20)
+            (world / 'region').mkdir()
+            (world / 'region' / 'r.0.0.mca').write_bytes(b'z' * 5000)
+            got = bench.disk_use(world)
+        self.assertEqual(got, {'dimensions/minecraft/overworld/horizon_lod': {'bytes': 120, 'files': 2}})
+
 
 if __name__ == '__main__':
     unittest.main()
