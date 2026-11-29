@@ -466,6 +466,8 @@ struct Bot {
     counters: OnceLock<Arc<Counters>>,
     /// The bot stopped reading (--no-read).
     deaf: AtomicBool,
+    /// A proxy sent the connection back to configuration: the bot sends nothing of the play state until it is over.
+    configuring: AtomicBool,
     /// `--attack`: each target's UUID and, once AddEntity showed it, its entity id.
     target: Mutex<Vec<(u128, Option<i32>)>>,
     /// The last SetHealth.
@@ -906,7 +908,6 @@ fn join(o: &Options, name: &str, far: &far::Far) -> Result<Connection, String> {
             login::Clientbound::Unknown(..) => {}
         }
     }
-    use ids::configuration::clientbound as cb;
     c.send(
         &configuration::Serverbound::ClientInformation(configuration::ClientInformation::new(
             o.view_distance,
@@ -927,8 +928,43 @@ fn join(o: &Options, name: &str, far: &far::Far) -> Result<Connection, String> {
         )
         .map_err(err)?;
     }
+    configure(o.brand.as_deref(), far, &mut c)?;
+    Ok(c)
+}
+
+/// A connection in the configuration phase, as `configure` reads and answers it.
+trait Phase {
+    fn recv(&mut self) -> Result<(i32, Vec<u8>), String>;
+    fn send(&mut self, body: &[u8]) -> Result<(), String>;
+}
+impl Phase for Connection {
+    fn recv(&mut self) -> Result<(i32, Vec<u8>), String> {
+        Connection::recv(self).map_err(err)
+    }
+    fn send(&mut self, body: &[u8]) -> Result<(), String> {
+        Connection::send(self, body).map_err(err)
+    }
+}
+/// The play loop's halves, when a proxy sends the connection back to configuration (`read`).
+struct Reconfiguring<'a>(
+    &'a mut horizon_protocol::connection::ConnReader,
+    &'a Mutex<ConnWriter>,
+);
+impl Phase for Reconfiguring<'_> {
+    fn recv(&mut self) -> Result<(i32, Vec<u8>), String> {
+        self.0.recv().map_err(err)
+    }
+    fn send(&mut self, body: &[u8]) -> Result<(), String> {
+        lock(self.1).send(body).map_err(err)
+    }
+}
+
+/// Answers the server's configuration, up to its FinishConfiguration: at a join, and again when a
+/// proxy's next server configures the connection a second time.
+fn configure(brand: Option<&str>, far: &far::Far, phase: &mut impl Phase) -> Result<(), String> {
+    use ids::configuration::clientbound as cb;
     loop {
-        let (id, body) = c.recv().map_err(err)?;
+        let (id, body) = phase.recv()?;
         let reply = match id {
             cb::SELECT_KNOWN_PACKS
             | cb::CUSTOM_PAYLOAD
@@ -945,7 +981,7 @@ fn join(o: &Options, name: &str, far: &far::Far) -> Result<Connection, String> {
                             far.offered(&p.data);
                             continue;
                         }
-                        let Some(answer) = raw_protocol_answer(o.brand.as_deref(), &p)? else {
+                        let Some(answer) = raw_protocol_answer(brand, &p)? else {
                             continue;
                         };
                         configuration::Serverbound::CustomPayload(answer)
@@ -971,16 +1007,17 @@ fn join(o: &Options, name: &str, far: &far::Far) -> Result<Connection, String> {
                         return Err(format!("disconnected during configuration: {reason}"));
                     }
                     configuration::Clientbound::FinishConfiguration(_) => {
-                        c.send(&configuration::Serverbound::FinishConfiguration(Empty).encode())
-                            .map_err(err)?;
-                        return Ok(c);
+                        phase.send(
+                            &configuration::Serverbound::FinishConfiguration(Empty).encode(),
+                        )?;
+                        return Ok(());
                     }
                     _ => continue,
                 }
             }
             _ => continue,
         };
-        c.send(&reply.encode()).map_err(err)?;
+        phase.send(&reply.encode())?;
     }
 }
 
@@ -1080,6 +1117,7 @@ fn read(
     track: bool,
     ack_rate: Option<f32>,
     mut capture: Option<Capture>,
+    brand: Option<String>,
 ) {
     use ids::play::clientbound as cb;
     use ids::play::serverbound as sb;
@@ -1243,19 +1281,42 @@ fn read(
                 lock(&bot.entities).update(id, &body);
                 Ok(())
             }
-            cb::DISCONNECT | cb::START_CONFIGURATION => {
-                bot.online.store(false, Ordering::SeqCst);
-                *lock(&bot.error) = Some(if id == cb::DISCONNECT {
-                    format!(
-                        "disconnected: {}",
-                        String::from_utf8_lossy(&body)
-                            .chars()
-                            .filter(|c| !c.is_control())
-                            .collect::<String>()
+            // A proxy's next server (`[proxy]`, a restart): the client acknowledges, is configured again
+            // (the proxy replays what it said at its first login) and play goes on.
+            cb::START_CONFIGURATION => {
+                bot.configuring.store(true, Ordering::SeqCst);
+                bot.far.reconfiguring();
+                // The writer's lock is let go before `configure` takes it again for each answer.
+                let acknowledged = lock(&writer)
+                    .send(&play::Serverbound::ConfigurationAcknowledged(Empty).encode())
+                    .map_err(err);
+                let again = acknowledged.and_then(|()| {
+                    configure(
+                        brand.as_deref(),
+                        &bot.far,
+                        &mut Reconfiguring(&mut reader, &writer),
                     )
-                } else {
-                    "sent back to configuration".into()
                 });
+                bot.configuring.store(false, Ordering::SeqCst);
+                bot.far.reconfigured();
+                match again {
+                    Ok(()) => Ok(()),
+                    Err(e) => {
+                        bot.online.store(false, Ordering::SeqCst);
+                        *lock(&bot.error) = Some(format!("configuring again: {e}"));
+                        return;
+                    }
+                }
+            }
+            cb::DISCONNECT => {
+                bot.online.store(false, Ordering::SeqCst);
+                *lock(&bot.error) = Some(format!(
+                    "disconnected: {}",
+                    String::from_utf8_lossy(&body)
+                        .chars()
+                        .filter(|c| !c.is_control())
+                        .collect::<String>()
+                ));
                 return;
             }
             _ => Ok(()),
@@ -1302,7 +1363,8 @@ fn run_bot(
             .then(|| o.capture.as_deref().and_then(Capture::create))
             .flatten();
         let ack_rate = o.ack_rate;
-        thread::spawn(move || read(reader, writer, bot, track, ack_rate, capture));
+        let brand = o.brand.clone();
+        thread::spawn(move || read(reader, writer, bot, track, ack_rate, capture, brand));
     }
     use ids::play::serverbound as sb;
     // Wait for the spawn position. The walk centres on it, until a teleport moves the bot far (`re_anchor`).
@@ -1324,7 +1386,9 @@ fn run_bot(
         // Where the bots gather, for a client that comes to watch them (tools/perf_bench.py --server-bots).
         println!("{}", json!({ "spawn": spawn }));
     }
-    let send = |body: Vec<u8>| lock(&writer).send(&body).is_ok();
+    // Nothing of the play state goes out while a proxy has the connection in configuration again.
+    let send =
+        |body: Vec<u8>| bot.configuring.load(Ordering::SeqCst) || lock(&writer).send(&body).is_ok();
     if !o.no_loaded {
         send(raw(sb::PLAYER_LOADED, |_| {}));
     }
@@ -1850,6 +1914,7 @@ mod tests {
                 bot,
                 false,
                 ack_rate,
+                None,
                 None,
             )
         });

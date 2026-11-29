@@ -1197,6 +1197,20 @@ mod tests {
     }
 
     #[test]
+    fn a_request_that_waited_for_the_tick_is_refused_when_the_player_settles_on_protected_terrain() {
+        let service = Service::with_workers(64, Vec::new(), 1);
+        let tap = Arc::new(Tap::default());
+        let seat = service.front().seat(1, tap.clone());
+        seat.request(&request(1, -16), Instant::now());
+        assert_eq!(lock(&seat.player).in_flight, 1);
+        // Settled with no source (`terrain_protected`): the request in reach is refused, not sampled.
+        seat.settle([0.0; 3], OVERWORLD, None);
+        assert_eq!(tap.count(), 1);
+        assert!(refused(&tap.replies()[0]));
+        assert_eq!(lock(&seat.player).in_flight, 0);
+    }
+
+    #[test]
     fn players_asking_for_the_same_tile_cost_one_sample_and_get_the_same_bytes() {
         let names: Vec<String> = ["minecraft:plains", "minecraft:desert"]
             .map(String::from)
