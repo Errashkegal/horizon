@@ -857,6 +857,12 @@ pub struct Streaming {
     /// resident region's): a chunk that fails it is never finished here, and one in the world that fails it
     /// is unloaded. `None`: every chunk.
     pub own: Option<Arc<dyn Fn(i32, i32) -> bool + Send + Sync>>,
+    /// Columns this streamer read and let go because they were not its own ([`Streaming::own`]): never asked for
+    /// again while they are not. Without it the scan asked again at once for a saved column outside its own
+    /// ground (an edge of its players' areas, a portal's ticket), read it and let it go, over and over: tens of
+    /// thousands of reads a minute for each region, that left the shared workers no room for the chunks its
+    /// players needed (#16273). Emptied of the ones it now owns, or no longer wants, at each sweep.
+    foreign: FxHashSet<(i32, i32)>,
     /// Columns generated and saved as they were left behind: new when they
     /// next arrive, though read from the save (`World::loaded_chunks`).
     dropped_new: FxHashSet<(i32, i32)>,
@@ -1116,6 +1122,8 @@ struct GenerationInputs<'a> {
     decorates: bool,
     remote: bool,
     lent: Option<&'a FxHashSet<(i32, i32)>>,
+    /// [`Streaming::foreign`], when it holds any.
+    foreign: Option<&'a FxHashSet<(i32, i32)>>,
 }
 impl GenerationScan {
     /// None means the scan was skipped; Some preserves the original candidate
@@ -1136,6 +1144,7 @@ impl GenerationScan {
         let missing = |&(_, x, z): &(i64, i32, i32)| {
             !input.world.chunks.contains_key(&(x, z))
                 && !input.lent.is_some_and(|l| l.contains(&(x, z)))
+                && !input.foreign.is_some_and(|f| f.contains(&(x, z)))
                 && !input.generating.contains(&(x, z))
                 && !input.protos.contains_key(&(x, z))
                 && !input.finishing.contains(&(x, z))
@@ -1186,6 +1195,7 @@ impl GenerationScan {
                     if !input.ranges.requested(x, z, input.decorates)
                         || input.world.chunks.contains_key(&(x, z))
                         || input.lent.is_some_and(|l| l.contains(&(x, z)))
+                        || input.foreign.is_some_and(|f| f.contains(&(x, z)))
                         || input.generating.contains(&(x, z))
                         || input.protos.contains_key(&(x, z))
                         || input.finishing.contains(&(x, z))
@@ -1209,6 +1219,7 @@ impl GenerationScan {
                         let (x, z) = (fx + dx, fz + dz);
                         if input.world.chunks.contains_key(&(x, z))
                             || input.lent.is_some_and(|l| l.contains(&(x, z)))
+                            || input.foreign.is_some_and(|f| f.contains(&(x, z)))
                             || input.generating.contains(&(x, z))
                             || input.protos.contains_key(&(x, z))
                             || input.finishing.contains(&(x, z))
@@ -1541,6 +1552,7 @@ impl Streaming {
             shared,
             forker,
             own: None,
+            foreign: FxHashSet::default(),
             non_air_sections,
             proto_bytes,
             caches,
@@ -1656,6 +1668,7 @@ impl Streaming {
         self.generation_scan.exhausted = false;
         for c in chunks {
             let key = (c.x, c.z);
+            self.foreign.remove(&key);
             self.decorated.insert(key);
             self.protos.remove(&key);
             self.light_views.remove(&key);
@@ -1940,7 +1953,11 @@ impl Streaming {
         // the column loads later). A generated one is saved first: its
         // neighbours were decorated around it, so generating it again would
         // not give it back.
-        if !self.owns(key.0, key.1) || !self.ranges().chunk_kept(key.0, key.1, self.decorates) {
+        let foreign = !self.owns(key.0, key.1);
+        if foreign {
+            self.foreign.insert(key);
+        }
+        if foreign || !self.ranges().chunk_kept(key.0, key.1, self.decorates) {
             if !self.protos.contains_key(&key) && !world.chunks.contains_key(&key) {
                 self.decorated.remove(&key);
             }
@@ -2233,6 +2250,19 @@ impl Streaming {
             && !world.block_entities.defers_retirement();
         if sweep {
             (self.scan_area, self.scan_age) = (area, 0);
+            if !self.foreign.is_empty() {
+                let mut foreign = std::mem::take(&mut self.foreign);
+                let before = foreign.len();
+                let (own, ranges, decorates) = (self.own.as_ref(), self.ranges(), self.decorates);
+                foreign.retain(|&(x, z)| {
+                    own.is_some_and(|own| !own(x, z)) && ranges.requested(x, z, decorates)
+                });
+                if foreign.len() != before {
+                    // Wanted again: the next scan plans afresh, with them.
+                    self.generation_scan.invalidate();
+                }
+                self.foreign = foreign;
+            }
         } else {
             self.scan_age = self.scan_age.saturating_add(1);
         }
@@ -2840,6 +2870,8 @@ impl Streaming {
             decorates: self.decorates,
             remote: self.remote,
             lent: self.lent.as_deref(),
+            // Only while it keeps to its own ground: a streamer given every chunk again asks for them all.
+            foreign: Some(&self.foreign).filter(|f| self.own.is_some() && !f.is_empty()),
         };
         if let Some(wanted) = self.generation_scan.candidates(input, workers * 3) {
             for (_, x, z) in wanted {
@@ -4561,6 +4593,84 @@ mod tests {
         );
     }
 
+    /// The tables a streamer's workers need, from the prepared game files.
+    fn resources_context() -> Arc<WorkerContext> {
+        use crate::{
+            assets::Assets, biome::Biomes, light::LightTables, mesher::MeshTables, models,
+        };
+        use horizon_items::blocks::BlockFacts;
+        use std::path::PathBuf;
+        let root = PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
+        let assets = Arc::new(Assets::load(&root).unwrap());
+        let render = Arc::new(
+            assets
+                .reload(&horizon_assets::resource_source::ResourceRoot::directory(
+                    root.to_path_buf(),
+                ))
+                .unwrap(),
+        );
+        let facts = BlockFacts::load(&root, assets.registry).unwrap();
+        let visibility = models::load_visibility(&root, assets.registry).unwrap();
+        Arc::new(WorkerContext {
+            tables: Arc::new(MeshTables::new(&assets, &render, &facts, visibility, None).unwrap()),
+            light: Arc::new(LightTables::load(&root, assets.registry, &facts).unwrap()),
+            biomes: Arc::new(
+                Biomes::load(&horizon_assets::resource_source::ResourceRoot::directory(
+                    root.to_path_buf(),
+                ))
+                .unwrap(),
+            ),
+            assets,
+            render,
+            hidden_states: Arc::from([]),
+            part_tables: Default::default(),
+        })
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn a_streamer_reads_a_saved_column_it_does_not_own_once() {
+        use horizon_world::registry::BlockStateId;
+        /// Every column is saved; how often each was read.
+        #[derive(Default)]
+        struct Saved(std::sync::Mutex<FxHashMap<(i32, i32), u32>>);
+        impl ChunkGenerator for Saved {
+            type Worker = ();
+            fn worker(&self) {}
+            fn proto(&self, _: &mut (), _: i32, _: i32) -> Proto {
+                Box::new(())
+            }
+            fn finish(&self, _: Proto) -> Chunk {
+                Chunk::empty(0, 0)
+            }
+            fn load(&self, x: i32, z: i32) -> Option<Chunk> {
+                *self.0.lock().unwrap().entry((x, z)).or_default() += 1;
+                Some(Chunk::empty(x, z))
+            }
+        }
+        // A region's streamer: it owns the columns west of x = 1, and its player's area reaches past them, as a
+        // view at the edge of a region's ground does.
+        let generator = Arc::new(Saved::default());
+        let mut streaming = Streaming::new(generator.clone(), resources_context(), 2);
+        streaming.radius = 2;
+        streaming.own = Some(Arc::new(|x, _| x <= 0));
+        let mut world = World::new(BlockStateId(0), 0);
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while std::time::Instant::now() < end {
+            let _ = streaming.update(&mut world);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        // Its own columns are read and kept, and only those.
+        assert!(world.chunks.contains_key(&(0, 0)) && world.chunks.contains_key(&(-2, 2)));
+        assert!(world.chunks.keys().all(|&(x, _)| x <= 0));
+        // The others were read once each and let go: not again and again, which kept the workers every region
+        // shares busy with them (#16273).
+        let reads = generator.0.lock().unwrap();
+        let foreign: Vec<_> = reads.iter().filter(|(k, _)| k.0 > 0).collect();
+        assert!(!foreign.is_empty());
+        assert!(foreign.iter().all(|(_, n)| **n == 1), "{foreign:?}");
+    }
+
     #[test]
     fn checked_out_proto_is_the_read_only_state_given_to_the_save_job() {
         struct Access;
@@ -5686,6 +5796,7 @@ mod tests {
                 decorates: self.decorates,
                 remote: self.remote,
                 lent: None,
+                foreign: None,
             }
         }
         fn fill(&mut self) {
