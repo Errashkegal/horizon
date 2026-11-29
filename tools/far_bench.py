@@ -57,6 +57,17 @@ PROPERTIES = {
 }
 
 
+def rss_mb(pid):
+    """The process's resident memory in MiB, or None once it is gone."""
+    try:
+        for line in Path(f'/proc/{pid}/status').read_text().splitlines():
+            if line.startswith('VmRSS:'):
+                return int(line.split()[1]) / 1024
+    except OSError:
+        pass
+    return None
+
+
 def thread_cpu(pid, prefix):
     """CPU seconds of the process's threads whose name starts with `prefix`, and of the whole process."""
     tick = os.sysconf('SC_CLK_TCK')
@@ -79,14 +90,14 @@ SPAN = r'(?:avg ([\d.]+) max ([\d.]+)|-)'
 SUMMARY = re.compile(
     rf'\[far\] (\d+)s: sent (\d+) \((\d+) cached, [\d.]+/s\) \| queue ms {SPAN} \| sample ms {SPAN} \| '
     rf'worker busy (\d+)% \| tick wait ms {SPAN} \| queued to sent ms {SPAN} \| '
-    r'refused: (\d+) slots full, (\d+) other; (\d+) ignored; (\d+) held(?: for backlog \| (\d+) workers)?')
+    r'refused: (\d+) slots full, (\d+) other; (\d+) ignored; (\d+) held(?: for backlog \| (\d+) workers(?:, (\d+) allowed)?)?')
 
 
 def timing(log):
     """The server's `[far]` summary lines in `log`, as one: milliseconds a tile waited in the worker's queue,
     took to sample and encode (tiles not cached), waited for the tick that sent it, and from push to sent
     (means weighted by tiles, longest of the maxes), each sampling thread's busy share (mean of the lines),
-    their number (1 in the older single-thread lines), and the refusals. None when the server logged none."""
+    their number (1 in the older single-thread lines) and how many of them may work, and the refusals. None when the server logged none."""
     try:
         text = log.read_text(errors='replace')
     except OSError:
@@ -112,6 +123,8 @@ def timing(log):
         'refused_slots_full': sum(int(g[12]) for g in lines), 'refused_other': sum(int(g[13]) for g in lines),
         'ignored': sum(int(g[14]) for g in lines), 'held_for_backlog': sum(int(g[15]) for g in lines),
         'workers': max(int(g[16] or 1) for g in lines),
+        # How many of them the brake let work, the fewest any line saw (all of them in the older lines).
+        'allowed_min': min(int(g[17] or g[16] or 1) for g in lines),
     }
 
 
@@ -189,11 +202,14 @@ def run(binary, label, bots, layout, distance, world, scratch, out, dump, bots_b
                 s.console(f'tp Bot{i} {i * 10000} 200 0')
         time.sleep(FAR_AFTER - 1)
         ticks = []
+        rss_before = rss_mb(pid)
+        rss_peak = rss_before or 0.0
         # Until every bot's pass is over (or the bots stop at --seconds): MSPT and CPU while tiles are served.
         while bots_proc.poll() is None and not done.is_set():
             t = tick_query(s)
             if t:
                 ticks.append(t)
+            rss_peak = max(rss_peak, rss_mb(pid) or 0.0)
             done.wait(4)
         far1, cpu1 = thread_cpu(pid, 'Far terrain')
         t1 = time.time()
@@ -223,6 +239,7 @@ def run(binary, label, bots, layout, distance, world, scratch, out, dump, bots_b
                                                               if p['latency_ms_p50'] is not None]) else None,
         'latency_ms_p95': statistics.median(lat) if (lat := [p['latency_ms_p95'] for p in per
                                                               if p.get('latency_ms_p95') is not None]) else None,
+        'rss_mb_before': rss_before, 'rss_mb_peak': rss_peak,
         'timing': server_timing,
         'dump_failed': any(p.get('dump_failed') for p in per),
         'tiles': str(dump_dir) if dump_dir else None,

@@ -37,3 +37,25 @@ impl Game<'_> {
         }
     }
 }
+
+impl Game<'_> {
+    /// Once a second, whatever kind of server this is, the average tick (the server's own clock)
+    /// goes to the two things that give way to it: the far ring's reach (dedicated servers) and the
+    /// number of far terrain's sampling threads that may work (`lan::brake`).
+    pub(super) fn brake_far_work(&mut self) {
+        let mspt = self.clock.average_nanos() as f64 / 1e6;
+        let Some(host) = self.lan.as_mut() else {
+            return;
+        };
+        if host.braked.elapsed() < std::time::Duration::from_secs(1) {
+            return;
+        }
+        host.braked = std::time::Instant::now();
+        if let Some(ring) = host.hub.far.as_mut() {
+            ring.brake(mspt, host.hub.config.view_distance);
+        }
+        if let Some(service) = host.far.as_mut() {
+            service.brake(mspt);
+        }
+    }
+}

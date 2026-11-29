@@ -30,6 +30,7 @@ use std::{collections::HashMap, time::Instant};
 mod cache;
 mod client;
 mod server;
+mod throttle;
 mod timing;
 pub use client::{Inbox, RemoteSource, Sink};
 pub use server::{Front, Handled, STRIKES, Seat, Service, Wire};

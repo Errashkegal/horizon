@@ -89,8 +89,15 @@ impl Report {
         }
     }
     /// Log the summary when [`INTERVAL`] has passed and anything happened.
-    /// `workers` threads sampled: their busy share is per thread.
-    pub fn log_if_due(&mut self, now: Instant, workers: usize, worked: impl FnOnce() -> Worked) {
+    /// `workers` threads sampled, `allowed` of them may now (the brake's): their busy share is
+    /// per thread, of every thread there is.
+    pub fn log_if_due(
+        &mut self,
+        now: Instant,
+        workers: usize,
+        allowed: usize,
+        worked: impl FnOnce() -> Worked,
+    ) {
         let elapsed = now.saturating_duration_since(self.since);
         if elapsed < INTERVAL {
             return;
@@ -102,7 +109,7 @@ impl Report {
             log::info!(
                 "[far] {:.0}s: sent {} ({} cached, {:.1}/s) | queue ms {} | sample ms {} | \
                  worker busy {busy:.0}% | tick wait ms {} | queued to sent ms {} | \
-                 refused: {} slots full, {} other; {} ignored; {} held for backlog | {workers} workers",
+                 refused: {} slots full, {} other; {} ignored; {} held for backlog | {workers} workers, {allowed} allowed",
                 elapsed.as_secs_f64(),
                 self.total.count,
                 worked.hits,

@@ -26,6 +26,7 @@ use super::{
     Bucket, IN_FLIGHT, MAX_DISTANCE, Offer, PER_SECOND, Request, SIDE,
     cache::{self, TileCache},
     encode_tile, refusal, reply, reply_id,
+    throttle::Throttle,
     timing::{self, Worked},
 };
 use crate::{
@@ -38,7 +39,7 @@ use std::{
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{
         Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     thread,
     time::Instant,
@@ -54,29 +55,29 @@ pub const STRIKES: u32 = 64;
 /// replies back: a client that reads slowly gets the game's packets first.
 pub const BACKLOG: usize = 1 << 20;
 
-/// The most sampling threads. Measured on 12 logical CPUs (6 cores) with 10
-/// players asking at once, the fill time and the ticks' MSPT over a server
-/// asking for no far terrain: 1 thread 240 s, +0.4 ms; 2 threads 123 s,
-/// +0.7 ms; 3 threads 89 to 96 s, +1.0 to +2.1 ms; 4 threads 75 s, +2.5 ms.
-const MAX_WORKERS: usize = 3;
+/// The most sampling threads, whatever [`WORKERS_VARIABLE`] asks.
+const MAX_WORKERS: usize = 64;
+/// Logical CPUs the sampling threads leave to the ticks, the connections and the world's own workers.
+const SPARE_CPUS: usize = 2;
 /// How often an idle thread looks at the connections whose replies wait for
 /// their backlog to drain.
 const RETRY: std::time::Duration = std::time::Duration::from_millis(10);
 /// The variable that sets the number of sampling threads (1 to [`MAX_WORKERS`]).
 const WORKERS_VARIABLE: &str = "HORIZON_FAR_WORKERS";
 
-/// How many threads sample: a sixth of the logical CPUs (a thread takes a
-/// core's worth from the ticks, the world's chunks and the connections, and
-/// shares it with its hyperthread), 1 to [`MAX_WORKERS`], or what
-/// [`WORKERS_VARIABLE`] says.
+/// How many threads sample: the logical CPUs less [`SPARE_CPUS`], at least 1, or what
+/// [`WORKERS_VARIABLE`] says. How many of them work at once is the brake's
+/// (`throttle`): all of them while the ticks are short, fewer as they run long.
 fn default_workers() -> usize {
     let asked = std::env::var(WORKERS_VARIABLE)
         .ok()
         .and_then(|v| v.trim().parse::<usize>().ok());
-    asked.unwrap_or_else(|| {
-        horizon_threads::available_parallelism().map_or(1, |n| n.get() / 6)
-    })
-    .clamp(1, MAX_WORKERS)
+    asked
+        .unwrap_or_else(|| {
+            horizon_threads::available_parallelism()
+                .map_or(1, |n| n.get().saturating_sub(SPARE_CPUS))
+        })
+        .clamp(1, MAX_WORKERS)
 }
 
 /// How a player's connection takes what far terrain sends it.
@@ -440,6 +441,8 @@ pub struct Service {
     pub distance: u32,
     shared: Arc<WorkerShared>,
     threads: Vec<thread::JoinHandle<()>>,
+    /// How many threads may sample now (the brake, once a second: [`Service::brake`]).
+    throttle: Throttle,
 }
 /// A tile admitted, waiting for a sampling thread.
 pub struct Job {
@@ -474,7 +477,7 @@ impl Service {
                 let biome_names = biome_names.clone();
                 thread::Builder::new()
                     .name(format!("Far terrain server {n}"))
-                    .spawn(move || worker.run(&biome_names))
+                    .spawn(move || worker.run(n, &biome_names))
                     .expect("far terrain server thread")
             })
             .collect();
@@ -482,7 +485,24 @@ impl Service {
             distance,
             shared,
             threads,
+            throttle: Throttle::new(workers),
         }
+    }
+    /// Once a second, with the server's average tick in milliseconds: the brake says how many
+    /// threads may take a tile from now on (one that is sampling finishes its tile).
+    pub fn brake(&mut self, mspt: f64) {
+        let allowed = self.throttle.step(mspt);
+        let before = self.shared.set_allowed(allowed);
+        if before != allowed {
+            log::info!(
+                "[far] sampling threads allowed: {before} -> {allowed} of {} (tick {mspt:.1} ms)",
+                self.shared.workers
+            );
+        }
+    }
+    /// How many sampling threads may take a tile now.
+    pub fn allowed(&self) -> usize {
+        self.shared.allowed.load(Ordering::Relaxed)
     }
     /// The offer Horizon clients hear.
     pub fn offer(&self) -> Offer {
@@ -497,6 +517,7 @@ impl Drop for Service {
     fn drop(&mut self) {
         lock(&self.shared.queue).stop = true;
         self.shared.wake.notify_all();
+        self.shared.parked.notify_all();
         for thread in self.threads.drain(..) {
             let _ = thread.join();
         }
@@ -514,6 +535,11 @@ struct WorkerShared {
     workers: usize,
     queue: Mutex<Queue>,
     wake: Condvar,
+    /// Threads that may not sample now wait here, for the brake to let more work or the service to stop.
+    parked: Condvar,
+    /// How many threads may take a tile: thread `n` does when `n < allowed`, so the same few
+    /// threads work (and keep their samplers) while the brake holds the rest.
+    allowed: AtomicUsize,
     tiles: Mutex<TileCache>,
     /// Queue and sampling times since the last timing summary.
     worked: Mutex<Worked>,
@@ -563,6 +589,8 @@ impl WorkerShared {
             workers,
             queue: Mutex::default(),
             wake: Condvar::new(),
+            parked: Condvar::new(),
+            allowed: AtomicUsize::new(workers),
             tiles: Mutex::new(TileCache::new(cache::MAX_BYTES)),
             worked: Mutex::default(),
             blocked: Mutex::default(),
@@ -570,16 +598,28 @@ impl WorkerShared {
             timing: timing::enabled(),
         }
     }
-    /// One sampling thread: the next tile of the next player, until the
+    /// Let `allowed` threads sample; the number before.
+    fn set_allowed(&self, allowed: usize) -> usize {
+        // Under the queue's lock, so a thread that has just read the old number is waiting by the
+        // time the others are told.
+        let queue = lock(&self.queue);
+        let before = self.allowed.swap(allowed, Ordering::Relaxed);
+        drop(queue);
+        self.wake.notify_all();
+        self.parked.notify_all();
+        before
+    }
+
+    /// Sampling thread `n`: the next tile of the next player, until the
     /// service stops.
-    fn run(&self, biome_names: &[String]) {
+    fn run(&self, n: usize, biome_names: &[String]) {
         // The ticks come first (horizon_threads).
         horizon_threads::behind_server();
         // A sampler of its own per level, kept while its level's source is
         // the same.
         let mut samplers: HashMap<String, (Arc<dyn LodSource>, Box<dyn LodSampler>)> =
             HashMap::new();
-        while let Some((job, queued, key)) = self.take() {
+        while let Some((job, queued, key)) = self.take(n) {
             let taken = Instant::now();
             let r = job.request;
             if let Some(tile) = lock(&self.tiles).get_tile(&job.level, &job.source, &r) {
@@ -654,13 +694,28 @@ impl WorkerShared {
     /// The next player's next tile that no thread is sampling already (a
     /// tile being sampled takes the job along, to answer it too), None once
     /// the service stops. The tile is marked as sampling: [`Self::finish`] it.
-    fn take(&self) -> Option<(Job, Instant, TileKey)> {
+    /// Thread `n` takes none while the brake allows `n` threads or fewer: it waits
+    /// (thread 0 too, but it goes on retrying the connections with a backlog).
+    fn take(&self, n: usize) -> Option<(Job, Instant, TileKey)> {
         let mut queue = lock(&self.queue);
         loop {
             if queue.stop {
                 return None;
             }
-            let Some((conn, mut jobs)) = queue.players.pop_front() else {
+            let may_sample = n < self.allowed.load(Ordering::Relaxed);
+            if !may_sample && n > 0 {
+                queue = self
+                    .parked
+                    .wait(queue)
+                    .unwrap_or_else(PoisonError::into_inner);
+                continue;
+            }
+            let next = if may_sample {
+                queue.players.pop_front()
+            } else {
+                None
+            };
+            let Some((conn, mut jobs)) = next else {
                 if lock(&self.blocked).is_empty() {
                     queue = self
                         .wake
@@ -724,7 +779,11 @@ impl WorkerShared {
         }
         self.retry_blocked();
         if self.timing {
-            lock(&self.report).log_if_due(Instant::now(), self.workers, || {
+            lock(&self.report).log_if_due(
+                Instant::now(),
+                self.workers,
+                self.allowed.load(Ordering::Relaxed),
+                || {
                 std::mem::take(&mut *lock(&self.worked))
             });
         }
@@ -1171,6 +1230,36 @@ mod tests {
     }
 
     #[test]
+    fn threads_past_the_number_allowed_take_no_tile_until_more_are() {
+        // Every sampler waits at the gate until it opens.
+        let (gate, columns, source) = gated(usize::MAX);
+        let service = Service::with_workers(64, Vec::new(), 3);
+        let (seat, tap) = seat(&service, 1, OVERWORLD, &source);
+        let now = Instant::now();
+        service.shared.set_allowed(0);
+        for id in 0..3 {
+            service
+                .shared
+                .push(job(&seat, id, 16 * id as i32, &source), now);
+        }
+        thread::sleep(Duration::from_millis(150));
+        assert_eq!(gate.arrived(), 0, "none allowed, none samples");
+        service.shared.set_allowed(1);
+        wait_for("one thread samples", || gate.arrived() == 1);
+        thread::sleep(Duration::from_millis(150));
+        assert_eq!(gate.arrived(), 1, "one allowed, one samples");
+        service.shared.set_allowed(3);
+        wait_for("the others sample too", || gate.arrived() == 3);
+        gate.open();
+        wait_for("all answered", || tap.count() == 3);
+        assert_eq!(columns.load(Ordering::Relaxed), 3 * SIDE * SIDE);
+        // Back to one: a further tile is still sampled, by the first thread.
+        service.shared.set_allowed(1);
+        service.shared.push(job(&seat, 3, 48, &source), now);
+        wait_for("answered", || tap.count() == 4);
+    }
+
+    #[test]
     fn each_thread_takes_the_next_players_next_tile() {
         let source = counted().1;
         let shared = Arc::new(WorkerShared::new(64, 1));
@@ -1185,7 +1274,7 @@ mod tests {
         }
         let order: Vec<(u32, i32)> = (0..5)
             .map(|_| {
-                let (job, _, _) = shared.take().expect("a job");
+                let (job, _, _) = shared.take(0).expect("a job");
                 (job.seat.conn, job.request.x)
             })
             .collect();

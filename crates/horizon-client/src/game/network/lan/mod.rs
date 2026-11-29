@@ -90,6 +90,9 @@ pub(super) struct LanHost {
     /// Far terrain sampled for Horizon clients (game/network/lan_far.rs); None when
     /// `horizon-lod-distance` is 0.
     pub far: Option<horizon_client::lod_net::Service>,
+    /// When the far ring's and far terrain's brakes were last fed the average tick
+    /// (`brake_far_work`).
+    pub braked: std::time::Instant,
     /// Native mods' commands and the level each needs, once asked (game/modding/native_server.rs).
     /// The generation of the session's mod commands the hub was given.
     pub(super) native_commands_sent: Option<u64>,
@@ -1329,6 +1332,7 @@ impl Game<'_> {
         self.world.light_log = Some(Default::default());
         self.lan = Some(LanHost {
             players_told_left: false,
+            braked: std::time::Instant::now(),
             hub,
             settings: LanSettings { port, ..settings },
             play: HashMap::new(),
@@ -2987,6 +2991,7 @@ impl Game<'_> {
         drop(holding);
         self.flush_attachment_sync();
         self.settle_far_terrain();
+        self.brake_far_work();
         if let Some(host) = self.lan.as_ref() {
             lan::flush_all(host.hub.guests.iter().map(|g| &g.sender));
         }
@@ -3892,6 +3897,7 @@ mod tests {
         game.lan = Some(super::LanHost {
             hub,
             players_told_left: false,
+            braked: std::time::Instant::now(),
             settings: super::LanSettings {
                 port: 0,
                 guest_commands: false,
@@ -6345,6 +6351,7 @@ mod merchant_packet_tests {
             game.lan = Some(super::LanHost {
                 hub,
                 players_told_left: false,
+            braked: std::time::Instant::now(),
                 settings: super::LanSettings {
                     port: 0,
                     guest_commands: false,
