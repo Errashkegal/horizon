@@ -978,16 +978,17 @@ pub mod shared {
     }
 
     /// The decompressed payload of `dir/file_name` when it is a
-    /// `magic`/`version` snapshot made for `fingerprint`.
+    /// `magic`/`version` snapshot made for the key `fingerprint` returns.
+    /// The key is only computed when the file exists.
     pub fn read(
         dir: &Path,
         file_name: &str,
         magic: &[u8; 8],
         version: u32,
-        fingerprint: &[u8; 32],
+        fingerprint: impl FnOnce() -> io::Result<[u8; 32]>,
     ) -> Option<Vec<u8>> {
         let bytes = fs::read(dir.join(file_name)).ok()?;
-        decode_snapshot(&bytes, magic, version, fingerprint)
+        decode_snapshot(&bytes, magic, version, &fingerprint().ok()?)
     }
 
     /// Replace `dir/file_name`, atomically, with a snapshot of `serialized`.

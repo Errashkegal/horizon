@@ -295,25 +295,57 @@ fn fingerprint(registry: &BlockRegistry, root: &Path) -> io::Result<[u8; 32]> {
 }
 
 pub(super) fn load_in(dir: &Path, root: &Path, registry: &BlockRegistry) -> Option<BlockFacts> {
-    let fingerprint = fingerprint(registry, root).ok()?;
-    let expanded = snapshots::read(dir, FILE_NAME, MAGIC, VERSION, &fingerprint)?;
+    let expanded = snapshots::read(dir, FILE_NAME, MAGIC, VERSION, || {
+        fingerprint(registry, root)
+    })?;
     let snapshot: Snapshot = postcard::from_bytes(&expanded).ok()?;
     snapshot.restore(registry).ok()
 }
 
-pub(super) fn store_in(
+#[cfg(test)]
+fn store_in(
     dir: &Path,
     root: &Path,
     registry: &BlockRegistry,
     facts: &BlockFacts,
 ) -> io::Result<()> {
+    let snapshot = capture(registry, facts)?;
+    write(dir, &fingerprint(registry, root)?, &snapshot)
+}
+
+/// [`store_in`] with the key (a hash of the sources), the compression and the
+/// write on a thread of their own, off the start's critical path. The write
+/// is atomic: a process that ends first leaves the previous snapshot, or none.
+pub(super) fn store_in_background(
+    dir: &Path,
+    root: &Path,
+    registry: &'static BlockRegistry,
+    facts: &BlockFacts,
+) -> io::Result<()> {
+    let snapshot = capture(registry, facts)?;
+    let (dir, root) = (dir.to_owned(), root.to_owned());
+    std::thread::Builder::new()
+        .name("block-facts-snapshot".into())
+        .spawn(move || {
+            let written = fingerprint(registry, &root)
+                .and_then(|fingerprint| write(&dir, &fingerprint, &snapshot));
+            if let Err(error) = written {
+                log::debug!("block facts snapshot not written: {error}");
+            }
+        })?;
+    Ok(())
+}
+
+fn capture(registry: &BlockRegistry, facts: &BlockFacts) -> io::Result<Snapshot> {
     if facts.states.len() != registry.len() {
         return Err(invalid("block facts do not match the registry"));
     }
-    let fingerprint = fingerprint(registry, root)?;
-    let serialized = postcard::to_allocvec(&Snapshot::capture(facts))
-        .map_err(|e| invalid(&e.to_string()))?;
-    snapshots::write(dir, FILE_NAME, MAGIC, VERSION, &fingerprint, &serialized)
+    Ok(Snapshot::capture(facts))
+}
+
+fn write(dir: &Path, fingerprint: &[u8; 32], snapshot: &Snapshot) -> io::Result<()> {
+    let serialized = postcard::to_allocvec(snapshot).map_err(|e| invalid(&e.to_string()))?;
+    snapshots::write(dir, FILE_NAME, MAGIC, VERSION, fingerprint, &serialized)
 }
 
 #[cfg(test)]
