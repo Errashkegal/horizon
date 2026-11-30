@@ -9,6 +9,11 @@
 //! - a data pack: it lives in a world, not in the browser's list;
 //! - a version for another Minecraft than the one installed, and anything older than what is installed.
 //!
+//! Play doesn't wait for updates: a folder with no registry project installed fetches nothing, one
+//! updated in the last ten minutes isn't updated again, and the start's run in progress is stopped
+//! between two mods, to run again once the game exits ([`at_play`]). A session can so start a few
+//! minutes behind the registry.
+//!
 //! A content mod (`.hmod`) whose new version drops a block, item, entity, effect, menu or
 //! creative tab the installed one has waits for the player (its blocks would vanish from their
 //! worlds): the notice says which. The file an update replaces is kept in
@@ -20,9 +25,12 @@ use crate::i18n::trf;
 use horizon_platform::mod_package::index;
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 /// Where replaced files wait for the next start, and their list.
 const KEPT_DIR: &str = "mod-browser/replaced";
@@ -71,14 +79,17 @@ pub fn in_pack(home: &Path) -> bool {
     home.ends_with("home") && home.parent().is_some_and(super::pack::is_pack)
 }
 
+/// Whether `entry` is one automatic updates may move, whatever the index says.
+fn updatable(entry: &installed::Entry, ctx: &Context) -> bool {
+    entry.source == SourceId::Horizon
+        && !ctx.in_pack
+        && !crate::native_status::is_native_file(&entry.file)
+        && entry.kind != Kind::DataPack
+}
+
 /// Whether `entry` updates automatically, and to what.
 pub fn decide<'a>(index: &'a Index, entry: &installed::Entry, ctx: &Context) -> Decision<'a> {
-    let skip_native = crate::native_status::is_native_file(&entry.file);
-    if entry.source != SourceId::Horizon
-        || ctx.in_pack
-        || skip_native
-        || entry.kind == Kind::DataPack
-    {
+    if !updatable(entry, ctx) {
         return Decision::Skip;
     }
     let Some(p) = index.project(&entry.project) else {
@@ -260,31 +271,175 @@ fn keep(home: &Path, entry: &installed::Entry) -> Result<Kept, String> {
     Ok(kept)
 }
 
-/// Updates every installed registry project of game folder `home` that [`decide`] says, by the
-/// index (fetched at most every ten minutes); None when updates are disabled or it can't be read.
-/// An interrupted update is recovered first, even when updates are disabled or offline.
-pub fn run(
+/// The start's run and Play's never touch a folder at once.
+static ONE: Mutex<()> = Mutex::new(());
+/// The game folder a run is updating now.
+static RUNNING: Mutex<Option<PathBuf>> = Mutex::new(None);
+/// The batch of runs in progress ([`Batch`]): Play stops it ([`at_play`]).
+static BATCH: Mutex<Option<Arc<AtomicBool>>> = Mutex::new(None);
+/// When a run last went through each game folder.
+static FINISHED: Mutex<BTreeMap<PathBuf, Instant>> = Mutex::new(BTreeMap::new());
+
+/// Runs over several game folders, as the launcher's start makes: Play stops it between two
+/// mods ([`at_play`]).
+pub struct Batch(Arc<AtomicBool>);
+
+impl Batch {
+    pub fn start() -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        *BATCH.lock().unwrap_or_else(|e| e.into_inner()) = Some(stop.clone());
+        Self(stop)
+    }
+
+    /// What its runs check between two mods.
+    pub fn stop(&self) -> &AtomicBool {
+        &self.0
+    }
+}
+
+impl Drop for Batch {
+    fn drop(&mut self) {
+        let mut current = BATCH.lock().unwrap_or_else(|e| e.into_inner());
+        if current.as_ref().is_some_and(|c| Arc::ptr_eq(c, &self.0)) {
+            *current = None;
+        }
+    }
+}
+
+/// What a Play does about registry updates of game folder `home` before its game starts. A batch
+/// in progress is stopped (it finishes only the mod it is on, and Play waits for that one only
+/// when it is in `home`): the game starts with what is installed, and the caller runs the
+/// updates again once it exits (true). Else a folder a run went through in the last ten minutes
+/// is left as it is; else its run happens now.
+pub fn at_play(
     home: &Path,
     ctx: &Context,
     enabled: bool,
     progress: &dyn Fn(&str, f32),
+) -> (Option<Report>, bool) {
+    at_play_with(home, ctx, enabled, &super::index, progress)
+}
+
+/// The index for a run: [`super::index`], or a test's.
+type IndexSource<'a> = &'a dyn Fn() -> Result<Arc<Index>, String>;
+
+fn at_play_with(
+    home: &Path,
+    ctx: &Context,
+    enabled: bool,
+    index: IndexSource<'_>,
+    progress: &dyn Fn(&str, f32),
+) -> (Option<Report>, bool) {
+    let stopped = BATCH.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some(stop) = stopped {
+        stop.store(true, Ordering::Relaxed);
+        let here = RUNNING.lock().unwrap_or_else(|e| e.into_inner()).as_deref() == Some(home);
+        if here {
+            drop(ONE.lock().unwrap_or_else(|e| e.into_inner()));
+        }
+        return (None, true);
+    }
+    if went_through_lately(home) {
+        return (None, false);
+    }
+    let no_stop = AtomicBool::new(false);
+    (
+        run_from(home, ctx, enabled, &no_stop, index, progress),
+        false,
+    )
+}
+
+fn went_through_lately(home: &Path) -> bool {
+    FINISHED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(home)
+        .is_some_and(|at| at.elapsed() < super::FRESH)
+}
+
+fn went_through(home: &Path) {
+    FINISHED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(home.to_path_buf(), Instant::now());
+}
+
+/// Updates every installed registry project of game folder `home` that [`decide`] says, by the
+/// index (fetched at most every ten minutes); None when updates are disabled, nothing installed
+/// can update (the index isn't fetched then), `stop` was set before it began, or the index can't
+/// be read. An interrupted update is recovered first, even when updates are disabled or offline.
+/// `stop` ends it between two mods.
+pub fn run(
+    home: &Path,
+    ctx: &Context,
+    enabled: bool,
+    stop: &AtomicBool,
+    progress: &dyn Fn(&str, f32),
 ) -> Option<Report> {
-    // The start's run and Play's never touch a folder at once.
-    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    run_from(home, ctx, enabled, stop, &super::index, progress)
+}
+
+fn run_from(
+    home: &Path,
+    ctx: &Context,
+    enabled: bool,
+    stop: &AtomicBool,
+    index: IndexSource<'_>,
+    progress: &dyn Fn(&str, f32),
+) -> Option<Report> {
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    if stop.load(Ordering::Relaxed) {
+        return None;
+    }
+    *RUNNING.lock().unwrap_or_else(|e| e.into_inner()) = Some(home.to_path_buf());
+    let report = run_locked(home, ctx, enabled, stop, index, progress);
+    *RUNNING.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    report
+}
+
+fn run_locked(
+    home: &Path,
+    ctx: &Context,
+    enabled: bool,
+    stop: &AtomicBool,
+    index: IndexSource<'_>,
+    progress: &dyn Fn(&str, f32),
+) -> Option<Report> {
     recover(home);
     if !enabled {
         return None;
     }
-    let index = super::index().ok()?;
-    Some(run_with(&index, super::local(), home, ctx, progress))
+    let entries = installed::Installed::load(home).entries;
+    if !entries.iter().any(|e| updatable(e, ctx)) {
+        went_through(home);
+        return None;
+    }
+    let index = index().ok()?;
+    let report = run_until(&index, super::local(), home, ctx, stop, progress);
+    if !stop.load(Ordering::Relaxed) {
+        went_through(home);
+    }
+    Some(report)
 }
 
+#[cfg(test)]
 pub(super) fn run_with(
     index: &Index,
     local: bool,
     home: &Path,
     ctx: &Context,
+    progress: &dyn Fn(&str, f32),
+) -> Report {
+    run_until(index, local, home, ctx, &AtomicBool::new(false), progress)
+}
+
+/// [`run_with`], ending between two mods once `stop` is set.
+fn run_until(
+    index: &Index,
+    local: bool,
+    home: &Path,
+    ctx: &Context,
+    stop: &AtomicBool,
     progress: &dyn Fn(&str, f32),
 ) -> Report {
     let _game = crate::game_shader_api::for_home(home);
@@ -305,6 +460,9 @@ pub(super) fn run_with(
         .collect();
     let mut report = Report::default();
     for entry in installed::Installed::load(home).entries {
+        if stop.load(Ordering::Relaxed) {
+            break;
+        }
         if pending.contains(&entry.project) {
             continue;
         }

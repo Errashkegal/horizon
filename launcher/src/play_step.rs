@@ -3,12 +3,55 @@
 //! jars can take minutes on a modded instance, and the window said only "Starting".
 use horizon_launcher::backend::{self, Msg};
 use std::sync::mpsc::Sender;
+use std::sync::OnceLock;
+use std::time::Instant;
 
 /// Says the start's step: a line on stderr, so a terminal run shows where Play stops (#12179),
 /// and `shown` to the window's label and Console.
 pub(crate) fn say(tx: &Sender<Msg>, stderr: &str, shown: String) {
     backend::play_step(stderr);
     let _ = tx.send(Msg::PlayStep(shown));
+}
+
+/// A start's steps, timed: each [`Steps::say`] ends the step before it and sends its time
+/// ([`Msg::PlayTime`]), which the window records as `launcher.play.<name>_ms`.
+pub(crate) struct Steps<'a> {
+    tx: &'a Sender<Msg>,
+    on: Option<(&'static str, Instant)>,
+}
+
+impl<'a> Steps<'a> {
+    pub(crate) fn new(tx: &'a Sender<Msg>) -> Self {
+        Self { tx, on: None }
+    }
+
+    /// Starts step `name`, said as [`say`] says it.
+    pub(crate) fn say(&mut self, name: &'static str, stderr: &str, shown: String) {
+        self.end();
+        say(self.tx, stderr, shown);
+        self.on = Some((name, Instant::now()));
+    }
+
+    /// Ends the step in progress, if any, and sends its time.
+    pub(crate) fn end(&mut self) {
+        if let Some((name, began)) = self.on.take() {
+            let _ = self.tx.send(Msg::PlayTime(name, began.elapsed()));
+        }
+    }
+}
+
+/// What wakes the window's message loop at once rather than at its next tick.
+pub(crate) fn waker() -> &'static tokio::sync::Notify {
+    static WAKE: OnceLock<tokio::sync::Notify> = OnceLock::new();
+    WAKE.get_or_init(tokio::sync::Notify::new)
+}
+
+/// Sends `message` and wakes the window to read it: for what a start waits on (its end, a
+/// consent), which the window's 80 ms tick would otherwise delay.
+pub(crate) fn send_now(tx: &Sender<Msg>, message: Msg) -> bool {
+    let sent = tx.send(message).is_ok();
+    waker().notify_one();
+    sent
 }
 
 /// The step the start in progress said last.
@@ -43,8 +86,8 @@ mod tests {
     use super::*;
 
     /// The steps a start's thread says reach the window in their order, each shown as it arrives
-    /// and kept for the Console, and the step clears when the start ends; one said after the end
-    /// is dropped.
+    /// and kept for the Console, each timed once it ends, and the step clears when the start
+    /// ends; one said after the end is dropped.
     #[test]
     fn steps_reach_the_window_in_order_and_clear_when_the_start_ends() {
         let (tx, rx) = std::sync::mpsc::channel();
@@ -53,14 +96,21 @@ mod tests {
             "Reading the sign-in…",
             "Preparing Java jars…",
         ];
+        let names = ["assets", "sign_in", "jars"];
         std::thread::spawn(move || {
-            for step in steps {
-                say(&tx, "a step", step.to_owned());
+            let mut timed = Steps::new(&tx);
+            for (name, step) in names.into_iter().zip(steps) {
+                timed.say(name, "a step", step.to_owned());
             }
-            let _ = tx.send(Msg::JarClient {
-                run: None,
-                prepared: Box::new(Err("refused".into())),
-            });
+            timed.end();
+            send_now(
+                &tx,
+                Msg::JarClient {
+                    run: None,
+                    prepared: Box::new(Err("refused".into())),
+                    found: Box::default(),
+                },
+            );
             say(&tx, "late", "Too late…".to_owned());
         })
         .join()
@@ -68,8 +118,13 @@ mod tests {
 
         let mut step = PlayStep::default();
         let (mut starting, mut shown, mut console) = (true, Vec::new(), Vec::new());
+        let mut times = Vec::new();
         for message in rx.try_iter() {
             match message {
+                Msg::PlayTime(name, _) => {
+                    times.push(name);
+                    continue;
+                }
                 Msg::PlayStep(said) => console.extend(step.said(starting, said)),
                 Msg::JarClient { .. } => starting = false,
                 _ => panic!("another message"),
@@ -78,6 +133,7 @@ mod tests {
             shown.push(step.now().map(str::to_owned));
         }
         assert_eq!(console, steps);
+        assert_eq!(times, names, "every step timed once, in order");
         let some = |s: &str| Some(s.to_owned());
         assert_eq!(
             shown,

@@ -126,21 +126,30 @@ fn prepare_with(
     mut download: impl FnMut(&str, &JarRef, &Path) -> Result<(), String>,
 ) -> Result<(), PrepareError> {
     let cache = home.join("jars");
+    let mut hashes = Hashes::load(&cache);
     let mut missing = Vec::new();
     for requirement in jars {
         let jar = &requirement.jar;
         let path = jar.cache_path(&cache);
         match fs::File::open(&path) {
             Ok(file) => {
-                let hash =
-                    fetch::hash_reader::<sha2::Sha512>(file, io::sink()).map_err(|source| {
-                        PrepareError::Io {
-                            path: path.clone(),
-                            source,
-                        }
-                    })?;
-                let actual = format!("{hash:x}");
+                let stamp = Stamp::of(&file);
+                let actual = match hashes.known(&path, stamp) {
+                    Some(known) => known.to_owned(),
+                    None => {
+                        let hash = fetch::hash_reader::<sha2::Sha512>(file, io::sink()).map_err(
+                            |source| PrepareError::Io {
+                                path: path.clone(),
+                                source,
+                            },
+                        )?;
+                        let actual = format!("{hash:x}");
+                        hashes.remember(&path, stamp, &actual);
+                        actual
+                    }
+                };
                 if actual != jar.sha512() {
+                    hashes.save(&cache);
                     return Err(PrepareError::HashMismatch {
                         path,
                         expected: jar.sha512().into(),
@@ -153,6 +162,7 @@ fn prepare_with(
         }
     }
     if missing.is_empty() {
+        hashes.save(&cache);
         return Ok(());
     }
     let missing_entries = || {
@@ -199,13 +209,100 @@ fn prepare_with(
     })?;
     for (jar, url) in missing_refs.into_iter().zip(urls) {
         let path = jar.cache_path(&cache);
-        download(url, jar, &path).map_err(|reason| PrepareError::Download {
+        let downloaded = download(url, jar, &path).map_err(|reason| PrepareError::Download {
             jar: Box::new(jar.clone()),
-            path,
+            path: path.clone(),
             reason,
-        })?;
+        });
+        if let Err(error) = downloaded {
+            hashes.save(&cache);
+            return Err(error);
+        }
+        // The download checked its SHA-512 as it wrote it.
+        if let Ok(file) = fs::File::open(&path) {
+            hashes.remember(&path, Stamp::of(&file), jar.sha512());
+        }
     }
+    hashes.save(&cache);
     Ok(())
+}
+
+/// What the cache remembers of a jar it hashed: its size and modification time then. The same
+/// size and time are taken to mean the same bytes, as build tools take them; any change is
+/// hashed again.
+#[derive(Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+struct Stamp {
+    size: u64,
+    /// Nanoseconds since the Unix epoch.
+    modified: u128,
+}
+
+impl Stamp {
+    fn of(file: &fs::File) -> Option<Self> {
+        let meta = file.metadata().ok()?;
+        let modified = meta.modified().ok()?;
+        let modified = modified.duration_since(std::time::UNIX_EPOCH).ok()?;
+        Some(Self {
+            size: meta.len(),
+            modified: modified.as_nanos(),
+        })
+    }
+}
+
+/// The SHA-512 of each cached jar, by file name, with the [`Stamp`] it had when hashed: Play
+/// hashes a jar once, not on every start (hundreds of megabytes on a modded instance).
+/// `jars/.hashes.json`, beside the jars; a missing or unreadable list only means hashing again.
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+struct Hashes {
+    jars: BTreeMap<String, (Stamp, String)>,
+    #[serde(skip)]
+    changed: bool,
+}
+
+/// The list's name in the jar cache: Storage doesn't count it as an unused jar.
+pub(crate) const HASHES: &str = ".hashes.json";
+
+impl Hashes {
+    fn load(cache: &Path) -> Self {
+        fs::read(cache.join(HASHES))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default()
+    }
+
+    fn name(path: &Path) -> Option<String> {
+        path.file_name()?.to_str().map(str::to_owned)
+    }
+
+    /// The SHA-512 remembered for `path`, if it still has the `stamp` it was hashed with.
+    fn known(&self, path: &Path, stamp: Option<Stamp>) -> Option<&str> {
+        let (kept, hash) = self.jars.get(&Self::name(path)?)?;
+        (Some(*kept) == stamp).then_some(hash.as_str())
+    }
+
+    fn remember(&mut self, path: &Path, stamp: Option<Stamp>, sha512: &str) {
+        if let (Some(name), Some(stamp)) = (Self::name(path), stamp) {
+            self.jars.insert(name, (stamp, sha512.to_owned()));
+            self.changed = true;
+        }
+    }
+
+    /// Writes the list when it changed: a new file renamed over the old one.
+    fn save(&self, cache: &Path) {
+        if !self.changed || fs::create_dir_all(cache).is_err() {
+            return;
+        }
+        let Ok(text) = serde_json::to_vec(self) else {
+            return;
+        };
+        let part = cache.join(format!("{HASHES}.{}.part", std::process::id()));
+        if fs::write(&part, text)
+            .and_then(|()| fs::rename(&part, cache.join(HASHES)))
+            .is_err()
+        {
+            let _ = fs::remove_file(&part);
+        }
+    }
 }
 
 #[cfg(test)]

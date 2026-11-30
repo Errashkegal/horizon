@@ -104,7 +104,8 @@ pub fn github_stars(id: &str) -> Option<u64> {
 }
 
 /// The index: the one fetched in the last ten minutes, else fetched again (and kept in the game
-/// folder), else the copy kept last time.
+/// folder; one the registry says is unchanged since it was kept is read from there), else the
+/// copy kept last time.
 pub fn index() -> Result<Arc<Index>, String> {
     if let Some((at, index)) = LOADED.lock().unwrap().as_ref() {
         if at.elapsed() < FRESH {
@@ -112,14 +113,13 @@ pub fn index() -> Result<Arc<Index>, String> {
         }
     }
     let cache = crate::backend::game_home().join(CACHE);
-    let index = match fetch_index() {
-        Ok((index, text)) => {
-            if let Some(dir) = cache.parent() {
-                let _ = fs::create_dir_all(dir);
-            }
-            let _ = fs::write(&cache, text);
-            index
-        }
+    let at = location();
+    let fetched = match at.starts_with("https://") {
+        true => fetch_remote(&at, &cache),
+        false => fetch_local(&at, &cache),
+    };
+    let index = match fetched {
+        Ok(index) => index,
         Err(e) => {
             let kept = fs::read_to_string(&cache).map_err(|_| e.clone())?;
             match local() {
@@ -134,29 +134,78 @@ pub fn index() -> Result<Arc<Index>, String> {
     Ok(index)
 }
 
-fn fetch_index() -> Result<(Index, String), String> {
+/// Where the registry's ETag of the copy kept at `cache` is kept, beside it.
+fn etag_path(cache: &Path) -> PathBuf {
+    let mut path = cache.as_os_str().to_owned();
+    path.push(".etag");
+    PathBuf::from(path)
+}
+
+/// A test registry's index from its file, kept at `cache` like a fetched one.
+fn fetch_local(at: &str, cache: &Path) -> Result<Index, String> {
+    let text = fs::read_to_string(at).map_err(|e| format!("{at}: {e}"))?;
+    let index = Index::parse_local(&text)?;
+    keep(cache, &text, None);
+    Ok(index)
+}
+
+/// The registry's index at `url`, asked only for a change since the copy kept at `cache` when
+/// its ETag is kept: on "not modified" (304) the kept copy is read instead of the whole index.
+fn fetch_remote(url: &str, cache: &Path) -> Result<Index, String> {
     use std::io::Read;
-    let at = location();
-    let text = if at.starts_with("https://") {
-        let response = download::agent(&at).get(&at).call().map_err(|e| match e {
-            ureq::Error::Status(code, _) => format!("The mod registry answered {code}."),
-            ureq::Error::Transport(t) => format!("The mod registry can't be reached: {t}"),
-        })?;
-        let mut text = String::new();
-        response
-            .into_reader()
-            .take(MAX_INDEX)
-            .read_to_string(&mut text)
-            .map_err(|e| e.to_string())?;
-        text
-    } else {
-        fs::read_to_string(&at).map_err(|e| format!("{at}: {e}"))?
-    };
-    let index = match local() {
-        true => Index::parse_local(&text)?,
-        false => Index::parse(&text)?,
-    };
-    Ok((index, text))
+    let etag_file = etag_path(cache);
+    let etag = cache
+        .is_file()
+        .then(|| fs::read_to_string(&etag_file).ok())
+        .flatten()
+        .map(|t| t.trim().to_owned())
+        .filter(|t| !t.is_empty() && t.is_ascii());
+    let mut request = download::agent(url).get(url);
+    if let Some(etag) = &etag {
+        request = request.set("If-None-Match", etag);
+    }
+    let response = request.call().map_err(|e| match e {
+        ureq::Error::Status(code, _) => format!("The mod registry answered {code}."),
+        ureq::Error::Transport(t) => format!("The mod registry can't be reached: {t}"),
+    })?;
+    if response.status() == 304 && etag.is_some() {
+        let kept = fs::read_to_string(cache)
+            .map_err(|e| e.to_string())
+            .and_then(|kept| Index::parse(&kept));
+        return match kept {
+            Ok(index) => Ok(index),
+            // The kept copy can't be read after all: the whole index, once.
+            Err(_) => {
+                let _ = fs::remove_file(&etag_file);
+                fetch_remote(url, cache)
+            }
+        };
+    }
+    let new_etag = response.header("ETag").map(str::to_owned);
+    let mut text = String::new();
+    response
+        .into_reader()
+        .take(MAX_INDEX)
+        .read_to_string(&mut text)
+        .map_err(|e| e.to_string())?;
+    let index = Index::parse(&text)?;
+    keep(cache, &text, new_etag.as_deref());
+    Ok(index)
+}
+
+/// Keeps the index's `text` at `cache`, with its ETag beside it when the registry gave one.
+fn keep(cache: &Path, text: &str, etag: Option<&str>) {
+    let etag_file = etag_path(cache);
+    // No ETag that could outlive the copy it names.
+    let _ = fs::remove_file(&etag_file);
+    if let Some(dir) = cache.parent() {
+        let _ = fs::create_dir_all(dir);
+    }
+    if fs::write(cache, text).is_ok() {
+        if let Some(etag) = etag {
+            let _ = fs::write(&etag_file, etag);
+        }
+    }
 }
 
 /// A project's ratings: 1 to 5 stars, their mean and how many.

@@ -583,35 +583,52 @@ impl Launcher {
         // A little earlier than the spawn: file times can be coarse.
         self.client_started =
             Some(std::time::SystemTime::now() - std::time::Duration::from_secs(2));
-        // What the resources lack (built-in packs, panorama, sounds) and the session (a network
-        // round trip when the token needs renewing) come first; `drain` starts the game when the
-        // session arrives.
+        // What the resources lack (built-in packs, panorama, sounds), the registry's updates,
+        // the session (a network round trip when the token needs renewing), the instance's
+        // profile and its Java jars, all on one thread with what Play needs from the window
+        // taken now; `drain` starts the game when that thread ends.
         self.starting_client = Some(tag.clone());
         self.client_build = Some(tag.clone());
         self.starting_instance = instance_id.clone();
         self.play_pressed = Some(Instant::now());
         let tx = self.tx.clone();
-        let auto = self
+        let selected = self
             .instances
             .list
             .iter()
             .find(|i| Some(&i.id) == instance_id.as_ref())
-            .filter(|_| self.starting_pack.is_none())
-            .map(|i| mods_page::AutoTarget {
-                instance: i.clone(),
-            });
+            .filter(|_| self.starting_pack.is_none());
+        let auto = selected.map(|i| mods_page::AutoTarget {
+            instance: i.clone(),
+        });
+        // A pack's start runs no pre-launch command of the player's.
+        let launch = selected.map(|i| i.launch.clone()).unwrap_or_default();
+        let stop = self.pre_launch_stop_for(&launch);
+        let plan = developer_play::Plan {
+            tag: tag.clone(),
+            instance_id,
+            pack: self.starting_pack.clone(),
+            joining: self.joining.clone(),
+            quick_play: self.quick_play.clone(),
+        };
         let mods_tx = self.mods.tx.clone();
         let auto_enabled = self.settings.auto_updates_mods();
         std::thread::spawn(move || {
-            // One step at a time, on stderr and in the window.
-            let say = |stderr: &str, shown: &str| play_step::say(&tx, stderr, shown.into());
-            say(
+            // One step at a time, on stderr and in the window, each timed.
+            let mut steps = play_step::Steps::new(&tx);
+            let mut found = horizon_launcher::backend::PlayFound::default();
+            steps.say(
+                "assets",
                 "checking the game's assets",
-                tr("Checking the game's assets…"),
+                tr("Checking the game's assets…").into(),
             );
             backend::complete_assets(&tag);
             if let Some(auto) = auto {
-                say("updating registry mods", tr("Updating registry mods…"));
+                steps.say(
+                    "registry",
+                    "updating registry mods",
+                    tr("Updating registry mods…").into(),
+                );
                 // The project downloading now, once per project.
                 let last = std::cell::RefCell::new(String::new());
                 let progress = |project: &str| {
@@ -622,19 +639,47 @@ impl Launcher {
                         play_step::say(&tx, &format!("updating {project}"), shown);
                     }
                 };
-                let lines = mods_page::auto_update(&[auto], auto_enabled, &progress);
+                let (lines, after_exit) =
+                    mods_page::auto_update_at_play(&auto, auto_enabled, &progress);
+                found.registry_after_exit = after_exit;
                 if !lines.is_empty() {
                     let _ = mods_tx.send(mods_page::Event::AutoUpdated(lines));
                 }
             }
-            say("reading the sign-in", tr("Reading the sign-in…"));
+            steps.say(
+                "sign_in",
+                "reading the sign-in",
+                tr("Reading the sign-in…").into(),
+            );
             let session = if horizon_launcher::developer_offline::enabled(&tag) {
                 Ok(None)
             } else {
                 account::session_for_game(&backend::game_home()).map(Some)
             };
-            say("starting the game", tr("Starting the game…"));
-            let _ = tx.send(Msg::Session(session));
+            let prepared = developer_play::command(plan, session, &mut found).and_then(|ready| {
+                let developer_play::Ready {
+                    cmd,
+                    launch,
+                    profile,
+                    run,
+                } = ready;
+                let prepared = jar_launch::prepare(cmd, profile, &launch, &stop, &tx, &mut steps);
+                prepared.map(|cmd| (cmd, run))
+            });
+            steps.end();
+            let (run, prepared) = match prepared {
+                Ok((cmd, run)) => (run, Ok(cmd)),
+                Err(e) => (None, Err(e)),
+            };
+            found.sent = Instant::now();
+            play_step::send_now(
+                &tx,
+                Msg::JarClient {
+                    run,
+                    prepared: Box::new(prepared),
+                    found: Box::new(found),
+                },
+            );
         });
     }
 
@@ -666,6 +711,7 @@ impl Launcher {
 
     /// Only workers read the keychain or contact authentication services. Cached public status
     /// keeps drawing independent of keychain prompts, network timeouts and refresh operations.
+    /// `renew_due`: renew a token with less than [`account::RENEW_AHEAD`] left, ahead of Play.
     pub(crate) fn load_auth_statuses(&mut self, renew_due: bool) {
         self.auth_checked = Some(Instant::now());
         for account in self.accounts.accounts.clone() {
@@ -685,7 +731,8 @@ impl Launcher {
                 let store = account::store();
                 let mut status =
                     account::session::status_with_progress(store, &account.uuid, &progress);
-                if renew_due && status.state == account::session::State::NeedsRefresh {
+                if renew_due && account::session::renew_ahead(&status, account::session::now_secs())
+                {
                     if let Ok(renewed) =
                         account::session::refresh_with_progress(&account.uuid, &progress)
                     {
@@ -694,6 +741,45 @@ impl Launcher {
                 }
                 let _ = tx.send(Msg::AccountStatus(account.uuid, generation, status));
             });
+        }
+    }
+
+    /// Asks the services again whether `uuid` owns the game, after a Play that started on its kept
+    /// answer: the game runs meanwhile, and a "no" blocks only the next Play.
+    pub(crate) fn recheck_ownership(&mut self, uuid: String) {
+        let Some(generation) = self.begin_auth_job(&uuid) else {
+            return;
+        };
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let progress = |phase| {
+                let _ = tx.send(Msg::AccountProgress(uuid.clone(), generation, phase));
+            };
+            let status = account::session::recheck_with_progress(&uuid, &progress)
+                .unwrap_or_else(|_| account::session::status(account::store(), &uuid));
+            let _ = tx.send(Msg::AccountStatus(uuid, generation, status));
+        });
+    }
+
+    /// Renews tokens ahead of Play: every few minutes when a token kept in the last statuses is
+    /// due ([`account::session::renew_ahead`]), and at once after the computer slept (the
+    /// message loop's wall clock jumped), when tokens may have run out meanwhile.
+    pub(crate) fn renew_ahead_of_play(&mut self) {
+        let wall = std::time::SystemTime::now();
+        let slept = woke_from_sleep(self.drained_at, wall);
+        self.drained_at = wall;
+        let periodic = self
+            .renew_checked
+            .is_none_or(|at| at.elapsed() >= RENEW_CHECK_EVERY);
+        if !slept && !periodic {
+            return;
+        }
+        self.renew_checked = Some(Instant::now());
+        let now = account::session::now_secs();
+        let due =
+            (self.auth_status.values()).any(|status| account::session::renew_ahead(status, now));
+        if slept || due {
+            self.load_auth_statuses(true);
         }
     }
 
@@ -773,6 +859,16 @@ impl Launcher {
         })
         .detach();
     }
+}
+
+/// How often the window looks whether a token is due for its renewal ahead of Play.
+const RENEW_CHECK_EVERY: Duration = Duration::from_secs(5 * 60);
+
+/// Whether the message loop, which runs every 80 ms, found the wall clock this far ahead of its
+/// last run: the computer slept (the monotonic clock stands still meanwhile on Linux and macOS).
+fn woke_from_sleep(last: std::time::SystemTime, now: std::time::SystemTime) -> bool {
+    now.duration_since(last)
+        .is_ok_and(|gap| gap > Duration::from_secs(60))
 }
 
 fn clear_install_error_for(error: &mut Option<(String, String)>, tag: &str) {

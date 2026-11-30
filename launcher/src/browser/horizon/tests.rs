@@ -1529,3 +1529,60 @@ fn an_old_native_path_that_is_not_a_file_is_left_alone() {
     assert!(!home.join("horizon-mods/coords_hud.hmod").exists());
     fs::remove_dir_all(&home).unwrap();
 }
+
+/// The index is asked for again with the ETag of the copy kept: the registry's "not modified"
+/// (304) reads that copy, and the whole index is downloaded only when it changed.
+#[test]
+fn an_unchanged_index_is_read_from_the_kept_copy() {
+    use std::io::{BufRead, BufReader, Write};
+    let text = fs::read_to_string(fixtures().join("index-v1.json")).unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/index.json", listener.local_addr().unwrap());
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let log = asked.clone();
+    let served = text.clone();
+    std::thread::spawn(move || {
+        let text = served;
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut matched = None;
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 || line.trim().is_empty() {
+                    break;
+                }
+                if let Some((k, v)) = line.split_once(':') {
+                    if k.eq_ignore_ascii_case("if-none-match") {
+                        matched = Some(v.trim().to_owned());
+                    }
+                }
+            }
+            let unchanged = matched.as_deref() == Some("\"v1\"");
+            log.lock().unwrap().push(matched);
+            let _ = match unchanged {
+                true => write!(
+                    stream,
+                    "HTTP/1.1 304 Not Modified\r\nETag: \"v1\"\r\nConnection: close\r\n\r\n"
+                ),
+                false => write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nETag: \"v1\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
+                    text.len()
+                ),
+            };
+        }
+    });
+    let dir = scratch("index-etag");
+    let cache = dir.join(CACHE);
+    let first = fetch_remote(&url, &cache).unwrap();
+    assert_eq!(fs::read_to_string(&cache).unwrap(), text);
+    let again = fetch_remote(&url, &cache).unwrap();
+    assert_eq!(again.projects.len(), first.projects.len());
+    assert_eq!(
+        *asked.lock().unwrap(),
+        [None, Some("\"v1\"".to_owned())],
+        "the second asks only for a change, and reads the kept copy"
+    );
+    fs::remove_dir_all(&dir).unwrap();
+}
