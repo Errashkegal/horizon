@@ -142,7 +142,8 @@ pub fn parse_change(
 pub(crate) fn range(section: &str, field: &str) -> Option<std::ops::RangeInclusive<i64>> {
     match (section, field) {
         ("server", "view_distance" | "simulation_distance") => Some(2..=32),
-        ("server", "max_view_distance") => Some(0..=32),
+        // Horizon's own far ring has no vanilla bound: the server owner picks it (the game reads an int).
+        ("server", "max_view_distance") => Some(0..=i64::from(i32::MAX)),
         ("server", "max_viewed_loaded_chunks" | "max_viewed_ticking_chunks") => Some(0..=65536),
         (
             "server",
@@ -362,8 +363,14 @@ mod tests {
                 toml::Value::Integer(0)
             )
         );
+        // The far ring has no 32-chunk cap, unlike vanilla's view distance.
+        assert_eq!(
+            parse_change(&t, "server.max_view_distance=96").unwrap().2,
+            toml::Value::Integer(96)
+        );
         for (bad, says) in [
             ("server.view_distance=40", "use 2 to 32"),
+            ("server.max_view_distance=-1", "use 0 to"),
             ("server.max_players=many", "is a number"),
             ("server.online_mode=maybe", "use true or false"),
             ("server.colour=red", "is not a setting"),
