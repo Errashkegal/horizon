@@ -197,8 +197,7 @@ impl Snapshot {
             .iter()
             .map(|chain| chain.iter().map(|&id| string(id)).collect())
             .collect::<io::Result<Vec<Arc<[Arc<str>]>>>>()?;
-        let shapes: Vec<Arc<[[f64; 6]]>> =
-            self.shapes.into_iter().map(Arc::from).collect();
+        let shapes: Vec<Arc<[[f64; 6]]>> = self.shapes.into_iter().map(Arc::from).collect();
         let shape = |id: u32| {
             shapes
                 .get(id as usize)

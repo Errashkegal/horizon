@@ -69,7 +69,11 @@ fn snapshot_restores_the_loaded_facts_and_misses_on_changed_sources() {
     assert_eq!((water.fluid, water.fluid_level), (Fluid::Water, 5));
     assert!(restored.get(BlockStateId(4)).waterlogged);
     assert!(fs::read_dir(&root).unwrap().all(|entry| {
-        !entry.unwrap().file_name().to_string_lossy().ends_with(".bin")
+        !entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .ends_with(".bin")
     }));
 
     // A changed source is another key: the loader runs again.

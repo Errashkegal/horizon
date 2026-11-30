@@ -358,13 +358,9 @@ pub(super) fn gameplay_tables(
             let behaviour_json: serde_json::Value =
                 horizon_world::json_file::read(&root.join("block-behaviours.json"))
                     .map_err(|e| e.to_string())?;
-            let (facts, gameplay_projection) = BlockFacts::load_with_projection(
-                root,
-                assets.registry,
-                &behaviour_json,
-                parallel,
-            )
-            .map_err(|e| e.to_string())?;
+            let (facts, gameplay_projection) =
+                BlockFacts::load_with_projection(root, assets.registry, &behaviour_json, parallel)
+                    .map_err(|e| e.to_string())?;
             facts.store_snapshot(root, assets.registry);
             (facts, Some((behaviour_json, gameplay_projection)))
         }

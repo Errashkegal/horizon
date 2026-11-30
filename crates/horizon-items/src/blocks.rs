@@ -315,7 +315,11 @@ impl BlockFacts {
     /// when one matches this build, the block sources under `root` and
     /// `registry`; `None` otherwise, and the caller loads them from the sources.
     pub fn load_snapshot(root: &Path, registry: &BlockRegistry) -> Option<Self> {
-        snapshot::load_in(horizon_world::level::data::snapshots::dir()?, root, registry)
+        snapshot::load_in(
+            horizon_world::level::data::snapshots::dir()?,
+            root,
+            registry,
+        )
     }
 
     /// Keep these facts, loaded from `root` and `registry`, for
