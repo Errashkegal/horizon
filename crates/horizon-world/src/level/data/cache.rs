@@ -158,10 +158,25 @@ fn hash_build(hasher: &mut Sha256) {
 }
 
 fn fingerprint(registry: &BlockRegistry, root: &Path) -> io::Result<[u8; 32]> {
+    keyed_fingerprint(b"horizon resolved behaviours 2", &[], registry, root)
+}
+
+/// A snapshot key over `label`, this build ([`hash_build`]), `extra_build`
+/// (the code of a crate above this one that resolves its own snapshot), the
+/// block-table sources ([`sources_digest`]) and `registry`.
+fn keyed_fingerprint(
+    label: &[u8],
+    extra_build: &[&str],
+    registry: &BlockRegistry,
+    root: &Path,
+) -> io::Result<[u8; 32]> {
     let mut hasher = Sha256::new();
-    hasher.update(b"horizon resolved behaviours 2");
+    hasher.update(label);
     // The build that resolved the tables.
     hash_build(&mut hasher);
+    for extra in extra_build {
+        hash_str(&mut hasher, extra);
+    }
     hasher.update(sources_digest(root)?);
     // The registry argument may be modified independently of facts.json.
     hasher.update((registry.len() as u64).to_le_bytes());
@@ -934,6 +949,58 @@ fn write_registry(
         &fingerprint,
         &serialized,
     )
+}
+
+/// Snapshots that crates above this one keep of their own tables resolved
+/// from the same block sources (`horizon-items`' block facts), in the same
+/// folder, with the same format, key and checks as the behaviour snapshot.
+/// Every miss, mismatch or error is `None` (or a skipped write): the caller
+/// then uses its source loader.
+pub mod shared {
+    use super::*;
+
+    /// The cache folder ([`super::set_dir`]), if one was set. Without it the
+    /// caller uses its source loader and stores nothing.
+    pub fn dir() -> Option<&'static Path> {
+        DIR.get().map(PathBuf::as_path)
+    }
+
+    /// The key of a snapshot resolved from `registry` and the block sources
+    /// under `root` by code hashed as `build` (the caller's own build hash; this
+    /// crate's is always included). `label` names the table and its layout.
+    pub fn fingerprint(
+        label: &str,
+        build: &[&str],
+        registry: &BlockRegistry,
+        root: &Path,
+    ) -> io::Result<[u8; 32]> {
+        keyed_fingerprint(label.as_bytes(), build, registry, root)
+    }
+
+    /// The decompressed payload of `dir/file_name` when it is a
+    /// `magic`/`version` snapshot made for `fingerprint`.
+    pub fn read(
+        dir: &Path,
+        file_name: &str,
+        magic: &[u8; 8],
+        version: u32,
+        fingerprint: &[u8; 32],
+    ) -> Option<Vec<u8>> {
+        let bytes = fs::read(dir.join(file_name)).ok()?;
+        decode_snapshot(&bytes, magic, version, fingerprint)
+    }
+
+    /// Replace `dir/file_name`, atomically, with a snapshot of `serialized`.
+    pub fn write(
+        dir: &Path,
+        file_name: &str,
+        magic: &[u8; 8],
+        version: u32,
+        fingerprint: &[u8; 32],
+        serialized: &[u8],
+    ) -> io::Result<()> {
+        write_snapshot(dir, file_name, magic, version, fingerprint, serialized)
+    }
 }
 
 #[cfg(test)]
