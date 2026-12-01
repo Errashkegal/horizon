@@ -194,25 +194,27 @@ mod autosave_retry_tests {
     #[test]
     #[ignore = "daily"]
     fn an_autosave_that_finds_a_pass_lifted_is_tried_again_and_ends_no_tick() {
-        with_guests(|game| {
-            // This thread's passes are counted apart from the other tests' of the process.
-            let owner = PassOwner::default();
-            let _scope = owner.scope();
-            let lease = PassLease::enter();
-            game.ticks_until_autosave = 1;
-            game.tick_server(false)
-                .expect("an autosave that failed ended the server's tick");
-            assert_eq!(game.autosave_failures, 1);
-            assert_eq!(game.ticks_until_autosave, i64::from(AUTOSAVE_RETRY_TICKS));
-            drop(lease);
-            for _ in 0..=AUTOSAVE_RETRY_TICKS {
-                game.tick_server(false).unwrap();
-                if game.autosave_failures == 0 {
-                    break;
+        crate::game::region_teleport_tests::on_server_stack(|| {
+            with_guests(|game| {
+                // This thread's passes are counted apart from the other tests' of the process.
+                let owner = PassOwner::default();
+                let _scope = owner.scope();
+                let lease = PassLease::enter();
+                game.ticks_until_autosave = 1;
+                game.tick_server(false)
+                    .expect("an autosave that failed ended the server's tick");
+                assert_eq!(game.autosave_failures, 1);
+                assert_eq!(game.ticks_until_autosave, i64::from(AUTOSAVE_RETRY_TICKS));
+                drop(lease);
+                for _ in 0..=AUTOSAVE_RETRY_TICKS {
+                    game.tick_server(false).unwrap();
+                    if game.autosave_failures == 0 {
+                        break;
+                    }
                 }
-            }
-            assert_eq!(game.autosave_failures, 0, "the autosave never ran again");
-            assert!(game.ticks_until_autosave > i64::from(AUTOSAVE_RETRY_TICKS));
+                assert_eq!(game.autosave_failures, 0, "the autosave never ran again");
+                assert!(game.ticks_until_autosave > i64::from(AUTOSAVE_RETRY_TICKS));
+            });
         });
     }
 }

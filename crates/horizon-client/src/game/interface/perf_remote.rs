@@ -322,26 +322,28 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_profile_stays_with_its_player_while_their_region_has_them_and_stops_when_they_leave() {
-        crate::game::native_guest_turn_tests::with_guests(|game| {
-            asker_of(game, 12);
-            assert!(game.take_perf_asked().is_empty(), "the player is here");
-            // Their region is lent them: they are away, not gone.
-            let host = game.lan.as_mut().unwrap();
-            let lent = host
-                .hub
-                .split_guests(1, |conn| (conn == 12).then_some(0))
-                .remove(0);
-            host.hub.away.insert(12);
-            assert!(host.hub.guest(12).is_none());
-            for _ in 0..3 {
-                assert!(game.take_perf_asked().is_empty(), "a lend is not a leave");
-            }
-            assert!(!game.profile.served.requester.as_ref().unwrap().left);
-            // They leave from their region.
-            drop(lent);
-            game.lan.as_mut().unwrap().hub.away.remove(&12);
-            let asked = game.take_perf_asked();
-            assert!(matches!(asked[..], [Asked::Stop(StopReason::Disconnected)]));
+        crate::game::region_teleport_tests::on_server_stack(|| {
+            crate::game::native_guest_turn_tests::with_guests(|game| {
+                asker_of(game, 12);
+                assert!(game.take_perf_asked().is_empty(), "the player is here");
+                // Their region is lent them: they are away, not gone.
+                let host = game.lan.as_mut().unwrap();
+                let lent = host
+                    .hub
+                    .split_guests(1, |conn| (conn == 12).then_some(0))
+                    .remove(0);
+                host.hub.away.insert(12);
+                assert!(host.hub.guest(12).is_none());
+                for _ in 0..3 {
+                    assert!(game.take_perf_asked().is_empty(), "a lend is not a leave");
+                }
+                assert!(!game.profile.served.requester.as_ref().unwrap().left);
+                // They leave from their region.
+                drop(lent);
+                game.lan.as_mut().unwrap().hub.away.remove(&12);
+                let asked = game.take_perf_asked();
+                assert!(matches!(asked[..], [Asked::Stop(StopReason::Disconnected)]));
+            });
         });
     }
 }

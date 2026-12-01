@@ -3568,56 +3568,60 @@ pub(super) mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_player_who_dies_stays_dead_or_leaves_wants_nothing_of_the_server_thread() {
-        crate::game::native_guest_turn_tests::with_guests(|game| {
-            let wants = |game: &Game<'_>| wants_land(game);
-            assert!(!wants(game), "two living players want nothing");
-            game.lan
-                .as_mut()
-                .unwrap()
-                .hub
-                .update_guest(12, |g| g.health = 0.0)
-                .unwrap();
-            assert!(!wants(game), "a player dying is their region's to see to");
-            game.lan
-                .as_mut()
-                .unwrap()
-                .hub
-                .update_guest(12, |g| g.dead = true)
-                .unwrap();
-            for _ in 0..100 {
-                assert!(!wants(game), "a dead player's region stays out");
-            }
-            game.lan
-                .as_mut()
-                .unwrap()
-                .hub
-                .update_guest(12, |g| g.left_reason = "left".to_owned())
-                .unwrap();
-            assert!(!wants(game), "a leave is their region's too");
+        crate::game::region_teleport_tests::on_server_stack(|| {
+            crate::game::native_guest_turn_tests::with_guests(|game| {
+                let wants = |game: &Game<'_>| wants_land(game);
+                assert!(!wants(game), "two living players want nothing");
+                game.lan
+                    .as_mut()
+                    .unwrap()
+                    .hub
+                    .update_guest(12, |g| g.health = 0.0)
+                    .unwrap();
+                assert!(!wants(game), "a player dying is their region's to see to");
+                game.lan
+                    .as_mut()
+                    .unwrap()
+                    .hub
+                    .update_guest(12, |g| g.dead = true)
+                    .unwrap();
+                for _ in 0..100 {
+                    assert!(!wants(game), "a dead player's region stays out");
+                }
+                game.lan
+                    .as_mut()
+                    .unwrap()
+                    .hub
+                    .update_guest(12, |g| g.left_reason = "left".to_owned())
+                    .unwrap();
+                assert!(!wants(game), "a leave is their region's too");
+            });
         });
     }
 
     #[test]
     #[ignore = "daily"]
     fn tps_and_mspt_are_answered_by_the_region_of_the_player_who_typed_them() {
-        use horizon_protocol::packets::play::{ChatCommand, Serverbound};
-        crate::game::native_guest_turn_tests::with_guests(|game| {
-            let hub = &game.lan.as_ref().unwrap().hub;
-            let typed = |line: &str| {
-                Serverbound::ChatCommand(ChatCommand {
-                    command: line.to_owned(),
-                })
-            };
-            assert!(hub.region_handles(&typed("tps")));
-            assert!(hub.region_handles(&typed("mspt")));
-            // Every command is the region's: what it works on elsewhere is sent to the game that holds it.
-            assert!(hub.region_handles(&typed("fill 0 0 0 1 1 1 stone")));
-            assert!(hub.region_handles(&typed("scoreboard players add @a points 1")));
-            assert!(hub.region_handles(&typed("kill @a")));
-            // Chat, respawning and settings are the region's own.
-            assert!(hub.region_handles(&Serverbound::ClientCommand(
-                horizon_protocol::packets::play::ClientCommand { action: 0 }
-            )));
+        crate::game::region_teleport_tests::on_server_stack(|| {
+            use horizon_protocol::packets::play::{ChatCommand, Serverbound};
+            crate::game::native_guest_turn_tests::with_guests(|game| {
+                let hub = &game.lan.as_ref().unwrap().hub;
+                let typed = |line: &str| {
+                    Serverbound::ChatCommand(ChatCommand {
+                        command: line.to_owned(),
+                    })
+                };
+                assert!(hub.region_handles(&typed("tps")));
+                assert!(hub.region_handles(&typed("mspt")));
+                // Every command is the region's: what it works on elsewhere is sent to the game that holds it.
+                assert!(hub.region_handles(&typed("fill 0 0 0 1 1 1 stone")));
+                assert!(hub.region_handles(&typed("scoreboard players add @a points 1")));
+                assert!(hub.region_handles(&typed("kill @a")));
+                // Chat, respawning and settings are the region's own.
+                assert!(hub.region_handles(&Serverbound::ClientCommand(
+                    horizon_protocol::packets::play::ClientCommand { action: 0 }
+                )));
+            });
         });
     }
 
@@ -3867,388 +3871,408 @@ pub(super) mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_region_whose_players_walked_apart_splits_itself_and_each_part_keeps_its_state() {
-        region_of_two_far_players(|a, spare, shared, spares| {
-            spares.give(spare);
-            let report = a.region_topology();
-            assert_eq!(report.born.len(), 1, "one new region for the far player");
-            let mut born = report.born.into_iter().next().unwrap();
-            // The player with more... both have one: the first group keeps, the far one is carved out.
-            assert_eq!(born.conns, [13]);
-            assert_eq!(report.conns, Some(vec![12]));
-            let b = &mut born.game;
-            // Entities and players: each in the region that owns their place, with what they held.
-            assert_eq!(mob_ids(a), [101]);
-            assert_eq!(mob_ids(b), [202]);
-            assert_eq!(b.mobs[0].health, 3.0);
-            assert_eq!(b.persist.uuids.get(&202), Some(&[1, 2, 3, 4]));
-            assert_eq!(guest_conns(a), [12]);
-            assert_eq!(guest_conns(b), [13]);
-            let moved = b.lan.as_ref().unwrap().hub.guest(13).unwrap();
-            assert_eq!((moved.health, moved.position[0]), (7.5, 4800.0));
-            // Chunks: the 3 x 3 around each player, none shared.
-            assert_eq!(a.world.chunks.len(), 9);
-            assert_eq!(b.world.chunks.len(), 9);
-            assert!(b.world.chunks.contains_key(&(300, 0)));
-            // The sections: the far ones are the new region's in the map, and the region's own area lost them.
-            let link = a.regions.link.clone().unwrap();
-            assert_eq!(
-                shared.map.owner_of_chunk((300, 0)).map(|o| o.id),
-                Some(born.id)
-            );
-            assert_eq!(
-                shared.map.owner_of_chunk((0, 0)).map(|o| o.id),
-                Some(link.id)
-            );
-            assert!(
-                a.regions
-                    .area
-                    .keys()
-                    .all(|s| shared.map.owner(*s).map(|o| o.id) == Some(link.id))
-            );
-            assert!(
-                b.regions
-                    .area
-                    .keys()
-                    .all(|s| shared.map.owner(*s).map(|o| o.id) == Some(born.id))
-            );
-            // Both are regions that stand on their own: nobody asks for anything more.
-            assert!(report.wants.is_none());
-            assert_eq!(*shared.merges.lock().unwrap(), Default::default());
+        crate::game::region_teleport_tests::on_server_stack(|| {
+            region_of_two_far_players(|a, spare, shared, spares| {
+                spares.give(spare);
+                let report = a.region_topology();
+                assert_eq!(report.born.len(), 1, "one new region for the far player");
+                let mut born = report.born.into_iter().next().unwrap();
+                // The player with more... both have one: the first group keeps, the far one is carved out.
+                assert_eq!(born.conns, [13]);
+                assert_eq!(report.conns, Some(vec![12]));
+                let b = &mut born.game;
+                // Entities and players: each in the region that owns their place, with what they held.
+                assert_eq!(mob_ids(a), [101]);
+                assert_eq!(mob_ids(b), [202]);
+                assert_eq!(b.mobs[0].health, 3.0);
+                assert_eq!(b.persist.uuids.get(&202), Some(&[1, 2, 3, 4]));
+                assert_eq!(guest_conns(a), [12]);
+                assert_eq!(guest_conns(b), [13]);
+                let moved = b.lan.as_ref().unwrap().hub.guest(13).unwrap();
+                assert_eq!((moved.health, moved.position[0]), (7.5, 4800.0));
+                // Chunks: the 3 x 3 around each player, none shared.
+                assert_eq!(a.world.chunks.len(), 9);
+                assert_eq!(b.world.chunks.len(), 9);
+                assert!(b.world.chunks.contains_key(&(300, 0)));
+                // The sections: the far ones are the new region's in the map, and the region's own area lost them.
+                let link = a.regions.link.clone().unwrap();
+                assert_eq!(
+                    shared.map.owner_of_chunk((300, 0)).map(|o| o.id),
+                    Some(born.id)
+                );
+                assert_eq!(
+                    shared.map.owner_of_chunk((0, 0)).map(|o| o.id),
+                    Some(link.id)
+                );
+                assert!(
+                    a.regions
+                        .area
+                        .keys()
+                        .all(|s| shared.map.owner(*s).map(|o| o.id) == Some(link.id))
+                );
+                assert!(
+                    b.regions
+                        .area
+                        .keys()
+                        .all(|s| shared.map.owner(*s).map(|o| o.id) == Some(born.id))
+                );
+                // Both are regions that stand on their own: nobody asks for anything more.
+                assert!(report.wants.is_none());
+                assert_eq!(*shared.merges.lock().unwrap(), Default::default());
+            });
         });
     }
 
     #[test]
     #[ignore = "daily"]
     fn a_region_that_finds_no_spare_game_keeps_everything_and_asks_for_one() {
-        region_of_two_far_players(|a, _spare, _shared, spares| {
-            let report = a.region_topology();
-            assert!(report.born.is_empty());
-            assert_eq!(spares.wanted.load(Ordering::Relaxed), 1);
-            // Nothing moved, and the next tick works it out again.
-            assert_eq!(mob_ids(a), [101, 202]);
-            assert_eq!(guest_conns(a), [12, 13]);
-            assert_eq!(a.regions.topology_seen, None);
+        crate::game::region_teleport_tests::on_server_stack(|| {
+            region_of_two_far_players(|a, _spare, _shared, spares| {
+                let report = a.region_topology();
+                assert!(report.born.is_empty());
+                assert_eq!(spares.wanted.load(Ordering::Relaxed), 1);
+                // Nothing moved, and the next tick works it out again.
+                assert_eq!(mob_ids(a), [101, 202]);
+                assert_eq!(guest_conns(a), [12, 13]);
+                assert_eq!(a.regions.topology_seen, None);
+            });
         });
     }
 
     #[test]
     #[ignore = "daily"]
     fn a_region_that_split_is_not_drawn_back_by_the_ground_it_no_longer_needs() {
-        region_of_two_far_players(|a, spare, shared, spares| {
-            // Ground the far player walked away from: sections the region still holds as it held them (ticking),
-            // next to the far player's area, with nobody in them and nothing ticking now.
-            let link = a.regions.link.clone().unwrap();
-            let edge = a
-                .regions
-                .area
-                .keys()
-                .filter(|s| s.0 > 50)
-                .map(|s| s.0)
-                .min()
-                .unwrap();
-            for sz in -1..=1 {
-                for sx in [edge - 2, edge - 1] {
-                    assert_eq!(
-                        shared.map.claim(link.id, (sx, sz), Kind::Ticking),
-                        Claim::Held
-                    );
-                    a.regions.area.insert((sx, sz), Kind::Ticking);
+        crate::game::region_teleport_tests::on_server_stack(|| {
+            region_of_two_far_players(|a, spare, shared, spares| {
+                // Ground the far player walked away from: sections the region still holds as it held them (ticking),
+                // next to the far player's area, with nobody in them and nothing ticking now.
+                let link = a.regions.link.clone().unwrap();
+                let edge = a
+                    .regions
+                    .area
+                    .keys()
+                    .filter(|s| s.0 > 50)
+                    .map(|s| s.0)
+                    .min()
+                    .unwrap();
+                for sz in -1..=1 {
+                    for sx in [edge - 2, edge - 1] {
+                        assert_eq!(
+                            shared.map.claim(link.id, (sx, sz), Kind::Ticking),
+                            Claim::Held
+                        );
+                        a.regions.area.insert((sx, sz), Kind::Ticking);
+                    }
                 }
-            }
-            spares.give(spare);
-            let report = a.region_topology();
-            assert_eq!(report.born.len(), 1, "the far player's region splits off");
-            // The two stand apart: neither asks to merge with the other, so the split is not undone at the next
-            // tick boundary (it was, about five times a second, on a world with 20 roaming players).
-            assert_eq!(*shared.merges.lock().unwrap(), Default::default());
-            let born = &report.born[0];
-            assert!(
-                shared
-                    .map
-                    .neighbours(link.id, &a.regions.area)
-                    .is_empty()
-            );
-            assert!(
-                shared
-                    .map
-                    .neighbours(born.id, &born.game.regions.area)
-                    .is_empty()
-            );
+                spares.give(spare);
+                let report = a.region_topology();
+                assert_eq!(report.born.len(), 1, "the far player's region splits off");
+                // The two stand apart: neither asks to merge with the other, so the split is not undone at the next
+                // tick boundary (it was, about five times a second, on a world with 20 roaming players).
+                assert_eq!(*shared.merges.lock().unwrap(), Default::default());
+                let born = &report.born[0];
+                assert!(
+                    shared
+                        .map
+                        .neighbours(link.id, &a.regions.area)
+                        .is_empty()
+                );
+                assert!(
+                    shared
+                        .map
+                        .neighbours(born.id, &born.game.regions.area)
+                        .is_empty()
+                );
+            });
         });
     }
 
     #[test]
     #[ignore = "daily"]
     fn a_region_whose_players_stand_just_past_the_merge_distance_does_not_split() {
-        // The chunks round each player tick: the first player's in section 0, the second's (chunks 12 to 14) in
-        // section 3, one section past the merge radius. Two regions if they had come from two places; one that
-        // does not split if they walked apart from one. A player walking to and fro across the merge distance
-        // would otherwise split and merge their region at every step.
-        region_of_two_players(13, |a, spare, shared, spares| {
-            assert_eq!(MERGE_RADIUS, 2);
-            assert_eq!(a.lan.as_ref().unwrap().hub.config.view_distance, 2);
-            spares.give(spare);
-            let report = a.region_topology();
-            assert!(report.born.is_empty(), "nothing splits off");
-            assert_eq!(spares.wanted.load(Ordering::Relaxed), 0);
-            assert_eq!(guest_conns(a), [12, 13]);
-            assert_eq!(*shared.merges.lock().unwrap(), Default::default());
-            // The second player walks on, far away: now it splits.
-            a.lan
-                .as_mut()
-                .unwrap()
-                .hub
-                .update_guest(13, |g| g.position[0] += 1600.0)
-                .unwrap();
-            let report = a.region_topology();
-            assert_eq!(report.born.len(), 1);
-            assert_eq!(report.born[0].conns, [13]);
+        crate::game::region_teleport_tests::on_server_stack(|| {
+            // The chunks round each player tick: the first player's in section 0, the second's (chunks 12 to 14) in
+            // section 3, one section past the merge radius. Two regions if they had come from two places; one that
+            // does not split if they walked apart from one. A player walking to and fro across the merge distance
+            // would otherwise split and merge their region at every step.
+            region_of_two_players(13, |a, spare, shared, spares| {
+                assert_eq!(MERGE_RADIUS, 2);
+                assert_eq!(a.lan.as_ref().unwrap().hub.config.view_distance, 2);
+                spares.give(spare);
+                let report = a.region_topology();
+                assert!(report.born.is_empty(), "nothing splits off");
+                assert_eq!(spares.wanted.load(Ordering::Relaxed), 0);
+                assert_eq!(guest_conns(a), [12, 13]);
+                assert_eq!(*shared.merges.lock().unwrap(), Default::default());
+                // The second player walks on, far away: now it splits.
+                a.lan
+                    .as_mut()
+                    .unwrap()
+                    .hub
+                    .update_guest(13, |g| g.position[0] += 1600.0)
+                    .unwrap();
+                let report = a.region_topology();
+                assert_eq!(report.born.len(), 1);
+                assert_eq!(report.born[0].conns, [13]);
+            });
         });
     }
 
     #[test]
     #[ignore = "daily"]
     fn a_region_absorbed_by_another_hands_over_its_entities_players_chunks_and_sections() {
-        region_of_two_far_players(|a, spare, shared, spares| {
-            spares.give(spare);
-            let mut born = a.region_topology().born.into_iter().next().unwrap();
-            let link = a.regions.link.clone().unwrap();
-            let whole = a.regions.area.len() + born.game.regions.area.len();
-            // The region that split off is within the merge radius of the first again: the one asks the other,
-            // and the server's thread merges at the tick boundary (`merge_regions`).
-            shared.map.reassign(born.id, link.id);
-            a.absorb_region(&mut born.game);
-            assert_eq!(mob_ids(a), [101, 202]);
-            assert_eq!(a.mobs.iter().find(|m| m.id == 202).unwrap().health, 3.0);
-            assert_eq!(a.persist.uuids.get(&202), Some(&[1, 2, 3, 4]));
-            assert_eq!(guest_conns(a), [12, 13]);
-            let moved = a.lan.as_ref().unwrap().hub.guest(13).unwrap();
-            assert_eq!((moved.health, moved.position[0]), (7.5, 4800.0));
-            assert_eq!(a.world.chunks.len(), 18);
-            assert_eq!(a.regions.area.len(), whole);
-            // What was absorbed holds nothing any more.
-            assert!(born.game.mobs.is_empty());
-            assert!(born.game.world.chunks.is_empty());
-            assert!(guest_conns(&born.game).is_empty());
-            assert!(born.game.persist.uuids.is_empty());
+        crate::game::region_teleport_tests::on_server_stack(|| {
+            region_of_two_far_players(|a, spare, shared, spares| {
+                spares.give(spare);
+                let mut born = a.region_topology().born.into_iter().next().unwrap();
+                let link = a.regions.link.clone().unwrap();
+                let whole = a.regions.area.len() + born.game.regions.area.len();
+                // The region that split off is within the merge radius of the first again: the one asks the other,
+                // and the server's thread merges at the tick boundary (`merge_regions`).
+                shared.map.reassign(born.id, link.id);
+                a.absorb_region(&mut born.game);
+                assert_eq!(mob_ids(a), [101, 202]);
+                assert_eq!(a.mobs.iter().find(|m| m.id == 202).unwrap().health, 3.0);
+                assert_eq!(a.persist.uuids.get(&202), Some(&[1, 2, 3, 4]));
+                assert_eq!(guest_conns(a), [12, 13]);
+                let moved = a.lan.as_ref().unwrap().hub.guest(13).unwrap();
+                assert_eq!((moved.health, moved.position[0]), (7.5, 4800.0));
+                assert_eq!(a.world.chunks.len(), 18);
+                assert_eq!(a.regions.area.len(), whole);
+                // What was absorbed holds nothing any more.
+                assert!(born.game.mobs.is_empty());
+                assert!(born.game.world.chunks.is_empty());
+                assert!(guest_conns(&born.game).is_empty());
+                assert!(born.game.persist.uuids.is_empty());
+            });
         });
     }
 
     #[test]
     #[ignore = "daily"]
     fn a_player_teleported_onto_another_regions_ground_is_handed_to_that_region_by_a_task() {
-        use super::super::region_tasks::Arrival;
-        region_of_two_far_players(|a, spare, _shared, spares| {
-            spares.give(spare);
-            let born = a.region_topology().born.into_iter().next().unwrap();
-            let mut b = born.game;
-            assert!(
-                Arc::ptr_eq(&a.regions.tasks, &b.regions.tasks),
-                "one set of queues for the server"
-            );
-            let arrival = Arrival {
-                dim: a.dim,
-                position: [4800.5, 70.0, 5.5],
-                rotation: Some([90.0, 10.0]),
-            };
-            // The command that teleports player 12 queues a task for them; their region runs it at its tick.
-            a.regions.tasks.entity(
-                12,
-                move |owner| owner.teleport_player_task(12, arrival),
-                None,
-            );
-            assert_eq!(a.regions.tasks.entity_len(12), 1);
-            b.run_region_tasks();
-            assert_eq!(
-                a.regions.tasks.entity_len(12),
-                1,
-                "the region that does not hold them leaves it"
-            );
-            a.run_region_tasks();
-            // They left A's game with what is kept for them and wait in the queue of the region that owns the
-            // place; B takes them in at its own next tick.
-            assert_eq!(guest_conns(a), Vec::<u32>::new());
-            assert!(a.regions.conns_dirty);
-            assert_eq!(a.regions.tasks.region_len(born.id), 1);
-            // A task for the player queued meanwhile follows them: B runs it, not A.
-            let ran = Arc::new(AtomicU32::new(0));
-            let seen = Arc::clone(&ran);
-            a.regions.tasks.entity(
-                12,
-                move |_| {
-                    seen.fetch_add(1, Ordering::Relaxed);
-                },
-                None,
-            );
-            a.run_region_tasks();
-            assert_eq!(ran.load(Ordering::Relaxed), 0);
-            b.run_region_tasks();
-            assert_eq!(guest_conns(&b), [12, 13]);
-            assert_eq!(
-                ran.load(Ordering::Relaxed),
-                1,
-                "their new region ran the task queued for them"
-            );
-            let g = b.lan.as_ref().unwrap().hub.guest(12).unwrap();
-            assert_eq!(g.position, [4800.5, 70.0, 5.5]);
-            assert_eq!((g.yaw, g.pitch), (90.0, 10.0));
-            assert!(b.regions.conns_dirty);
+        crate::game::region_teleport_tests::on_server_stack(|| {
+            use super::super::region_tasks::Arrival;
+            region_of_two_far_players(|a, spare, _shared, spares| {
+                spares.give(spare);
+                let born = a.region_topology().born.into_iter().next().unwrap();
+                let mut b = born.game;
+                assert!(
+                    Arc::ptr_eq(&a.regions.tasks, &b.regions.tasks),
+                    "one set of queues for the server"
+                );
+                let arrival = Arrival {
+                    dim: a.dim,
+                    position: [4800.5, 70.0, 5.5],
+                    rotation: Some([90.0, 10.0]),
+                };
+                // The command that teleports player 12 queues a task for them; their region runs it at its tick.
+                a.regions.tasks.entity(
+                    12,
+                    move |owner| owner.teleport_player_task(12, arrival),
+                    None,
+                );
+                assert_eq!(a.regions.tasks.entity_len(12), 1);
+                b.run_region_tasks();
+                assert_eq!(
+                    a.regions.tasks.entity_len(12),
+                    1,
+                    "the region that does not hold them leaves it"
+                );
+                a.run_region_tasks();
+                // They left A's game with what is kept for them and wait in the queue of the region that owns the
+                // place; B takes them in at its own next tick.
+                assert_eq!(guest_conns(a), Vec::<u32>::new());
+                assert!(a.regions.conns_dirty);
+                assert_eq!(a.regions.tasks.region_len(born.id), 1);
+                // A task for the player queued meanwhile follows them: B runs it, not A.
+                let ran = Arc::new(AtomicU32::new(0));
+                let seen = Arc::clone(&ran);
+                a.regions.tasks.entity(
+                    12,
+                    move |_| {
+                        seen.fetch_add(1, Ordering::Relaxed);
+                    },
+                    None,
+                );
+                a.run_region_tasks();
+                assert_eq!(ran.load(Ordering::Relaxed), 0);
+                b.run_region_tasks();
+                assert_eq!(guest_conns(&b), [12, 13]);
+                assert_eq!(
+                    ran.load(Ordering::Relaxed),
+                    1,
+                    "their new region ran the task queued for them"
+                );
+                let g = b.lan.as_ref().unwrap().hub.guest(12).unwrap();
+                assert_eq!(g.position, [4800.5, 70.0, 5.5]);
+                assert_eq!((g.yaw, g.pitch), (90.0, 10.0));
+                assert!(b.regions.conns_dirty);
+            });
         });
     }
 
     #[test]
     #[ignore = "daily"]
     fn a_region_asks_the_region_of_a_player_for_their_place_and_gets_it_a_tick_later() {
-        use super::super::region_tasks::Answer;
-        region_of_two_far_players(|a, spare, _shared, spares| {
-            spares.give(spare);
-            let born = a.region_topology().born.into_iter().next().unwrap();
-            let mut b = born.game;
-            assert!(matches!(a.place_of_remote(13), Answer::Asked));
-            assert!(
-                matches!(a.place_of_remote(13), Answer::Asked),
-                "asked once, still waiting"
-            );
-            assert_eq!(a.regions.tasks.entity_len(13), 1);
-            // The player's own region answers at the start of its tick.
-            b.run_region_tasks();
-            let Answer::Ready(place) = a.place_of_remote(13) else {
-                panic!("answered");
-            };
-            assert_eq!(place.name, "guest13");
-            assert_eq!(place.position, [4800.0, 64.0, 5.0]);
-            assert_eq!(place.dim, a.dim);
-            // The answer is used up: a later question is a new one.
-            assert!(matches!(a.place_of_remote(13), Answer::Asked));
+        crate::game::region_teleport_tests::on_server_stack(|| {
+            use super::super::region_tasks::Answer;
+            region_of_two_far_players(|a, spare, _shared, spares| {
+                spares.give(spare);
+                let born = a.region_topology().born.into_iter().next().unwrap();
+                let mut b = born.game;
+                assert!(matches!(a.place_of_remote(13), Answer::Asked));
+                assert!(
+                    matches!(a.place_of_remote(13), Answer::Asked),
+                    "asked once, still waiting"
+                );
+                assert_eq!(a.regions.tasks.entity_len(13), 1);
+                // The player's own region answers at the start of its tick.
+                b.run_region_tasks();
+                let Answer::Ready(place) = a.place_of_remote(13) else {
+                    panic!("answered");
+                };
+                assert_eq!(place.name, "guest13");
+                assert_eq!(place.position, [4800.0, 64.0, 5.0]);
+                assert_eq!(place.dim, a.dim);
+                // The answer is used up: a later question is a new one.
+                assert!(matches!(a.place_of_remote(13), Answer::Asked));
+            });
         });
     }
     #[test]
     #[ignore = "daily"]
     fn time_weather_and_gamerule_run_in_the_region_of_the_player_who_typed_them() {
-        use horizon_protocol::packets::play::{ChatCommand, Serverbound};
-        crate::game::native_guest_turn_tests::with_guests(|game| {
-            let hub = &game.lan.as_ref().unwrap().hub;
-            let typed = |line: &str| {
-                Serverbound::ChatCommand(ChatCommand {
-                    command: line.to_owned(),
-                })
-            };
-            for line in [
-                "time set day",
-                "/time add 100",
-                "weather rain 600",
-                "gamerule keep_inventory true",
-                "time query daytime",
-            ] {
-                assert!(
-                    hub.region_handles(&typed(line)),
-                    "{line} stays in its region"
-                );
-            }
-            // Every other typed command stays in its region too: one that names a block or an area is sent from
-            // there to the game that owns it (game/administration/commands/region_scatter.rs).
-            for line in [
-                "execute as @a run time set day",
-                "setblock 1 2 3 stone",
-                "fill 0 0 0 1 1 1 stone",
-            ] {
-                assert!(
-                    hub.region_handles(&typed(line)),
-                    "{line} stays in its region"
-                );
-            }
+        crate::game::region_teleport_tests::on_server_stack(|| {
+            use horizon_protocol::packets::play::{ChatCommand, Serverbound};
+            crate::game::native_guest_turn_tests::with_guests(|game| {
+                let hub = &game.lan.as_ref().unwrap().hub;
+                let typed = |line: &str| {
+                    Serverbound::ChatCommand(ChatCommand {
+                        command: line.to_owned(),
+                    })
+                };
+                for line in [
+                    "time set day",
+                    "/time add 100",
+                    "weather rain 600",
+                    "gamerule keep_inventory true",
+                    "time query daytime",
+                ] {
+                    assert!(
+                        hub.region_handles(&typed(line)),
+                        "{line} stays in its region"
+                    );
+                }
+                // Every other typed command stays in its region too: one that names a block or an area is sent from
+                // there to the game that owns it (game/administration/commands/region_scatter.rs).
+                for line in [
+                    "execute as @a run time set day",
+                    "setblock 1 2 3 stone",
+                    "fill 0 0 0 1 1 1 stone",
+                ] {
+                    assert!(
+                        hub.region_handles(&typed(line)),
+                        "{line} stays in its region"
+                    );
+                }
+            });
         });
     }
 
     #[test]
     #[ignore = "daily"]
     fn a_regions_time_weather_and_rules_are_the_global_ticks_and_its_changes_reach_every_region() {
-        use super::super::global_tick::Change;
-        region_of_two_far_players(|a, mut home, _shared, _spares| {
-            home.regions.worker = false;
-            home.regions.global = Arc::clone(&a.regions.global);
-            home.regions.tasks = Arc::clone(&a.regions.tasks);
-            home.dim = a.dim;
-            // The global tick publishes the level: the region reads it at the start of its tick.
-            home.world.day_time = 1000;
-            home.world.game_time = 5000;
-            home.publish_global();
-            a.read_global();
-            assert_eq!((a.world.day_time, a.world.game_time), (1000, 5000));
-            // The region's /weather and /gamerule change its own copy at once and tell the global tick.
-            let rain = Change::Weather {
-                clear: 0,
-                time: 600,
-                raining: true,
-                thundering: false,
-            };
-            rain.apply(a);
-            a.global_change(rain);
-            let rule = Change::Rule {
-                name: "minecraft:keep_inventory".to_owned(),
-                value: horizon_client::gamerules::Value::Bool(true),
-            };
-            rule.apply(a);
-            a.global_change(rule);
-            assert!(a.world.weather.raining);
-            assert!(
-                !home.world.weather.raining,
-                "the level has not heard of it yet"
-            );
-            // The global tick takes the messages in, applies them and publishes: the change is acknowledged.
-            home.tick_global();
-            home.publish_global();
-            assert!(home.world.weather.raining);
-            assert_eq!(home.world.weather.rain_time, 600);
-            assert!(
-                home.ui
-                    .rules
-                    .bool_at(horizon_client::gamerules::vanilla::KEEP_INVENTORY)
-            );
-            // The region read what it sent back, and has nothing left to apply again.
-            a.read_global();
-            assert!(a.regions.unacked.is_empty());
-            assert!(a.world.weather.raining);
-            // Another region that never sent anything reads the same level at its next tick.
-            let view = home.regions.global.snapshot(home.dim).unwrap();
-            assert!(view.weather.raining);
-            assert!(
-                view.rules
-                    .bool_at(horizon_client::gamerules::vanilla::KEEP_INVENTORY)
-            );
+        crate::game::region_teleport_tests::on_server_stack(|| {
+            use super::super::global_tick::Change;
+            region_of_two_far_players(|a, mut home, _shared, _spares| {
+                home.regions.worker = false;
+                home.regions.global = Arc::clone(&a.regions.global);
+                home.regions.tasks = Arc::clone(&a.regions.tasks);
+                home.dim = a.dim;
+                // The global tick publishes the level: the region reads it at the start of its tick.
+                home.world.day_time = 1000;
+                home.world.game_time = 5000;
+                home.publish_global();
+                a.read_global();
+                assert_eq!((a.world.day_time, a.world.game_time), (1000, 5000));
+                // The region's /weather and /gamerule change its own copy at once and tell the global tick.
+                let rain = Change::Weather {
+                    clear: 0,
+                    time: 600,
+                    raining: true,
+                    thundering: false,
+                };
+                rain.apply(a);
+                a.global_change(rain);
+                let rule = Change::Rule {
+                    name: "minecraft:keep_inventory".to_owned(),
+                    value: horizon_client::gamerules::Value::Bool(true),
+                };
+                rule.apply(a);
+                a.global_change(rule);
+                assert!(a.world.weather.raining);
+                assert!(
+                    !home.world.weather.raining,
+                    "the level has not heard of it yet"
+                );
+                // The global tick takes the messages in, applies them and publishes: the change is acknowledged.
+                home.tick_global();
+                home.publish_global();
+                assert!(home.world.weather.raining);
+                assert_eq!(home.world.weather.rain_time, 600);
+                assert!(
+                    home.ui
+                        .rules
+                        .bool_at(horizon_client::gamerules::vanilla::KEEP_INVENTORY)
+                );
+                // The region read what it sent back, and has nothing left to apply again.
+                a.read_global();
+                assert!(a.regions.unacked.is_empty());
+                assert!(a.world.weather.raining);
+                // Another region that never sent anything reads the same level at its next tick.
+                let view = home.regions.global.snapshot(home.dim).unwrap();
+                assert!(view.weather.raining);
+                assert!(
+                    view.rules
+                        .bool_at(horizon_client::gamerules::vanilla::KEEP_INVENTORY)
+                );
+            });
         });
     }
 
     #[test]
     #[ignore = "daily"]
     fn a_level_wide_spawn_is_granted_to_one_region_and_run_there_once() {
-        use super::super::global_tick::{Census, SpawnerKind};
-        region_of_two_far_players(|a, mut home, _shared, _spares| {
-            home.regions.worker = false;
-            home.regions.global = Arc::clone(&a.regions.global);
-            home.regions.tasks = Arc::clone(&a.regions.tasks);
-            home.dim = a.dim;
-            // The global tick knows the region (7) holds the only living players.
-            home.regions.gstate.record(
-                home.dim,
-                7,
-                Census {
-                    alive: 2,
-                    ..Census::default()
-                },
-                0,
-            );
-            assert_eq!(
-                home.grant_spawn(SpawnerKind::Cat),
-                None,
-                "sent, not run here"
-            );
-            assert_eq!(a.regions.tasks.region_len(7), 1);
-            assert_eq!(a.regions.global.open_grants(), 1);
-            // The region claims it at the start of its next tick, and it is used up.
-            a.run_region_tasks();
-            assert_eq!(a.regions.global.open_grants(), 0);
-            assert_eq!(a.regions.tasks.region_len(7), 0);
+        crate::game::region_teleport_tests::on_server_stack(|| {
+            use super::super::global_tick::{Census, SpawnerKind};
+            region_of_two_far_players(|a, mut home, _shared, _spares| {
+                home.regions.worker = false;
+                home.regions.global = Arc::clone(&a.regions.global);
+                home.regions.tasks = Arc::clone(&a.regions.tasks);
+                home.dim = a.dim;
+                // The global tick knows the region (7) holds the only living players.
+                home.regions.gstate.record(
+                    home.dim,
+                    7,
+                    Census {
+                        alive: 2,
+                        ..Census::default()
+                    },
+                    0,
+                );
+                assert_eq!(
+                    home.grant_spawn(SpawnerKind::Cat),
+                    None,
+                    "sent, not run here"
+                );
+                assert_eq!(a.regions.tasks.region_len(7), 1);
+                assert_eq!(a.regions.global.open_grants(), 1);
+                // The region claims it at the start of its next tick, and it is used up.
+                a.run_region_tasks();
+                assert_eq!(a.regions.global.open_grants(), 0);
+                assert_eq!(a.regions.tasks.region_len(7), 0);
+            });
         });
     }
 
