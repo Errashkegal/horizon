@@ -975,11 +975,16 @@ impl Game<'_> {
                     self.regions.factory.remove(i);
                     match made {
                         Ok(mut w) => {
+                            // On the server's thread, whichever step asked: a slow one is logged by name.
+                            let mut laps = SplitLaps::new("spare game");
                             w.copy_world_settings_from(self);
+                            laps.lap("settings");
                             w.regions.worker = true;
                             w.next_entity = 0;
                             w.regions.entity_id_end = 0;
                             self.regions.spares.give(w);
+                            laps.lap("give");
+                            laps.finish();
                         }
                         Err(e) => log::warn!("a region game could not be made: {e}"),
                     }
