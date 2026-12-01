@@ -2464,6 +2464,49 @@ impl Game<'_> {
         }
     }
 
+    /// The stop's part of every resident region, with none brought home: each region's game is taken while it rests
+    /// between two ticks and ticks no more, and its own players leave, are saved and sent away, and its part of the
+    /// level is written ([`Game::stop_region`]). The sets stay resident: the server's own save writes what it holds
+    /// and leaves the regions' ground to them. A region that does not come to rest within the watchdog's limit, or
+    /// whose last tick failed, is let go, as the watchdog does.
+    pub(super) fn stop_regions(&mut self) {
+        let home = self.dim;
+        let until = std::time::Instant::now() + super::region_cell::hang_limit();
+        let dims: Vec<Dim> = self.regions.resident.keys().copied().collect();
+        for dim in dims {
+            if dim != self.dim && self.enter_level(dim).is_err() {
+                continue;
+            }
+            let Some(mut set) = self.regions.resident.remove(&dim) else {
+                continue;
+            };
+            set.take_in_born();
+            let mut k = 0;
+            while k < set.games.len() {
+                match set.games[k].home(Some(until)) {
+                    Ok(true) => k += 1,
+                    Ok(false) => self.let_region_go(&mut set, k, None, "it did not end its tick to stop"),
+                    Err(e) => {
+                        let game = match set.games[k].cell.watch() {
+                            Watch::Failed(_, game) => game,
+                            _ => None,
+                        };
+                        self.let_region_go(&mut set, k, game, &format!("its tick failed ({e})"));
+                    }
+                }
+            }
+            for slot in &mut set.games {
+                if let Some(w) = slot.game.as_deref_mut() {
+                    w.stop_region();
+                }
+            }
+            self.regions.resident.insert(dim, set);
+        }
+        if self.dim != home {
+            let _ = self.enter_level(home);
+        }
+    }
+
     /// One region game's phases of the tick: the level's entities and blocks in its chunks, around its players.
     pub(super) fn tick_region_phases(&mut self) -> Result<()> {
         // The level's clock, weather, rules and border as the global tick last published them, and the server's

@@ -449,3 +449,83 @@ fn selectors_that_pick_a_few_or_filter_find_entities_and_players_in_every_region
         );
     });
 }
+
+/// The console's stop with players in two regions: no region comes home. Each region's players are sent away and
+/// saved there, and its ground is written: after a restart the block placed on Bravo's ground is in its saved chunk
+/// and Bravo is back where they stood.
+#[test]
+#[ignore = "daily"]
+fn the_consoles_stop_brings_no_region_home_and_each_region_saves_its_players_and_ground() {
+    crate::game::region_teleport_tests::on_server_stack(|| {
+        let folder = "region-stop";
+        let mut resources = None;
+        let (mut game, port) = serve_by_regions(&mut resources, folder, 2);
+        let bots: Vec<Bot> = ["Alpha", "Bravo"]
+            .into_iter()
+            .map(|n| join_bot(&mut game, port, n))
+            .collect();
+        until(&mut game, "the bots in the world", 120, |g| {
+            bots.iter()
+                .all(|b| find(g, b.name).is_some() && b.position().is_some())
+        });
+        let y = find(&mut game, "Alpha").unwrap().position[1];
+        let yi = y.floor() as i32;
+        let conn = guest_conn(&game, "Bravo");
+        game.teleport_to(Target::Guest(conn), [4800.5, y, 5.5], None, true);
+        until(&mut game, "Alpha and Bravo in two regions", 300, |g| {
+            regions_of(g, Dim::Overworld) == 2
+                && bots
+                    .iter()
+                    .all(|b| find(g, b.name).is_some_and(|h| h.region.is_some()))
+        });
+        until(&mut game, "Bravo's ground in their region", 180, |g| {
+            block_near(g, "Bravo", [4803, yi, 5]).is_some()
+        });
+        // Sent again now and then: a region splitting or merging as it arrives may not run it.
+        let mut checks = 0;
+        until(&mut game, "the gold block in Bravo's region", 180, |g| {
+            let placed =
+                block_near(g, "Bravo", [4803, yi, 5]).as_deref() == Some("minecraft:gold_block");
+            if !placed && checks % 40 == 0 {
+                g.console_run_line(&format!("setblock 4803 {yi} 5 minecraft:gold_block"));
+            }
+            checks += 1;
+            placed
+        });
+        let bravo_at = find(&mut game, "Bravo").unwrap().position;
+
+        game.stop_dedicated(false).expect("the stop's save");
+        assert_eq!(
+            regions_of(&game, Dim::Overworld),
+            2,
+            "no region came home for the stop"
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while bots.iter().any(|b| b.seen.lock().unwrap().left.is_none())
+            && std::time::Instant::now() < deadline
+        {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        for b in &bots {
+            assert!(b.seen.lock().unwrap().left.is_some(), "{} was sent away", b.name);
+        }
+        drop(game);
+        drop(bots);
+
+        let root = std::path::PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
+        let home = std::path::PathBuf::from(std::env::var_os("HORIZON_HOME").unwrap()).join(folder);
+        let mut resources = None;
+        let mut game = open_flat_with(&mut resources, &root, &home, false);
+        let port = serve(&mut game);
+        let chunk = game.save.raw_chunk(4803 >> 4, 0).expect("Bravo's chunk is saved");
+        assert!(
+            readable(&format!("{chunk:?}")).contains("minecraft:gold_block"),
+            "the block placed in Bravo's region is in its saved chunk"
+        );
+        let _bravo = join_bot(&mut game, port, "Bravo");
+        until(&mut game, "Bravo back in the world", 120, |g| find(g, "Bravo").is_some());
+        let now = find(&mut game, "Bravo").unwrap().position;
+        let off = (0..3).map(|i| (now[i] - bravo_at[i]).abs()).fold(0.0, f64::max);
+        assert!(off < 1.5, "Bravo came back where they stood: {bravo_at:?} then {now:?}");
+    });
+}

@@ -8,8 +8,9 @@
 //!
 //! The ask reaches a region at the start of its next tick, wherever it is in its own schedule.
 //! A region's save that fails (an entity pass of its own outstanding) is tried again at the end of its next tick.
-//! A stop and closing the world still bring every region home first: the server's thread no longer ticks then,
-//! and the players' leave and save run on its own hub.
+//! A dedicated server's stop brings no region home either: each region's players leave, are saved and sent away,
+//! and its part is written, on its own game while it rests (`stop_region`). Closing the world still brings every
+//! region home first.
 use super::*;
 
 /// The saves the server asked of its regions, and where a region stands with them.
@@ -68,6 +69,31 @@ impl Game<'_> {
                 self.dim.id()
             ),
         }
+    }
+
+    /// A region's game at the server's stop, while it rests: `PlayerList.removeAll` for the players it holds (the
+    /// mods hear of their leave, each one's menu closes and they are saved), each is sent away as the server's
+    /// own are, and its part of the level is written with its chunks on disk. A region the watchdog let go writes
+    /// nothing.
+    pub(super) fn stop_region(&mut self) {
+        if self.region_abandoned() {
+            return;
+        }
+        self.native_players_leaving();
+        self.save_leaving_guests();
+        if let Some(h) = self.lan.as_mut() {
+            let conns: Vec<u32> = h.hub.guests.iter().map(|g| g.conn).collect();
+            for conn in conns {
+                h.hub.kick(
+                    conn,
+                    horizon_protocol::text::translatable("multiplayer.disconnect.server_shutdown", &[]),
+                );
+            }
+        }
+        if let Err(e) = self.save_level_pass(true, true) {
+            log::error!("a region of {} did not save at the stop: {e}", self.dim.id());
+        }
+        self.save_region_level_data();
     }
 
     /// A region's own save: its chunks and entities (`save_level_pass`, which leaves the level's data to the

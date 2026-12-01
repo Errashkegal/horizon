@@ -2961,10 +2961,11 @@ impl Game<'_> {
         self.native_lifecycle.begin_close();
         self.native_configs_server_stop();
         log("INFO", "Stopping server");
-        // Players away in resident regions come home first: the logout callbacks and the player saves below
-        // walk the server's own hub, which does not hold them, and each callback fires only once.
+        // Each resident region stops on its own game, with none brought home: its players leave, are saved and
+        // sent away there, and its part of the level is written (region_saves.rs). The leave, saves and kicks below
+        // are for the players the server's own game holds.
         if !crashed {
-            self.land_residents();
+            self.stop_regions();
         }
         self.native_players_leaving();
         log("INFO", "Saving players");

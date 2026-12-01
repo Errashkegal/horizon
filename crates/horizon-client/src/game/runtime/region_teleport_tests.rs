@@ -2030,7 +2030,7 @@ fn two_players_walk_together_until_their_regions_merge_and_apart_until_they_spli
         let bravo_at = find(&mut game, "Bravo").unwrap().position;
         assert!(bravo_at[0] > 400.0, "Bravo walked back east: {bravo_at:?}");
 
-        // The server stops (every region comes home, the players and the level are saved), and the world opens again.
+        // The server stops (each region saves its players and ground, the server its own), and the world opens again.
         game.stop_dedicated(false).expect("the stop's save");
         drop(game);
         drop((alpha, bravo));

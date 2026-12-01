@@ -968,7 +968,8 @@ leave, death or respawn, no save and no native mod. These do, and only the regio
   hold;
 - as a fallback, a region whose tick ends with something only the server thread does still queued: a trip into
   another level, a player's command or a native mod's menu event (each is normally handed on during the tick);
-- a stop, and closing the world: every region comes back and the whole level is saved once the ticks have ended.
+- closing the world (a dedicated server's `stop` brings none back): every region comes back and the whole level is
+  saved once the ticks have ended.
 
 **Order and randomness.** Regions tick at the same time, so what happens in one region and in another in the same
 tick has no order between them. Each region has a random of its own (the level's, and the one block ticks use),
@@ -1127,7 +1128,8 @@ tick before they do.
 and the level's own files (`level.dat`, the border, forced chunks, maps, scores), and each region writes its own
 chunks, entities, players' files and raids on its thread at the end of its next tick, through each region file's
 lock. A save that fails is logged (`the autosave failed`) and tried again; it never stops the server. `stop` brings
-every region home and saves the whole level once the ticks have ended. A save that writes none of the entities in
+no region home either: each region stops between two ticks, its players leave, are saved and sent away there, and
+it writes its own part with its chunks on disk, while the server thread does the same for what it holds. A save that writes none of the entities in
 memory logs `regions: save lost entities`: please report it.
 
 **Native mods** are called on the region that owns the player or chunk a hook is about: a player's packets,
