@@ -914,8 +914,8 @@ fn region_is_spent(w: &Game<'_>) -> bool {
 pub(super) fn wants_land(w: &Game<'_>) -> bool {
     // A respawn at the world spawn of the region's own level waits for chunks in the region, as any region's
     // player does: only a trip between levels is the server thread's.
-    let trips_between_levels = w.has_trip_between_levels();
-    if !w.level_teleports.is_empty() || trips_between_levels {
+    // A level teleport is handed off where it runs (`run_level_teleports`): one queued now runs at its next tick.
+    if w.has_trip_between_levels() {
         return true;
     }
     // An arrival whose exit reaches past the region's ground, and a vehicle that carries a player into a

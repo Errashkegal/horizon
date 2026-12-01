@@ -70,3 +70,49 @@ fn commands_and_quiet_lines_left_at_a_regions_tick_end_run_in_its_next_ticks_wit
         });
     });
 }
+
+/// A player a region holds sent into another level (a native mod's teleport, a respawn whose block is gone) is
+/// handed to the server thread with all they carry, as a command's teleport is: the region does not open the
+/// other level, nor come home for it.
+#[test]
+#[ignore = "daily"]
+fn a_level_teleport_of_a_regions_player_hands_them_off_with_no_landing() {
+    crate::game::region_teleport_tests::on_server_stack(|| {
+        region_of_two_far_players(|a, spare, _shared, spares| {
+            spares.give(spare);
+            a.lan
+                .as_mut()
+                .unwrap()
+                .hub
+                .update_guest(12, |g| g.xp_level = 17)
+                .unwrap();
+            let dim = a.dim;
+            a.level_teleports
+                .push(super::server_travel::LevelTeleport {
+                    conn: 12,
+                    dim: super::Dim::Nether,
+                    at: [40.5, 70.0, -8.5],
+                    rotation: Some([45.0, 5.0]),
+                    vehicle: None,
+                });
+            a.run_level_teleports();
+            assert!(!wants_land(a));
+            assert_eq!(a.dim, dim, "the region still holds its own level alone");
+            assert_eq!(guest_conns(a), [13]);
+            let handed = a.regions.tasks.take_handoffs(|_| true);
+            assert_eq!(handed.len(), 1);
+            let h = &handed[0];
+            assert_eq!(h.kit.guest.conn, 12);
+            assert_eq!(h.kit.guest.xp_level, 17, "what they carry goes with them");
+            assert_eq!(h.from, dim);
+            assert_eq!(
+                h.arrival,
+                super::region_tasks::Arrival {
+                    dim: super::Dim::Nether,
+                    position: [40.5, 70.0, -8.5],
+                    rotation: Some([45.0, 5.0]),
+                }
+            );
+        });
+    });
+}

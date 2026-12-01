@@ -1649,6 +1649,21 @@ impl Game<'_> {
                 );
                 continue;
             };
+            // A region's game holds one level: its player goes where the teleport puts them by the same hand-off
+            // as a command's teleport (`teleport_player_task`), to the region that owns the place or the server
+            // thread, with no region brought home.
+            if self.regions.link.is_some() {
+                let uuid = host.hub.guests[i].uuid;
+                self.teleport_player_task(
+                    uuid,
+                    super::region_tasks::Arrival {
+                        dim: t.dim,
+                        position: t.at,
+                        rotation: t.rotation,
+                    },
+                );
+                continue;
+            }
             let source = self.dim;
             if t.dim != source {
                 drop_hook(host, t.conn);
