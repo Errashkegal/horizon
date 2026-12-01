@@ -2541,6 +2541,10 @@ impl Game<'_> {
         // catalysts that answer them.
         self.tick_sculk_entities();
         self.tick_sculk_blocks()?;
+        // `entityManager.tick()` after every block entity ticker, as the server's tick ends its level pass
+        // (`tick_world`): the chunks its own streamer loaded before this pass have their entities loaded from the
+        // next, and block-tick from then on. Without it they stayed pending: no furnace or hopper there ever ticked.
+        self.world.entities_pending.clear();
         // Sleep: the night is skipped by the server, which sums what the regions report; a skipped night wakes
         // this region's players too.
         if self

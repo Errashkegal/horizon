@@ -2611,6 +2611,9 @@ fn a_map_and_locate_used_from_two_regions_at_once_lose_nothing_and_land_nothing(
 #[path = "region_teleport_tests/commands.rs"]
 mod commands;
 
+#[path = "region_teleport_tests/block_entities.rs"]
+mod block_entities;
+
 #[path = "incoming_tests/region_players_tests.rs"]
 mod region_players_tests;
 
