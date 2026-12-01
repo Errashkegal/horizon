@@ -1013,7 +1013,14 @@ impl Game<'_> {
         self.save = Arc::clone(&from.save);
         self.world_biomes = from.world_biomes.clone();
         self.end.set_locator(from.end.locator());
-        self.dim = from.dim;
+        if self.dim != from.dim {
+            self.dim = from.dim;
+            // Its entities are the level's it now holds: bound under the level it was made for (a spare game is
+            // made in the Overworld), a lookup by id in another level's region looked for them in a level it does
+            // not hold and found nothing (`/kill` of the End's dragon in the island's region).
+            let journal = self.resident_entities.table.borrow().producer();
+            self.bind_resident_owners(&journal, self.dim.key(), true);
+        }
         // The task queues are the server's, one set for all its games, and so is the global tick.
         self.regions.tasks = Arc::clone(&from.regions.tasks);
         self.regions.global = Arc::clone(&from.regions.global);
