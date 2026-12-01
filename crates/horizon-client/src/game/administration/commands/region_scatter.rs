@@ -20,6 +20,10 @@
 //!   chain there (`test_home`);
 //! - `@p`, `@r` and a players' `limit=`/`sort=` pick among every region's players from the shared roster
 //!   (`pin_picks`); the games the command runs in find the picked players they hold;
+//! - any other pick of a few (`@n`, `@e` with `limit=`/`sort=`, players by `tag=`, `scores=`, `team=`...) and the
+//!   selectors of an `execute` chain's leading tests (`if entity`, `if score`) ask every game for its candidates
+//!   and hold the command until they answer (`ask_picks`): it then runs where it was typed, as its sender, with
+//!   the picks sorted and cut once among all of them, and a test counting every game's matches;
 //! - `execute store` adds up every game's result (`store_across` in execute.rs).
 //!
 //! A game that runs a command sent for the targets it holds never sends it on; one given a command whole may, once.
@@ -851,12 +855,11 @@ impl Game<'_> {
         self.regions.routed_away = true;
     }
 
-    fn send_out(&mut self, plan: Plan, routed: bool, from_test: bool, root: &Context, ctx: &Context) {
-        let tasks = Arc::clone(&self.regions.tasks);
+    /// The sender of the command running here, as another game runs it: with the source now in place.
+    fn sender(&self, routed: bool) -> RemoteSource {
         let source = self.command_source.unwrap_or_else(|| self.player_source());
-        let origin = self.queue_id();
         let hops = self.regions.remote_source.as_ref().map_or(0, |s| s.hops);
-        let src = match self.regions.remote_source.clone() {
+        match self.regions.remote_source.clone() {
             // A command given on keeps the name and connection of whoever typed it.
             Some(mut first) => {
                 first.pos = source.pos;
@@ -884,7 +887,13 @@ impl Game<'_> {
                 routed,
                 hops: u8::from(routed),
             },
-        };
+        }
+    }
+
+    fn send_out(&mut self, plan: Plan, routed: bool, from_test: bool, root: &Context, ctx: &Context) {
+        let tasks = Arc::clone(&self.regions.tasks);
+        let origin = self.queue_id();
+        let src = self.sender(routed);
         let ids = match &plan {
             Plan::Entity(_) | Plan::Players(_) => Vec::new(),
             Plan::All => {
@@ -1034,6 +1043,301 @@ impl Game<'_> {
                 .clone()
                 .map_or_else(|| self.server_name(), Text::literal)
         })
+    }
+}
+
+/// Server ticks a command waits for every game's candidates for its picks before it runs with those that came.
+const PICK_TICKS: u64 = 20;
+
+/// What a selector picked among every game's entities is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PickUse {
+    /// The targets the command finds (`pins`).
+    Targets,
+    /// The score holders a test reads (`holder_pins`).
+    Holders,
+}
+
+/// One entity a game holds that passes a selector: its UUID, place and score holder name.
+type Candidate = (u128, [f64; 3], Option<String>);
+
+/// A command that waits for every game's candidates for its picks (`ask_picks`).
+pub(in crate::game) struct PendingPick {
+    root: Context,
+    ctx: Context,
+    src: RemoteSource,
+    picks: Vec<(Selector, PickUse)>,
+    rx: std::sync::mpsc::Receiver<Vec<Vec<Candidate>>>,
+    owed: usize,
+    got: Vec<Vec<Vec<Candidate>>>,
+    since: u64,
+    /// Where what the command does, once it runs, is told: the code that ran it holds the command for it.
+    answer: Sender<Outcome>,
+}
+
+/// A selector that picks a few (`@n`, `@p`, `@r`, `limit=`, `sort=`) whose candidates may be in other games and
+/// that the shared roster cannot pick (`pin_picks`): entities, or players with a filter it cannot check (`tag=`,
+/// `scores=`, `team=`, `gamemode=`...).
+fn picks_from_every_game(s: &Selector) -> bool {
+    !s.is_self()
+        && s.player_name.is_none()
+        && s.uuid.is_none()
+        && s.token.is_none()
+        && (s.limit != usize::MAX || !matches!(s.sort, Sort::Arbitrary))
+        && !picks_players_by_place(s)
+}
+
+/// The leading tests of an `execute` chain (`if`/`unless` before any modifier but `store`, run from the source
+/// as typed) whose selectors look beyond this game: `entity` counts every game's matches, and `score` reads the
+/// holders every game finds.
+fn leading_test_selectors(root: &Context) -> Vec<(Selector, PickUse)> {
+    let mut out = Vec::new();
+    if root.literals.first().map(String::as_str) != Some("execute") {
+        return out;
+    }
+    let mut c = Some(root);
+    while let Some(n) = c {
+        let word = n
+            .literals
+            .iter()
+            .map(String::as_str)
+            .find(|w| *w != "execute")
+            .unwrap_or("");
+        if word == "store" {
+            c = n.child.as_deref();
+            continue;
+        }
+        if !matches!(word, "if" | "unless") {
+            break;
+        }
+        if n.has("entity") {
+            if let Some(Arg::Entity(s)) = n.get("entities")
+                && !s.is_self()
+            {
+                out.push((s.clone(), PickUse::Targets));
+            }
+        } else if n.has("score") {
+            for name in ["target", "source"] {
+                if let Some(Arg::ScoreHolder(horizon_client::command::args::ScoreHolderArg::Selector(s))) =
+                    n.get(name)
+                    && !s.is_self()
+                {
+                    out.push((s.clone(), PickUse::Holders));
+                }
+            }
+        }
+        c = n.child.as_deref();
+    }
+    out
+}
+
+/// Sorts and cuts every game's candidates for `s` as `EntitySelector.findEntities` does its own: by distance
+/// from `origin` (`random` with `random`), then the first `limit`. The same entity found twice (it crossed
+/// between two games as they answered) counts once.
+fn pick_among(
+    s: &Selector,
+    origin: [f64; 3],
+    found: Vec<Candidate>,
+    random: &mut impl RandomSource,
+) -> Vec<Candidate> {
+    let mut seen = std::collections::HashSet::new();
+    let mut found: Vec<Candidate> = found.into_iter().filter(|c| seen.insert(c.0)).collect();
+    let d2 = |at: &[f64; 3]| -> f64 { (0..3).map(|i| (at[i] - origin[i]).powi(2)).sum() };
+    match s.sort {
+        Sort::Nearest => found.sort_by(|a, b| d2(&a.1).total_cmp(&d2(&b.1))),
+        Sort::Furthest => found.sort_by(|a, b| d2(&b.1).total_cmp(&d2(&a.1))),
+        Sort::Random => {
+            for i in (1..found.len()).rev() {
+                let j = random.next_int_bound(i as i32 + 1).unwrap_or(0) as usize;
+                found.swap(i, j);
+            }
+        }
+        Sort::Arbitrary => {}
+    }
+    found.truncate(s.limit.max(1));
+    found
+}
+
+impl Game<'_> {
+    /// The selectors of the command `root`/`ctx` that have to pick among every game's entities at once and are
+    /// not picked yet: a pick the roster cannot make among the targets the command is sent to, and the
+    /// selectors of the `execute` chain's leading tests.
+    fn unpicked(&self, root: &Context, ctx: &Context) -> Vec<(Selector, PickUse)> {
+        if !self.other_games() || !self.may_send_on() || self.exec.in_scatter {
+            return Vec::new();
+        }
+        let mut out: Vec<(Selector, PickUse)> = Vec::new();
+        // An `execute` fork after other modifiers would pick from a place this game has not reached yet, as in
+        // `pin_picks`.
+        let first = root
+            .literals
+            .iter()
+            .map(String::as_str)
+            .find(|w| *w != "execute");
+        if root.literals.first().map(String::as_str) != Some("execute") || matches!(first, Some("as" | "at")) {
+            out.extend(
+                plan_selectors(root, ctx)
+                    .into_iter()
+                    .filter(|s| picks_from_every_game(s))
+                    .map(|s| (s.clone(), PickUse::Targets)),
+            );
+        }
+        out.extend(leading_test_selectors(root));
+        out.retain(|(s, use_)| match use_ {
+            PickUse::Targets => self.pinned(s).is_none(),
+            PickUse::Holders => self.pinned_holders(s).is_none(),
+        });
+        out.dedup();
+        out
+    }
+
+    /// Asks every other game for its candidates for the picks the command `root`/`ctx` makes among every game's
+    /// entities, and holds the command until they answer (`run_answered_picks`): then it runs here, as its sender,
+    /// with the picks made among all of them. True when it is held: the sender is told what it does then.
+    pub(in crate::game) fn ask_picks(&mut self, root: &Context, ctx: &Context) -> bool {
+        let picks = self.unpicked(root, ctx);
+        if picks.is_empty() {
+            return false;
+        }
+        let tasks = Arc::clone(&self.regions.tasks);
+        let here = self.queue_id();
+        let src = self.sender(true);
+        let mut ids = tasks.live();
+        ids.push(SERVER);
+        ids.retain(|id| *id != here);
+        ids.sort_unstable();
+        ids.dedup();
+        let (tx, rx) = std::sync::mpsc::channel();
+        for &id in &ids {
+            let (tx, picks, src) = (tx.clone(), picks.clone(), src.clone());
+            tasks.region(id, move |g| {
+                let _ = tx.send(g.candidates(&picks, &src));
+            });
+        }
+        let (answer, told) = std::sync::mpsc::channel();
+        self.regions.picks.push(PendingPick {
+            root: root.clone(),
+            ctx: ctx.clone(),
+            src,
+            picks,
+            rx,
+            owed: ids.len(),
+            got: Vec::new(),
+            since: tasks.now(),
+            answer,
+        });
+        self.regions.scatter_rx.push((told, 1));
+        self.regions.routed_away = true;
+        true
+    }
+
+    /// The entities this game holds that pass each of `picks`, from the place `src` names, in the order this
+    /// game finds them. A region of another level has none for a selector bound to the source's level.
+    fn candidates(&mut self, picks: &[(Selector, PickUse)], src: &RemoteSource) -> Vec<Vec<Candidate>> {
+        let region = self.regions.link.is_some();
+        let source = super::execute::Source {
+            entity: None,
+            pos: src.pos,
+            rot: src.rot,
+            eyes: false,
+            silent: true,
+            store: None,
+            dimension: if region { self.dim } else { src.dim },
+            origin_dimension: if region { self.dim } else { src.dim },
+            origin_player: false,
+            level: src.level,
+            block: None,
+            cart: None,
+        };
+        self.with_command_frame(|game| {
+            game.with_source(source, |game| {
+                picks
+                    .iter()
+                    .map(|(s, _)| {
+                        if region && s.world_limited() && game.dim != src.dim {
+                            return Vec::new();
+                        }
+                        let every = Selector {
+                            limit: usize::MAX,
+                            sort: Sort::Arbitrary,
+                            ..s.clone()
+                        };
+                        game.select(&every)
+                            .into_iter()
+                            .filter_map(|t| {
+                                let at = game.target_position(t)?;
+                                let name = game.holder_name(t);
+                                let uuid = game.pick_uuid(t).or_else(|| {
+                                    let w = horizon_client::save::uuid_from_text(name.as_deref()?)?;
+                                    Some(w.iter().fold(0u128, |u, &x| u << 32 | u128::from(x as u32)))
+                                })?;
+                                Some((uuid, at, name))
+                            })
+                            .collect()
+                    })
+                    .collect()
+            })
+        })
+    }
+
+    /// Runs the held commands whose picks every game has answered (or that waited long enough): the picks are
+    /// made among this game's candidates and every answer, and the command runs here as its sender with them.
+    pub(in crate::game) fn run_answered_picks(&mut self) {
+        if self.regions.picks.is_empty() {
+            return;
+        }
+        let now = self.regions.tasks.now();
+        let mut due = Vec::new();
+        for mut p in std::mem::take(&mut self.regions.picks) {
+            while let Ok(found) = p.rx.try_recv() {
+                p.got.push(found);
+            }
+            if p.got.len() >= p.owed || now.saturating_sub(p.since) >= PICK_TICKS {
+                due.push(p);
+            } else {
+                self.regions.picks.push(p);
+            }
+        }
+        for p in due {
+            self.run_picked(p);
+        }
+    }
+
+    fn run_picked(&mut self, p: PendingPick) {
+        let mut found = self.candidates(&p.picks, &p.src);
+        for answer in p.got {
+            for (mine, theirs) in found.iter_mut().zip(answer) {
+                mine.extend(theirs);
+            }
+        }
+        let (mut pins, mut holders) = (Vec::new(), Vec::new());
+        for ((s, use_), found) in p.picks.iter().zip(found) {
+            let origin = [0, 1, 2].map(|i| s.pos[i].unwrap_or(p.src.pos[i]));
+            let picked = pick_among(s, origin, found, &mut self.world.random);
+            match use_ {
+                PickUse::Targets => pins.push((s.clone(), picked.iter().map(|c| c.0).collect())),
+                PickUse::Holders => holders.push((
+                    s.clone(),
+                    picked
+                        .iter()
+                        .filter_map(|c| c.2.as_deref().map(Holder::named))
+                        .collect(),
+                )),
+            }
+        }
+        let tasks = Arc::clone(&self.regions.tasks);
+        let part = Part {
+            id: tasks.next_scatter(),
+            root: p.root,
+            ctx: p.ctx,
+            src: p.src,
+            spread: tasks.spread(self.queue_id(), Vec::new()),
+            pins,
+            holders,
+            sums: false,
+            from_test: false,
+        };
+        self.run_scatter_part(&part, p.answer);
     }
 }
 

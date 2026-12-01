@@ -257,7 +257,7 @@ impl Game<'_> {
     // ---- score holders ---------------------------------------------------
 
     /// `ScoreHolder.getScoreboardName`: the player's name, an entity's UUID.
-    pub(super) fn holder_name(&mut self, t: Target) -> Option<String> {
+    pub(in crate::game) fn holder_name(&mut self, t: Target) -> Option<String> {
         match t {
             Target::Player => Some(self.acting_player_name().to_owned()),
             Target::Guest(conn) => self.command_guest(conn).map(|g| g.name.clone()),

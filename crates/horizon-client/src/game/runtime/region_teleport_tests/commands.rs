@@ -312,3 +312,140 @@ fn commands_on_blocks_scores_and_functions_run_where_they_belong_with_no_landing
         );
     });
 }
+
+/// Runs `line` on the console and waits for what it is told, once every game it reached has answered. Empty when
+/// it reached no other game.
+fn console_told(game: &mut Game<'_>, line: &str) -> String {
+    let (tx, rx) = std::sync::mpsc::channel();
+    game.console_run_line(line);
+    if !game.hold_console_scatter(Vec::new(), Some(tx)) {
+        return String::new();
+    }
+    let mut told = String::new();
+    until(game, &format!("the console told of `{line}`"), 120, |_| {
+        rx.try_recv().map(|s| told = s).is_ok()
+    });
+    told
+}
+
+/// How many entities of every region and level the console's `execute if entity` finds for `selector`.
+fn console_count(game: &mut Game<'_>, selector: &str) -> Option<i32> {
+    console_told(
+        game,
+        &format!("execute store result score #count pts if entity {selector}"),
+    );
+    game.score.board.score("#count", "pts").map(|s| s.value)
+}
+
+/// Two villagers, one near Alpha at the spawn and one on Bravo's ground in another region, and the commands that
+/// pick among every region's entities and players at once: the console's `execute if entity` counts both, its
+/// `data get entity @e[…,limit=1]` reads the far one; Alpha's `@n`, `sort=furthest`, and picks of players by
+/// `tag=`, `scores=` and `team=` find what Bravo's region holds; `execute if score` reads a holder a region holds.
+/// No region comes home for any of them.
+#[test]
+#[ignore = "daily"]
+fn selectors_that_pick_a_few_or_filter_find_entities_and_players_in_every_region_with_no_landing() {
+    crate::game::region_teleport_tests::on_server_stack(|| {
+        let mut resources = None;
+        let (mut game, port) = serve_by_regions(&mut resources, "region-selector-picks", 2);
+        let bots: Vec<Bot> = ["Alpha", "Bravo"]
+            .into_iter()
+            .map(|n| join_bot(&mut game, port, n))
+            .collect();
+        let alpha = &bots[0];
+        until(&mut game, "the bots in the world", 120, |g| {
+            bots.iter()
+                .all(|b| find(g, b.name).is_some() && b.position().is_some())
+        });
+        let y = find(&mut game, "Alpha").unwrap().position[1];
+        let yi = y.floor() as i32;
+        let hub = &mut game.lan.as_mut().unwrap().hub;
+        for b in &bots {
+            hub.ops.insert(offline_uuid(b.name), 4);
+        }
+        hub.refresh_permissions();
+        let bravo_at = [4800.5, y, 5.5];
+        let conn = guest_conn(&game, "Bravo");
+        game.teleport_to(Target::Guest(conn), bravo_at, None, true);
+        until(&mut game, "Alpha and Bravo in two regions", 300, |g| {
+            regions_of(g, Dim::Overworld) == 2
+                && bots
+                    .iter()
+                    .all(|b| find(g, b.name).is_some_and(|h| h.region.is_some()))
+        });
+        until(&mut game, "Bravo's ground in their region", 180, |g| {
+            block_near(g, "Bravo", [4803, yi, 5]).is_some()
+        });
+        let base = connection_landings(&game);
+
+        game.console_run_line("scoreboard objectives add pts dummy");
+        game.console_run_line(&format!(
+            "summon minecraft:villager 3 {yi} 3 {{Tags:[\"near\"],NoAI:1b}}"
+        ));
+        game.console_run_line(&format!(
+            "summon minecraft:villager 4803 {yi} 5 {{Tags:[\"far\"],NoAI:1b}}"
+        ));
+        until(&mut game, "the far villager in Bravo's region", 180, |g| {
+            in_region(g, "Bravo", |w| {
+                w.mobs
+                    .iter()
+                    .any(|m| w.target_type(Target::Mob(m.id)) == "minecraft:villager")
+            })
+            .unwrap_or(false)
+        });
+        // The console's tests and reads find the villager Bravo's region holds.
+        assert_eq!(
+            console_count(&mut game, "@e[type=minecraft:villager]"),
+            Some(2),
+            "`execute if entity` counts the villagers of every region"
+        );
+        let told = console_told(&mut game, "data get entity @e[type=minecraft:villager,tag=far,limit=1] Tags");
+        assert!(told.contains("far"), "the far villager's tags were read: {told}");
+
+        // Alpha's picks among every region's entities: the nearest villager tagged `far`, and the furthest one.
+        alpha.command("tag @n[type=minecraft:villager,tag=far] add nearest_far");
+        alpha.command("tag @e[type=minecraft:villager,sort=furthest,limit=1] add furthest");
+        until(&mut game, "the far villager tagged twice", 180, |g| {
+            console_count(g, "@e[tag=far,tag=nearest_far,tag=furthest]") == Some(1)
+        });
+        assert_eq!(
+            console_count(&mut game, "@e[tag=near,tag=furthest]"),
+            Some(0),
+            "the near villager is not the furthest"
+        );
+
+        // Picks of players by what only their region knows: a tag, a score and a team.
+        game.console_run_line("tag Bravo add picked");
+        game.console_run_line("scoreboard players set Bravo pts 3");
+        game.console_run_line("team add blue");
+        game.console_run_line("team join blue Bravo");
+        alpha.command("give @p[tag=picked] minecraft:diamond 1");
+        alpha.command("give @r[scores={pts=3}] minecraft:emerald 1");
+        alpha.command("give @a[team=blue,limit=1] minecraft:gold_ingot 1");
+        until(&mut game, "Bravo's picked items", 180, |g| {
+            ["minecraft:diamond", "minecraft:emerald", "minecraft:gold_ingot"]
+                .iter()
+                .all(|item| carried(g, "Bravo", item) == 1)
+        });
+        for item in ["minecraft:diamond", "minecraft:emerald", "minecraft:gold_ingot"] {
+            assert_eq!(carried(&mut game, "Alpha", item), 0, "Alpha was not picked for {item}");
+        }
+
+        // `execute if score` on a holder Bravo's region holds.
+        console_told(
+            &mut game,
+            "execute if score @p[tag=picked] pts matches 3 run scoreboard players set #scored pts 1",
+        );
+        assert_eq!(
+            game.score.board.score("#scored", "pts").map(|s| s.value),
+            Some(1),
+            "the test read Bravo's score"
+        );
+
+        assert_eq!(
+            connection_landings(&game),
+            base,
+            "no landing for the picks"
+        );
+    });
+}

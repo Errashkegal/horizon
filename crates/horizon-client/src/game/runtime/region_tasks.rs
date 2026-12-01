@@ -471,6 +471,8 @@ impl Game<'_> {
                 (task.run)(self);
             }
         }
+        // The commands whose picks every game has answered (region_scatter.rs).
+        self.run_answered_picks();
     }
 
     /// The server thread's tick: counts it, and retires the entity tasks whose entity nobody holds any more.

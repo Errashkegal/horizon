@@ -1022,9 +1022,13 @@ ticks as a vanilla server or as with regions off.
   - **Picks look in every region.** `@p`, `@r` and a players' selector with `limit=` or `sort=` pick among every
     region's and level's players at once, from where each stood at the end of their region's last tick (at most a
     tick old), as vanilla picks among the server's: `execute positioned 4800 64 0 run give @p diamond` gives it to
-    the player nearest that place, wherever their region. A pick with a filter the shared player list cannot answer
-    (`tag=`, `scores=`, `team=`, `gamemode=`, `level=`, `nbt=`, `advancements=`, `predicate=`, a rotation) picks among
-    the sender's region's players, and so do `@n` and `@e` with `limit=` or `sort=` (entities are not on the list);
+    the player nearest that place, wherever their region. Any other pick (`@n`, `@e` with `limit=` or `sort=`, or a
+    players' pick with a filter the shared player list cannot answer: `tag=`, `scores=`, `team=`, `gamemode=`...)
+    asks every region for the entities that pass it and runs the command once they have answered, a tick or two
+    later, with the pick sorted and cut once among all of them. So do the selectors of the tests an `execute` chain
+    begins with: `execute if entity @e[type=villager]` counts the villagers of every region, and `execute if score`
+    reads a holder any region holds. A command held so runs as its sender with no entity of their own (`@s` finds
+    nobody), and in a function after the lines that follow it;
   - **Results add up.** `execute store` and the count a command reports add up what every region did:
     `execute store result score #players n run give @a stick` stores how many players got one in all regions. The
     total is stored on the server thread's game, the global tick's, once every region has answered (a tick or two
@@ -1146,8 +1150,7 @@ whoever needs them next, so what changed there since the last save is lost. A ra
 lost until the next restart. The other regions tick on, and the log names the region and why.
 
 **Known gaps.** A region's streamer does not yet finish ground it was not lent: a chunk at the very edge of what the
-server had loaded can stay unlit in a region and run no block ticks there. `@n`, and `@e` with `limit=` or `sort=`,
-pick in the sender's region only.
+server had loaded can stay unlit in a region and run no block ticks there.
 
 ### Mob AI far from players: `[entities] dab`
 

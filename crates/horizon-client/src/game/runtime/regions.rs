@@ -431,6 +431,9 @@ pub(super) struct RegionState {
         std::sync::mpsc::Receiver<super::region_tasks::Outcome>,
         usize,
     )>,
+    /// The commands that wait for every game's candidates for a selector that picks a few (`@n`, `limit=`,
+    /// `sort=`), a filter the shared roster cannot check, or an `execute if` test (region_scatter.rs, `ask_picks`).
+    pub(super) picks: Vec<super::commands::region_scatter::PendingPick>,
     /// The command now running here gave its work to another game whole (`route_out`): what it did here is not
     /// what it did, and the sender is told what that game answers.
     pub(super) routed_away: bool,

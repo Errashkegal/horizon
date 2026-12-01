@@ -316,6 +316,11 @@ impl Game<'_> {
             self.route_out(home, root, ctx);
             return Ok(0);
         }
+        // A selector that picks a few among every game's entities, or a test that counts them, waits for every
+        // game's candidates; the command runs once they are in (region_scatter.rs).
+        if self.ask_picks(root, ctx) {
+            return Ok(0);
+        }
         // A command that works on targets other regions hold is sent to them as well, and runs here for
         // what this game holds (region_scatter.rs).
         let pinned = self.exec.pins.len();
@@ -1304,7 +1309,12 @@ impl Game<'_> {
             let Some(Arg::Entity(sel)) = c.get("entities").cloned() else {
                 return Ok((false, 0));
             };
-            let n = self.select(&sel).len() as i32;
+            // Picked among every game's entities (region_scatter.rs, `ask_picks`): all of them count, wherever
+            // they are.
+            let n = match self.pinned(&sel) {
+                Some(found) if self.other_games() => found.len(),
+                _ => self.select(&sel).len(),
+            } as i32;
             return Ok((n > 0, n));
         }
         if c.has("loaded") {
