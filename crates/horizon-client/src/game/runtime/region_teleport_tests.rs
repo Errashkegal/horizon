@@ -2310,16 +2310,29 @@ fn raid_bars(bot: &Bot) -> Vec<(Vec<String>, bool)> {
 #[ignore = "daily"]
 fn a_raid_runs_its_waves_and_its_bar_in_the_region_of_its_village_with_no_landing() {
     let mut resources = None;
-    let (mut game, bots, y) =
+    let (mut game, bots, _) =
         regions_apart_seeing(&mut resources, "region-raid", &["Alpha", "Bravo"], 6, |g| {
             // Easy: three waves.
             g.ui.difficulty = 1;
             g.world.health_rules.difficulty = horizon_world::food::Difficulty::Easy;
         });
     let base = connection_landings(&game);
-    let (bx, by, bz) = (4800, y.floor() as i32, 5);
-    // A village by Bravo: a bed a villager claims.
+    let (bx, bz) = (4800, 5);
+    // The ground around the village loaded in Bravo's region: a wave is spawned within a few blocks of it, on
+    // loaded and entity-ticking chunks (`findRandomSpawnPos`), and the countdown is cut short below.
+    until(&mut game, "the village's ground in Bravo's region", 120, |g| {
+        in_region(g, "Bravo", |w| {
+            (-1..=1).all(|dx| (-1..=1).all(|dz| w.world.chunks.contains_key(&((bx >> 4) + dx, (bz >> 4) + dz))))
+        }) == Some(true)
+    });
+    // A village by Bravo, on the ground: a bed a villager claims. A raid's wave spawns on the surface no more than
+    // 96 blocks from its centre, and Bravo stands well above this flat world's ground.
+    let bravo = guest_conn_in(&mut game, "Bravo");
     let started = in_region(&mut game, "Bravo", |w| {
+        let by = w.surface_height(bx, bz);
+        // Bravo by it, within the raid's reach (its bar is for the players near it).
+        let at = [f64::from(bx) + 0.5, f64::from(by), f64::from(bz) + 0.5];
+        w.teleport_to(Target::Guest(bravo), at, None, true);
         for line in [
             format!(
                 "setblock {} {by} {} minecraft:white_bed[part=foot,facing=north]",
@@ -2400,11 +2413,13 @@ fn a_raid_runs_its_waves_and_its_bar_in_the_region_of_its_village_with_no_landin
                 .any(|t| t.contains("event.minecraft.raid.victory"))
         })
     });
+    // From its start: the raid's own title came first. (Its "raiders remaining" title shows only while one or
+    // two raiders are alive at a twentieth tick, and each wave here is killed as it spawns.)
     let bars = raid_bars(&bots[1]);
     assert!(
         bars.iter().any(|(titles, _)| titles
-            .iter()
-            .any(|t| t.contains("event.minecraft.raid.raiders_remaining"))),
+            .first()
+            .is_some_and(|t| t.contains("\"event.minecraft.raid\""))),
         "{bars:?}"
     );
     assert!(raid_bars(&bots[0]).is_empty(), "Alpha saw no raid bar");
