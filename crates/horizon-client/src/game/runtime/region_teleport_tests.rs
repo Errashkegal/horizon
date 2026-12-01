@@ -332,6 +332,9 @@ struct Held {
     position: [f64; 3],
     dimension: String,
     region: Option<u64>,
+    /// The server takes their moves: their client said it loaded (or the wait ran out), and no teleport or hold
+    /// for chunks is pending (`hasClientLoaded`, `awaitingPositionFromClient`).
+    moves: bool,
 }
 
 /// The player `name` wherever the server holds them: its own game, or a resident region's that is at rest.
@@ -348,6 +351,7 @@ fn find(game: &mut Game<'_>, name: &str) -> Option<Held> {
             position: g.position,
             dimension: g.dimension.clone(),
             region: None,
+            moves: takes_moves(g),
         });
     }
     for set in game.regions.resident.values_mut() {
@@ -368,10 +372,15 @@ fn find(game: &mut Game<'_>, name: &str) -> Option<Held> {
                 position: g.position,
                 dimension: g.dimension.clone(),
                 region: Some(slot.uid),
+                moves: takes_moves(g),
             });
         }
     }
     None
+}
+
+fn takes_moves(g: &horizon_client::lan::guest::Guest) -> bool {
+    g.client_loaded() && !g.landing && g.awaiting_teleport.is_none()
 }
 
 /// How many resident regions the Overworld has.
@@ -938,6 +947,13 @@ fn bots_exploring_in_separate_regions_load_their_terrain_without_landing() {
     });
     until(&mut game, "Bravo told where it stands", 60, |_| {
         is(bots[1].position(), [4800.5, y, 5.5])
+    });
+    // A client walks once it has loaded where it stands: until then the server ignores its moves (vanilla's
+    // `hasClientLoaded`, and the hold while the chunks there load), and a bot that walked on regardless would be
+    // more than ten blocks from where the server holds it by its first move that counts.
+    until(&mut game, "the bots' moves taken", 60, |g| {
+        bots.iter()
+            .all(|b| find(g, b.name).is_some_and(|h| h.moves))
     });
     // Both walk on, a flying player's pace: a block every other tick (100 ms: a region ticks on its own schedule,
     // not with the server's loop), 600 blocks (nearly forty sections of new ground each).
