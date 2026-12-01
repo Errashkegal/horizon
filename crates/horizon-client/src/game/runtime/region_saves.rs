@@ -8,6 +8,12 @@
 //!
 //! The ask reaches a region at the start of its next tick, wherever it is in its own schedule.
 //! A region's save that fails (an entity pass of its own outstanding) is tried again at the end of its next tick.
+//! An entity handed to another region while a round runs ([`Parcel`](super::region_entities::Parcel)) is in
+//! exactly one save of it. Its parcel carries the last round its sender wrote it in. A region that has not written
+//! that round yet holds the parcel until it has (its own write of the round would add a second copy); a game that
+//! has written a later round than the parcel's writes its entities again once it has taken the parcel in (the
+//! sender's write of that round leaves it out, and so did its own).
+//!
 //! A dedicated server's stop brings no region home either: each region's players leave, are saved and sent away,
 //! and its part is written, on its own game while it rests (`stop_region`). Closing the world still brings every
 //! region home first.
@@ -24,6 +30,11 @@ pub(super) struct SaveRounds {
     /// the last one it ran.
     pub(super) due: Option<(u64, bool)>,
     pub(super) saved: u64,
+    /// A region's game: whether the last round it ran waited for the disk.
+    saved_flush: bool,
+    /// Entities taken in from a parcel the last round this game wrote left out: written again
+    /// ([`Game::write_crossed_entities`]).
+    pub(super) resave: bool,
 }
 
 impl Game<'_> {
@@ -62,12 +73,60 @@ impl Game<'_> {
         match self.save_region(flush) {
             Ok(()) => {
                 self.regions.saves.saved = round;
+                self.regions.saves.saved_flush = flush;
                 self.regions.saves.due = None;
+                // The parcels held for this round are taken in now that it is written without them.
+                self.release_held_parcels();
             }
             Err(e) => log::warn!(
                 "a region of {} did not save, tried again after its next tick: {e}",
                 self.dim.id()
             ),
+        }
+    }
+
+    /// The last save round this game's write holds what it holds: a region's own last save; the server's game
+    /// writes its part of a round when it asks for it.
+    pub(super) fn save_round_written(&self) -> u64 {
+        let saves = &self.regions.saves;
+        if self.regions.worker {
+            saves.saved
+        } else {
+            saves.asked
+        }
+    }
+
+    /// The entities this game holds, written again because a parcel taken in brought entities the last round it
+    /// wrote left out (region_saves.rs). A region with a save due writes them in it at the end of this tick.
+    pub(super) fn write_crossed_entities(&mut self) {
+        if !std::mem::take(&mut self.regions.saves.resave) || self.region_abandoned() {
+            return;
+        }
+        let saves = &self.regions.saves;
+        let flush = if self.regions.worker {
+            if saves.due.is_some() {
+                return;
+            }
+            saves.saved_flush
+        } else {
+            saves.asked > 0 && saves.flush == saves.asked
+        };
+        let written = self.save_entities(false).and_then(|()| {
+            if flush {
+                self.save.flush()
+            } else {
+                Ok(())
+            }
+        });
+        if let Err(e) = written {
+            log::warn!(
+                "regions: the entities {} took in during a save were not written: {e}",
+                self.dim.id()
+            );
+            if self.regions.worker {
+                let saves = &mut self.regions.saves;
+                saves.due = Some((saves.saved, flush));
+            }
         }
     }
 

@@ -222,3 +222,62 @@ fn a_pearl_that_lands_in_another_region_takes_its_thrower_there() {
         });
     });
 }
+
+/// The saved copies of the entity with `uuid` in the chunks around the test's two regions, read by a save handle
+/// opened afresh on the level's folder: what a reopened world finds.
+fn saved_copies(game: &Game<'_>, uuid: [i32; 4]) -> usize {
+    let reopened = horizon_client::save::SaveDir::new(
+        game.save.root.clone(),
+        horizon_client::save::LevelShape::OVERWORLD,
+    );
+    let wanted = horizon_core::nbt::Tag::IntArray(uuid.to_vec());
+    let far_chunk = (FAR as i32) >> 4;
+    [0, far_chunk]
+        .into_iter()
+        .flat_map(|cx| (cx - 1..=cx + 1).flat_map(move |x| (-1..=1).map(move |z| (x, z))))
+        .flat_map(|(x, z)| reopened.load_entities(x, z))
+        .filter(|t| t.get("UUID") == Some(&wanted))
+        .count()
+}
+
+/// An entity that crosses into another region while a save round runs is in exactly one region's save of that
+/// round: one that crosses after its region saved and before the new one did (the new region takes it in once its
+/// own save has run), and one that crosses before its region saved, into a region that already had (the new one
+/// writes its entities again).
+#[test]
+#[ignore = "daily"]
+fn an_entity_crossing_regions_during_a_save_round_is_saved_exactly_once() {
+    crate::game::region_teleport_tests::on_server_stack(|| {
+        region_of_two_far_players(|a, spare, _shared, spares| {
+            spares.give(spare);
+            let mut b = a.region_topology().born.into_iter().next().unwrap().game;
+            // As the server makes its spares (`collect_region_games`): a region game on the level's folder.
+            b.regions.worker = true;
+            b.save = std::sync::Arc::clone(&a.save);
+            let cow = a.res.mob_types().get("minecraft:cow").unwrap().clone();
+            let (early, late) = ([7, 1, 1, 1], [7, 2, 2, 2]);
+            a.mobs.push(Mob::new(801, cow.clone(), Vec3::new(4.5, 64.0, 4.5), 0.0));
+            a.mobs.push(Mob::new(802, cow, Vec3::new(6.5, 64.0, 6.5), 0.0));
+            a.persist.uuids.insert(801, early);
+            a.persist.uuids.insert(802, late);
+
+            // Round 1: A saves with cow 801, which then crosses; B took the ask and saves at its tick's end.
+            a.take_save_ask((1, 1));
+            a.save_region_if_due();
+            b.take_save_ask((1, 1));
+            cross(a, &mut b, FAR, &[801]);
+            b.save_region_if_due();
+            assert_eq!(saved_copies(a, early), 1, "round 1: the cow that crossed after A's save");
+            assert!(mob_ids(&b).contains(&801), "B holds it once its save has run");
+
+            // Round 2: B saves first; cow 802 crosses from A before A has taken the ask.
+            b.take_save_ask((2, 2));
+            b.save_region_if_due();
+            cross(a, &mut b, FAR, &[802]);
+            a.take_save_ask((2, 2));
+            a.save_region_if_due();
+            assert_eq!(saved_copies(a, late), 1, "round 2: the cow that crossed before A's save");
+            assert_eq!(saved_copies(a, early), 1, "round 2: the first cow");
+        });
+    });
+}

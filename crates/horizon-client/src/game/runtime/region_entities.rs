@@ -46,6 +46,8 @@ const FAR_TARGET_RETRY_TICKS: u64 = 20;
 pub(super) struct Crossing {
     /// Parcels for a level that is not in place: the server thread's game takes them in when it ticks that level.
     pub(super) waiting: Vec<Parcel>,
+    /// Parcels sent after a save round this game has not written yet: taken in once it has (region_saves.rs).
+    held: Vec<Parcel>,
     /// Mobs whose target is in another region: the target's UUID and the question asked about it.
     targets: FxHashMap<u32, FarRef>,
     /// Mobs whose lead's holder is in another region: the question asked about the holder.
@@ -93,6 +95,8 @@ enum Far {
 #[derive(Default)]
 pub(super) struct Parcel {
     pub(super) dim: Option<Dim>,
+    /// The last save round its sender wrote its entities in (region_saves.rs).
+    saved: u64,
     pub(super) mobs: Vec<Mob>,
     dropped: Vec<super::ItemEntity>,
     orbs: Vec<super::ExperienceOrb>,
@@ -133,6 +137,7 @@ impl Crossing {
     /// What a region game that merges into this one, or goes home, kept about crossings.
     pub(super) fn absorb(&mut self, other: &mut Crossing) {
         self.waiting.append(&mut other.waiting);
+        self.held.append(&mut other.held);
         self.targets.extend(other.targets.drain());
         self.leashes.extend(other.leashes.drain());
         self.follow.extend(other.follow.drain());
@@ -446,6 +451,7 @@ impl Game<'_> {
             .iter()
             .map(|_| Parcel {
                 dim: Some(self.dim),
+                saved: self.save_round_written(),
                 ..Parcel::default()
             })
             .collect();
@@ -612,6 +618,16 @@ impl Game<'_> {
             self.regions.crossing.waiting.push(parcel);
             return;
         }
+        // In exactly one save of each round: held until this game has written the round its sender wrote it in,
+        // and written again if this game has written a later one (region_saves.rs).
+        let written = self.save_round_written();
+        if parcel.saved > written {
+            self.regions.crossing.held.push(parcel);
+            return;
+        }
+        if parcel.saved < written {
+            self.regions.saves.resave = true;
+        }
         let n = parcel.len() as u64;
         let Parcel {
             mobs,
@@ -633,6 +649,7 @@ impl Game<'_> {
             memory,
             far,
             dim: _,
+            saved: _,
         } = parcel;
         self.mobs.extend(mobs);
         self.dropped.extend(dropped);
@@ -729,6 +746,24 @@ impl Game<'_> {
         for p in now {
             self.adopt_parcel(p);
         }
+        self.write_crossed_entities();
+    }
+
+    /// The parcels held for a save round this game has written since, taken in.
+    pub(super) fn release_held_parcels(&mut self) {
+        if self.regions.crossing.held.is_empty() {
+            return;
+        }
+        let written = self.save_round_written();
+        let (now, later): (Vec<Parcel>, Vec<Parcel>) =
+            std::mem::take(&mut self.regions.crossing.held)
+                .into_iter()
+                .partition(|p| p.saved <= written);
+        self.regions.crossing.held = later;
+        for p in now {
+            self.adopt_parcel(p);
+        }
+        self.write_crossed_entities();
     }
 
     /// Hands the entities this game holds in another region's ground to that region, as a task for its next

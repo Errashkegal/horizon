@@ -473,6 +473,9 @@ impl Game<'_> {
         }
         // The commands whose picks every game has answered (region_scatter.rs).
         self.run_answered_picks();
+        // Parcels held for a save round written since, and the entities parcels brought after one.
+        self.release_held_parcels();
+        self.write_crossed_entities();
     }
 
     /// The server thread's tick: counts it, and retires the entity tasks whose entity nobody holds any more.
