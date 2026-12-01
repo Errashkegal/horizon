@@ -2288,6 +2288,20 @@ fn regions_apart_seeing<'a>(
     (game, bots, y)
 }
 
+/// Runs `test` on a thread with the server thread's stack (`integrated::server_thread_stack`): the server's tick
+/// runs on the test's thread here, and a raid's waves, the dragon's fight or `/locate` take more than the 2 MiB a
+/// test thread has.
+fn on_server_stack(test: impl FnOnce() + Send + 'static) {
+    let thread = std::thread::Builder::new()
+        .name("Server thread".into())
+        .stack_size(crate::game::integrated::server_thread_stack())
+        .spawn(test)
+        .unwrap();
+    if let Err(panic) = thread.join() {
+        std::panic::resume_unwind(panic);
+    }
+}
+
 /// The raid boss bars (`event.minecraft.raid…`) a bot was shown: each one's titles and whether it went.
 fn raid_bars(bot: &Bot) -> Vec<(Vec<String>, bool)> {
     bot.seen
@@ -2309,121 +2323,123 @@ fn raid_bars(bot: &Bot) -> Vec<(Vec<String>, bool)> {
 #[test]
 #[ignore = "daily"]
 fn a_raid_runs_its_waves_and_its_bar_in_the_region_of_its_village_with_no_landing() {
-    let mut resources = None;
-    let (mut game, bots, _) =
-        regions_apart_seeing(&mut resources, "region-raid", &["Alpha", "Bravo"], 6, |g| {
-            // Easy: three waves.
-            g.ui.difficulty = 1;
-            g.world.health_rules.difficulty = horizon_world::food::Difficulty::Easy;
+    on_server_stack(|| {
+        let mut resources = None;
+        let (mut game, bots, _) =
+            regions_apart_seeing(&mut resources, "region-raid", &["Alpha", "Bravo"], 6, |g| {
+                // Easy: three waves.
+                g.ui.difficulty = 1;
+                g.world.health_rules.difficulty = horizon_world::food::Difficulty::Easy;
+            });
+        let base = connection_landings(&game);
+        let (bx, bz) = (4800, 5);
+        // The ground around the village loaded in Bravo's region: a wave is spawned within a few blocks of it, on
+        // loaded and entity-ticking chunks (`findRandomSpawnPos`), and the countdown is cut short below.
+        until(&mut game, "the village's ground in Bravo's region", 120, |g| {
+            in_region(g, "Bravo", |w| {
+                (-1..=1).all(|dx| (-1..=1).all(|dz| w.world.chunks.contains_key(&((bx >> 4) + dx, (bz >> 4) + dz))))
+            }) == Some(true)
         });
-    let base = connection_landings(&game);
-    let (bx, bz) = (4800, 5);
-    // The ground around the village loaded in Bravo's region: a wave is spawned within a few blocks of it, on
-    // loaded and entity-ticking chunks (`findRandomSpawnPos`), and the countdown is cut short below.
-    until(&mut game, "the village's ground in Bravo's region", 120, |g| {
-        in_region(g, "Bravo", |w| {
-            (-1..=1).all(|dx| (-1..=1).all(|dz| w.world.chunks.contains_key(&((bx >> 4) + dx, (bz >> 4) + dz))))
-        }) == Some(true)
-    });
-    // A village by Bravo, on the ground: a bed a villager claims. A raid's wave spawns on the surface no more than
-    // 96 blocks from its centre, and Bravo stands well above this flat world's ground.
-    let bravo = guest_conn_in(&mut game, "Bravo");
-    let started = in_region(&mut game, "Bravo", |w| {
-        let by = w.surface_height(bx, bz);
-        // Bravo by it, within the raid's reach (its bar is for the players near it).
-        let at = [f64::from(bx) + 0.5, f64::from(by), f64::from(bz) + 0.5];
-        w.teleport_to(Target::Guest(bravo), at, None, true);
-        for line in [
-            format!(
-                "setblock {} {by} {} minecraft:white_bed[part=foot,facing=north]",
-                bx + 2,
-                bz + 2
-            ),
-            format!(
-                "setblock {} {by} {} minecraft:white_bed[part=head,facing=north]",
-                bx + 2,
-                bz + 1
-            ),
-        ] {
-            assert!(w.native_run_command_with_output(&line).success, "{line}");
-        }
-        let at = [f64::from(bx) + 3.5, f64::from(by), f64::from(bz) + 2.5];
-        let id = w
-            .spawn_mob(
-                "minecraft:villager",
-                at,
-                true,
-                crate::game::creatures::SpawnSite::Plain,
-            )
-            .expect("a villager");
-        let v = w.mobs.iter_mut().find(|m| m.id == id).unwrap();
-        v.no_ai = true;
-        v.extra.bed = Some([bx + 2, by, bz + 1]);
-        w.raid_command_create([bx, by, bz], 1)
-    });
-    assert_eq!(started, Some(true), "the raid starts in Bravo's region");
-    let raiders = [
-        "pillager",
-        "vindicator",
-        "evoker",
-        "witch",
-        "ravager",
-        "illusioner",
-        "vex",
-    ];
-    let mut waves_seen = std::collections::BTreeSet::new();
-    let mut num_groups = 0;
-    until(&mut game, "the raid won in Bravo's region", 900, |g| {
-        let state = in_region(g, "Bravo", |w| {
-            let (_, raid) = w.raiding.raids.map.iter_mut().next()?;
-            // Between waves the countdown is cut short, and each wave is beaten at once.
-            raid.cooldown_ticks = raid.cooldown_ticks.min(20);
-            let state = (raid.groups_spawned, raid.num_groups, raid.is_victory());
-            for r in raiders {
-                let _ = w.native_run_command_with_output(&format!("kill @e[type=minecraft:{r}]"));
+        // A village by Bravo, on the ground: a bed a villager claims. A raid's wave spawns on the surface no more than
+        // 96 blocks from its centre, and Bravo stands well above this flat world's ground.
+        let bravo = guest_conn_in(&mut game, "Bravo");
+        let started = in_region(&mut game, "Bravo", |w| {
+            let by = w.surface_height(bx, bz);
+            // Bravo by it, within the raid's reach (its bar is for the players near it).
+            let at = [f64::from(bx) + 0.5, f64::from(by), f64::from(bz) + 0.5];
+            w.teleport_to(Target::Guest(bravo), at, None, true);
+            for line in [
+                format!(
+                    "setblock {} {by} {} minecraft:white_bed[part=foot,facing=north]",
+                    bx + 2,
+                    bz + 2
+                ),
+                format!(
+                    "setblock {} {by} {} minecraft:white_bed[part=head,facing=north]",
+                    bx + 2,
+                    bz + 1
+                ),
+            ] {
+                assert!(w.native_run_command_with_output(&line).success, "{line}");
             }
-            Some(state)
-        })
-        .flatten();
-        let Some((spawned, groups, won)) = state else {
-            return false;
-        };
-        num_groups = groups;
-        if spawned > 0 {
-            waves_seen.insert(spawned);
-        }
-        assert_eq!(regions_of(g, Dim::Overworld), 2, "the regions stay apart");
-        assert!(
-            g.raiding.raids.map.is_empty(),
-            "the server's own game never holds the raid"
+            let at = [f64::from(bx) + 3.5, f64::from(by), f64::from(bz) + 2.5];
+            let id = w
+                .spawn_mob(
+                    "minecraft:villager",
+                    at,
+                    true,
+                    crate::game::creatures::SpawnSite::Plain,
+                )
+                .expect("a villager");
+            let v = w.mobs.iter_mut().find(|m| m.id == id).unwrap();
+            v.no_ai = true;
+            v.extra.bed = Some([bx + 2, by, bz + 1]);
+            w.raid_command_create([bx, by, bz], 1)
+        });
+        assert_eq!(started, Some(true), "the raid starts in Bravo's region");
+        let raiders = [
+            "pillager",
+            "vindicator",
+            "evoker",
+            "witch",
+            "ravager",
+            "illusioner",
+            "vex",
+        ];
+        let mut waves_seen = std::collections::BTreeSet::new();
+        let mut num_groups = 0;
+        until(&mut game, "the raid won in Bravo's region", 900, |g| {
+            let state = in_region(g, "Bravo", |w| {
+                let (_, raid) = w.raiding.raids.map.iter_mut().next()?;
+                // Between waves the countdown is cut short, and each wave is beaten at once.
+                raid.cooldown_ticks = raid.cooldown_ticks.min(20);
+                let state = (raid.groups_spawned, raid.num_groups, raid.is_victory());
+                for r in raiders {
+                    let _ = w.native_run_command_with_output(&format!("kill @e[type=minecraft:{r}]"));
+                }
+                Some(state)
+            })
+            .flatten();
+            let Some((spawned, groups, won)) = state else {
+                return false;
+            };
+            num_groups = groups;
+            if spawned > 0 {
+                waves_seen.insert(spawned);
+            }
+            assert_eq!(regions_of(g, Dim::Overworld), 2, "the regions stay apart");
+            assert!(
+                g.raiding.raids.map.is_empty(),
+                "the server's own game never holds the raid"
+            );
+            won
+        });
+        assert_eq!(num_groups, 3);
+        assert_eq!(
+            waves_seen.into_iter().collect::<Vec<_>>(),
+            vec![1, 2, 3],
+            "every wave spawned in Bravo's region"
         );
-        won
+        // The bar: shown to Bravo with the raid's titles up to its victory, never to Alpha in the other region.
+        until(&mut game, "the victory on Bravo's bar", 60, |_| {
+            raid_bars(&bots[1]).iter().any(|(titles, _)| {
+                titles
+                    .iter()
+                    .any(|t| t.contains("event.minecraft.raid.victory"))
+            })
+        });
+        // From its start: the raid's own title came first. (Its "raiders remaining" title shows only while one or
+        // two raiders are alive at a twentieth tick, and each wave here is killed as it spawns.)
+        let bars = raid_bars(&bots[1]);
+        assert!(
+            bars.iter().any(|(titles, _)| titles
+                .first()
+                .is_some_and(|t| t.contains("\"event.minecraft.raid\""))),
+            "{bars:?}"
+        );
+        assert!(raid_bars(&bots[0]).is_empty(), "Alpha saw no raid bar");
+        assert_eq!(connection_landings(&game), base, "no region landed");
     });
-    assert_eq!(num_groups, 3);
-    assert_eq!(
-        waves_seen.into_iter().collect::<Vec<_>>(),
-        vec![1, 2, 3],
-        "every wave spawned in Bravo's region"
-    );
-    // The bar: shown to Bravo with the raid's titles up to its victory, never to Alpha in the other region.
-    until(&mut game, "the victory on Bravo's bar", 60, |_| {
-        raid_bars(&bots[1]).iter().any(|(titles, _)| {
-            titles
-                .iter()
-                .any(|t| t.contains("event.minecraft.raid.victory"))
-        })
-    });
-    // From its start: the raid's own title came first. (Its "raiders remaining" title shows only while one or
-    // two raiders are alive at a twentieth tick, and each wave here is killed as it spawns.)
-    let bars = raid_bars(&bots[1]);
-    assert!(
-        bars.iter().any(|(titles, _)| titles
-            .first()
-            .is_some_and(|t| t.contains("\"event.minecraft.raid\""))),
-        "{bars:?}"
-    );
-    assert!(raid_bars(&bots[0]).is_empty(), "Alpha saw no raid bar");
-    assert_eq!(connection_landings(&game), base, "no region landed");
 }
 
 /// The End's dragon fight runs in the region that holds the island, off the server's thread: the dragon is that
@@ -2432,99 +2448,101 @@ fn a_raid_runs_its_waves_and_its_bar_in_the_region_of_its_village_with_no_landin
 #[test]
 #[ignore = "daily"]
 fn the_dragon_fight_runs_in_the_region_that_holds_the_island_with_no_landing() {
-    let mut resources = None;
-    let (mut game, port) = serve_by_regions(&mut resources, "region-dragon", 4);
-    let bots: Vec<Bot> = ["Alpha", "Bravo", "Charlie"]
-        .into_iter()
-        .map(|n| join_bot(&mut game, port, n))
-        .collect();
-    until(&mut game, "the bots in the world", 120, |g| {
-        bots.iter()
-            .all(|b| find(g, b.name).is_some() && b.position().is_some())
-    });
-    let hub = &mut game.lan.as_mut().unwrap().hub;
-    for b in &bots {
-        hub.ops.insert(offline_uuid(b.name), 4);
-    }
-    hub.refresh_permissions();
-    // Bravo by the island, Charlie far out in the End: two regions of the End.
-    bots[1].command("execute in minecraft:the_end run tp @s 0.5 80 40.5");
-    bots[2].command("execute in minecraft:the_end run tp @s 4800.5 70 4800.5");
-    until(&mut game, "two regions of the End", 300, |g| {
-        let end = Dim::End.id();
-        let (b, c) = (find(g, "Bravo"), find(g, "Charlie"));
-        b.zip(c).is_some_and(|(b, c)| {
-            b.dimension == end && c.dimension == end && b.region.is_some() && b.region != c.region
-        })
-    });
-    until(&mut game, "the dragon in Bravo's region", 300, |g| {
-        in_region(g, "Bravo", |w| {
-            w.holds_fight() && w.dragon.as_ref().is_some()
-        }) == Some(true)
-    });
-    let base = connection_landings(&game);
-    let elsewhere = in_region(&mut game, "Charlie", |w| {
-        w.fight.is_elsewhere() && w.dragon.as_ref().is_none()
-    });
-    assert_eq!(elsewhere, Some(true), "Charlie's region holds no fight");
-    // The dragon flies on Bravo's region's thread.
-    let at = |g: &mut Game<'_>| {
-        in_region(g, "Bravo", |w| w.dragon.as_ref().map(|d| d.position)).flatten()
-    };
-    let start = at(&mut game).unwrap();
-    until(&mut game, "the dragon flying", 60, |g| {
-        at(g).is_some_and(|p| {
-            (p.x - start.x).abs() + (p.y - start.y).abs() + (p.z - start.z).abs() > 2.0
-        })
-    });
-    until(&mut game, "the dragon's bar on Bravo", 60, |_| {
-        bots[1].seen.lock().unwrap().bars.iter().any(|b| {
-            b.1.first()
-                .is_some_and(|t| t.contains("entity.minecraft.ender_dragon"))
-        })
-    });
-    // Killed there: the fight is won in Bravo's region, and its bar goes.
-    let killed = in_region(&mut game, "Bravo", |w| {
-        w.native_run_command_with_output("kill @e[type=minecraft:ender_dragon]")
-            .success
-    });
-    assert_eq!(killed, Some(true));
-    until(&mut game, "the fight won in Bravo's region", 120, |g| {
-        in_region(g, "Bravo", |w| {
-            w.fight.killed && w.dragon.as_ref().is_none()
-        }) == Some(true)
-    });
-    until(&mut game, "the dragon's bar gone from Bravo", 60, |_| {
-        bots[1].seen.lock().unwrap().bars.iter().any(|b| {
-            b.2 && b
+    on_server_stack(|| {
+        let mut resources = None;
+        let (mut game, port) = serve_by_regions(&mut resources, "region-dragon", 4);
+        let bots: Vec<Bot> = ["Alpha", "Bravo", "Charlie"]
+            .into_iter()
+            .map(|n| join_bot(&mut game, port, n))
+            .collect();
+        until(&mut game, "the bots in the world", 120, |g| {
+            bots.iter()
+                .all(|b| find(g, b.name).is_some() && b.position().is_some())
+        });
+        let hub = &mut game.lan.as_mut().unwrap().hub;
+        for b in &bots {
+            hub.ops.insert(offline_uuid(b.name), 4);
+        }
+        hub.refresh_permissions();
+        // Bravo by the island, Charlie far out in the End: two regions of the End.
+        bots[1].command("execute in minecraft:the_end run tp @s 0.5 80 40.5");
+        bots[2].command("execute in minecraft:the_end run tp @s 4800.5 70 4800.5");
+        until(&mut game, "two regions of the End", 300, |g| {
+            let end = Dim::End.id();
+            let (b, c) = (find(g, "Bravo"), find(g, "Charlie"));
+            b.zip(c).is_some_and(|(b, c)| {
+                b.dimension == end && c.dimension == end && b.region.is_some() && b.region != c.region
+            })
+        });
+        until(&mut game, "the dragon in Bravo's region", 300, |g| {
+            in_region(g, "Bravo", |w| {
+                w.holds_fight() && w.dragon.as_ref().is_some()
+            }) == Some(true)
+        });
+        let base = connection_landings(&game);
+        let elsewhere = in_region(&mut game, "Charlie", |w| {
+            w.fight.is_elsewhere() && w.dragon.as_ref().is_none()
+        });
+        assert_eq!(elsewhere, Some(true), "Charlie's region holds no fight");
+        // The dragon flies on Bravo's region's thread.
+        let at = |g: &mut Game<'_>| {
+            in_region(g, "Bravo", |w| w.dragon.as_ref().map(|d| d.position)).flatten()
+        };
+        let start = at(&mut game).unwrap();
+        until(&mut game, "the dragon flying", 60, |g| {
+            at(g).is_some_and(|p| {
+                (p.x - start.x).abs() + (p.y - start.y).abs() + (p.z - start.z).abs() > 2.0
+            })
+        });
+        until(&mut game, "the dragon's bar on Bravo", 60, |_| {
+            bots[1].seen.lock().unwrap().bars.iter().any(|b| {
+                b.1.first()
+                    .is_some_and(|t| t.contains("entity.minecraft.ender_dragon"))
+            })
+        });
+        // Killed there: the fight is won in Bravo's region, and its bar goes.
+        let killed = in_region(&mut game, "Bravo", |w| {
+            w.native_run_command_with_output("kill @e[type=minecraft:ender_dragon]")
+                .success
+        });
+        assert_eq!(killed, Some(true));
+        until(&mut game, "the fight won in Bravo's region", 120, |g| {
+            in_region(g, "Bravo", |w| {
+                w.fight.killed && w.dragon.as_ref().is_none()
+            }) == Some(true)
+        });
+        until(&mut game, "the dragon's bar gone from Bravo", 60, |_| {
+            bots[1].seen.lock().unwrap().bars.iter().any(|b| {
+                b.2 && b
+                    .1
+                    .first()
+                    .is_some_and(|t| t.contains("entity.minecraft.ender_dragon"))
+            })
+        });
+        assert!(
+            !bots[2].seen.lock().unwrap().bars.iter().any(|b| b
                 .1
                 .first()
-                .is_some_and(|t| t.contains("entity.minecraft.ender_dragon"))
-        })
+                .is_some_and(|t| t.contains("entity.minecraft.ender_dragon"))),
+            "Charlie saw no dragon bar"
+        );
+        // Bravo's region writes the fight with its own save.
+        game.save_game().expect("save-all");
+        let path = horizon_client::save::dimension_dir(&game.world_root, "minecraft:the_end");
+        until(&mut game, "the fight saved", 60, |_| {
+            std::fs::read_dir(path.join("data/minecraft"))
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter_map(|e| horizon_client::save::read_dat(&e.path()))
+                .any(|t| {
+                    t.get("data")
+                        .and_then(|d| d.get("dragon_killed"))
+                        .is_some_and(|k| matches!(k, horizon_core::nbt::Tag::Byte(1)))
+                })
+        });
+        assert_eq!(connection_landings(&game), base, "no region landed");
     });
-    assert!(
-        !bots[2].seen.lock().unwrap().bars.iter().any(|b| b
-            .1
-            .first()
-            .is_some_and(|t| t.contains("entity.minecraft.ender_dragon"))),
-        "Charlie saw no dragon bar"
-    );
-    // Bravo's region writes the fight with its own save.
-    game.save_game().expect("save-all");
-    let path = horizon_client::save::dimension_dir(&game.world_root, "minecraft:the_end");
-    until(&mut game, "the fight saved", 60, |_| {
-        std::fs::read_dir(path.join("data/minecraft"))
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter_map(|e| horizon_client::save::read_dat(&e.path()))
-            .any(|t| {
-                t.get("data")
-                    .and_then(|d| d.get("dragon_killed"))
-                    .is_some_and(|k| matches!(k, horizon_core::nbt::Tag::Byte(1)))
-            })
-    });
-    assert_eq!(connection_landings(&game), base, "no region landed");
 }
 
 /// The level-wide spawners count on the global tick, once for the level, however many regions it has: with four
@@ -2575,68 +2593,70 @@ fn four_regions_make_the_level_wide_spawners_attempts_no_more_often_than_one_lev
 #[test]
 #[ignore = "daily"]
 fn a_map_and_locate_used_from_two_regions_at_once_lose_nothing_and_land_nothing() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    let mut resources = None;
-    let (mut game, bots, _) =
-        regions_apart_seeing(&mut resources, "region-map", &["Alpha", "Bravo"], 2, |_| {});
-    let base = connection_landings(&game);
-    game.maps.data.insert(
-        7,
-        crate::game::maps::MapData::fresh(0.0, 0.0, 0, "minecraft:overworld"),
-    );
-    let arrived = Arc::new(AtomicUsize::new(0));
-    let done = Arc::new(AtomicUsize::new(0));
-    let together = Arc::new(AtomicUsize::new(0));
-    for n in ["Alpha", "Bravo"] {
-        let region = region_of_player(&mut game, n).unwrap();
-        let (arrived, done, together) = (
-            Arc::clone(&arrived),
-            Arc::clone(&done),
-            Arc::clone(&together),
+    on_server_stack(|| {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let mut resources = None;
+        let (mut game, bots, _) =
+            regions_apart_seeing(&mut resources, "region-map", &["Alpha", "Bravo"], 2, |_| {});
+        let base = connection_landings(&game);
+        game.maps.data.insert(
+            7,
+            crate::game::maps::MapData::fresh(0.0, 0.0, 0, "minecraft:overworld"),
         );
-        game.regions.tasks.region(region, move |g| {
-            // Both regions in their ticks at once, on their own threads.
-            arrived.fetch_add(1, Ordering::SeqCst);
-            let deadline = Instant::now() + Duration::from_secs(10);
-            while arrived.load(Ordering::SeqCst) < 2 && Instant::now() < deadline {
-                std::thread::yield_now();
-            }
-            if arrived.load(Ordering::SeqCst) == 2 {
-                together.fetch_add(1, Ordering::SeqCst);
-            }
-            for _ in 0..100 {
-                let mut m = g.maps.data.get_mut(7).expect("the level's map");
-                m.colors[0] += 1;
-                drop(m);
-                std::thread::yield_now();
-            }
-            done.fetch_add(1, Ordering::SeqCst);
+        let arrived = Arc::new(AtomicUsize::new(0));
+        let done = Arc::new(AtomicUsize::new(0));
+        let together = Arc::new(AtomicUsize::new(0));
+        for n in ["Alpha", "Bravo"] {
+            let region = region_of_player(&mut game, n).unwrap();
+            let (arrived, done, together) = (
+                Arc::clone(&arrived),
+                Arc::clone(&done),
+                Arc::clone(&together),
+            );
+            game.regions.tasks.region(region, move |g| {
+                // Both regions in their ticks at once, on their own threads.
+                arrived.fetch_add(1, Ordering::SeqCst);
+                let deadline = Instant::now() + Duration::from_secs(10);
+                while arrived.load(Ordering::SeqCst) < 2 && Instant::now() < deadline {
+                    std::thread::yield_now();
+                }
+                if arrived.load(Ordering::SeqCst) == 2 {
+                    together.fetch_add(1, Ordering::SeqCst);
+                }
+                for _ in 0..100 {
+                    let mut m = g.maps.data.get_mut(7).expect("the level's map");
+                    m.colors[0] += 1;
+                    drop(m);
+                    std::thread::yield_now();
+                }
+                done.fetch_add(1, Ordering::SeqCst);
+            });
+        }
+        for b in &bots {
+            b.command("locate biome minecraft:plains");
+        }
+        until(&mut game, "both regions' map changes", 60, |_| {
+            done.load(Ordering::SeqCst) == 2
         });
-    }
-    for b in &bots {
-        b.command("locate biome minecraft:plains");
-    }
-    until(&mut game, "both regions' map changes", 60, |_| {
-        done.load(Ordering::SeqCst) == 2
+        assert_eq!(together.load(Ordering::SeqCst), 2, "the two ran at once");
+        assert_eq!(
+            game.maps.data.get(7).unwrap().colors[0],
+            200,
+            "both regions' changes are in the one map"
+        );
+        until(&mut game, "both answers to /locate", 120, |_| {
+            bots.iter().all(|b| {
+                b.seen
+                    .lock()
+                    .unwrap()
+                    .chat
+                    .iter()
+                    .any(|c| c.contains("commands.locate.biome.success"))
+            })
+        });
+        assert_eq!(regions_of(&game, Dim::Overworld), 2);
+        assert_eq!(connection_landings(&game), base, "no region landed");
     });
-    assert_eq!(together.load(Ordering::SeqCst), 2, "the two ran at once");
-    assert_eq!(
-        game.maps.data.get(7).unwrap().colors[0],
-        200,
-        "both regions' changes are in the one map"
-    );
-    until(&mut game, "both answers to /locate", 120, |_| {
-        bots.iter().all(|b| {
-            b.seen
-                .lock()
-                .unwrap()
-                .chat
-                .iter()
-                .any(|c| c.contains("commands.locate.biome.success"))
-        })
-    });
-    assert_eq!(regions_of(&game, Dim::Overworld), 2);
-    assert_eq!(connection_landings(&game), base, "no region landed");
 }
 
 #[path = "region_teleport_tests/commands.rs"]

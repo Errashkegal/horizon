@@ -40,8 +40,12 @@ pub(super) fn run(job: impl FnOnce() + Send + 'static) -> bool {
         if idle == 0 {
             let (queue, idle) = (Arc::clone(&pool.queue), Arc::clone(&pool.idle));
             let n = pool.started.fetch_add(1, Ordering::Relaxed);
+            // A region's tick is the server thread's work, on its own thread: it gets the server thread's
+            // stack, not std's 2 MiB default, which a command or a structure search deep in a region's tick
+            // outgrew.
             let started = std::thread::Builder::new()
                 .name(format!("Region worker {n}"))
+                .stack_size(super::integrated::server_thread_stack())
                 .spawn(move || {
                     loop {
                         let job = queue
