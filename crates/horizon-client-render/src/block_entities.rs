@@ -764,10 +764,18 @@ impl BlockEntities {
 
     /// A region's set from [`BlockEntities::lend`] back: its block entities and what is kept by their position,
     /// and the slots its ticks made and freed, in the order they did.
+    ///
+    /// The set that takes may be another region's (a merge: `absorb_region`). It did not lend these block entities,
+    /// so it keeps them as borrowed from the level, and it makes slots for the ones that tick in `region` and have
+    /// none here: a region's slots from its own lend are in no journal.
     pub fn take_back(&mut self, mut region: BlockEntities) {
+        let taker_is_region = self.journal.is_some();
         for pos in region.borrowed.drain(..) {
-            self.lent.remove(&pos);
+            if !self.lent.remove(&pos) && taker_is_region {
+                self.borrowed.push(pos);
+            }
         }
+        let ticking: Vec<Pos> = region.live.keys().copied().collect();
         self.map.absorb(&mut region.map);
         self.generations.extend(region.generations.drain());
         self.attachments.extend(region.attachments.drain());
@@ -796,6 +804,13 @@ impl BlockEntities {
                 self.add(pos);
             } else {
                 self.cancel(&pos);
+            }
+        }
+        // What ticked there and has no slot or pending one here (a part lent by another region, then absorbed, or
+        // a region that went home before the one it lent a part to): a new slot, decided at the next promotion.
+        for pos in ticking {
+            if !self.live.contains_key(&pos) && !self.pending.contains_key(&pos) {
+                self.add(pos);
             }
         }
     }
@@ -1863,6 +1878,47 @@ mod tests {
         got.sort();
         assert_eq!(got, vec![(17, 64, 1), (18, 64, 2)]);
         assert_eq!(b.len(), 2);
+    }
+
+    /// A region that absorbs another (a merge) takes its block entities with their slots, the ones it was lent
+    /// with included, and the level gets them back from the absorber whichever region goes home first.
+    #[test]
+    fn a_region_absorbed_by_another_hands_over_the_slots_it_was_lent() {
+        let (a, b) = ((1, 64, 1), (17, 64, 1));
+        let states: HashMap<Pos, u32> = [(a, 1), (b, 1)].into_iter().collect();
+        let mut level = level();
+        level.insert(a, hopper());
+        level.insert(b, hopper());
+        assert_eq!(order(&mut level, &states).len(), 2);
+        let mut parts = level.lend(2, |p| Some((p.0 >> 4) as usize), None);
+        let absorbed = parts.pop().unwrap();
+        let mut absorber = parts.pop().unwrap();
+        absorber.take_back(absorbed);
+        let mut got = order(&mut absorber, &states);
+        got.sort();
+        assert_eq!(
+            got,
+            [a, b],
+            "the absorber ticks the absorbed region's block entity"
+        );
+        assert!(
+            absorber
+                .tickers(|p| states[&p])
+                .iter()
+                .all(|t| absorber.is_live(*t))
+        );
+        // The absorber goes home: the level holds both, each with one live slot, and lends nothing out any more.
+        level.take_back(absorber);
+        assert!(level.lent.is_empty(), "no position stays lent");
+        let mut got = order(&mut level, &states);
+        got.sort();
+        assert_eq!(got, [a, b]);
+        assert!(
+            level
+                .tickers(|p| states[&p])
+                .iter()
+                .all(|t| level.is_live(*t))
+        );
     }
 
     /// A lend scoped to some chunks finds their block entities by chunk and lends what the whole walk would.
