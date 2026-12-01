@@ -918,11 +918,10 @@ pub(super) fn wants_land(w: &Game<'_>) -> bool {
     if w.has_trip_between_levels() {
         return true;
     }
-    // An arrival whose exit reaches past the region's ground, and a vehicle that carries a player into a
-    // portal: the server's game makes those trips (region_entities.rs).
-    if w.regions.crossing.arrivals_stuck > super::region_entities::ARRIVAL_STUCK_TICKS
-        || w.ridden_vehicle_in_portal()
-    {
+    // A vehicle that carries a player into a portal: the server's game makes that trip (region_entities.rs). An
+    // arrival whose exit reaches past the region's ground lands in it once it has waited long enough
+    // (`resolve_arrivals`).
+    if w.ridden_vehicle_in_portal() {
         return true;
     }
     // Commands, quiet command lines and native menu events still queued at the end of its tick are its next

@@ -30,8 +30,8 @@ use std::cell::RefCell;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// Region ticks an arrival may wait for an exit in the region's level before the region goes home for it: its
-/// exit search reaches ground the region does not hold.
+/// Region ticks an arrival may wait for an exit in the region's level before it lands in the region's own ground
+/// as it is (`resolve_arrivals`): its exit search reaches ground the region does not hold.
 pub(super) const ARRIVAL_STUCK_TICKS: u32 = 200;
 
 /// Server ticks a question about a far entity may wait before it is taken as unanswered.

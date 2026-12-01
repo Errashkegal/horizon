@@ -116,3 +116,51 @@ fn a_level_teleport_of_a_regions_player_hands_them_off_with_no_landing() {
         });
     });
 }
+
+/// An arrival whose exit search reaches ground its region does not hold waits for it, and after
+/// `ARRIVAL_STUCK_TICKS` lands at the centre of its approximate exit in the region's own ground: the region does
+/// not come home for it, and the mob keeps what it had.
+#[test]
+#[ignore = "daily"]
+fn an_arrival_stuck_past_its_time_lands_in_its_region_with_no_landing() {
+    crate::game::region_teleport_tests::on_server_stack(|| {
+        region_of_two_far_players(|a, spare, _shared, spares| {
+            spares.give(spare);
+            // The region's own chunks around its first player are lit; the exit search reaches past them.
+            for x in -1..=1 {
+                for z in -1..=1 {
+                    let chunk = horizon_client::chunk::Chunk::empty(x, z);
+                    a.streaming.insert_remote(&mut a.world, chunk);
+                }
+            }
+            // A portal block at the east edge of its ground: the exit's rectangle may reach the next chunk,
+            // which the region does not hold.
+            let portal = a
+                .pack
+                .assets
+                .registry
+                .default_state("minecraft:nether_portal")
+                .unwrap();
+            a.world.set(31, 70, 8, portal).unwrap();
+            let health = a.mobs.iter().find(|m| m.id == 101).unwrap().health;
+            let others = a.mobs.len() - 1;
+            a.send_mob_to_exit(101, horizon_core::position::BlockPos::new(8, 70, 8));
+            assert_eq!(a.mobs.len(), others, "on its way");
+            a.land_portal_arrivals();
+            assert_eq!(a.arrivals_waiting_here(), 1, "its exit search waits for ground");
+            a.regions.crossing.arrivals_stuck = super::region_entities::ARRIVAL_STUCK_TICKS + 1;
+            assert!(!wants_land(a), "the region does not come home for it");
+            a.land_portal_arrivals();
+            a.spawn_loaded_entities();
+            assert_eq!(a.arrivals_waiting_here(), 0);
+            assert_eq!(a.mobs.len(), others + 1, "the mob landed in the region");
+            let cow = a
+                .mobs
+                .iter()
+                .find(|m| m.health == health)
+                .expect("the cow, with its health");
+            assert_eq!((cow.position.x, cow.position.z), (31.5, 8.5), "at the portal found");
+            assert_eq!(guest_conns(a), [12, 13]);
+        });
+    });
+}

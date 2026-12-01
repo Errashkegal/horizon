@@ -1824,6 +1824,13 @@ impl Game<'_> {
                         let (at, rotation) = self.arrival(&plan, exit);
                         (at, rotate_y(motion, -rotation), [yaw + rotation, pitch])
                     }
+                    // A region's arrival whose exit has waited past `ARRIVAL_STUCK_TICKS` for ground the region
+                    // does not hold lands at the portal closest to its approximate exit (or there) in the region's
+                    // own ground, with its motion and rotation as they were: the region does not come home for it,
+                    // as it once did to let the server's game search the whole level.
+                    Exit::Waiting if self.region_arrivals_stuck() => {
+                        (self.arrival_centre(&plan), motion, [yaw, pitch])
+                    }
                     Exit::Waiting => {
                         // The exit's rectangle reaches a chunk that is not
                         // loaded or lit: its tickets are placed; land once
@@ -2150,6 +2157,13 @@ impl Game<'_> {
             .count()
     }
 
+    /// Whether this is a region's game whose arrivals have waited for their exit longer than
+    /// `ARRIVAL_STUCK_TICKS`.
+    fn region_arrivals_stuck(&self) -> bool {
+        self.regions.link.is_some()
+            && self.regions.crossing.arrivals_stuck > super::region_entities::ARRIVAL_STUCK_TICKS
+    }
+
     /// Whether this is a region's game and chunk `chunk` is not its own ground.
     pub(super) fn region_lacks_chunk(&self, chunk: (i32, i32)) -> bool {
         self.regions.link.as_ref().is_some_and(|l| {
@@ -2158,6 +2172,30 @@ impl Game<'_> {
                 .owner_of_chunk(chunk)
                 .is_none_or(|o| o.id != l.id)
         })
+    }
+
+    /// Mob `id` on its way through a Nether portal into the level in place, its exit near `approximate`
+    /// (`send_through_portal`, without the portal it went through).
+    #[cfg(test)]
+    pub(super) fn send_mob_to_exit(&mut self, id: u32, approximate: BlockPos) {
+        let m = self.mobs.iter().find(|m| m.id == id).expect("the mob");
+        let plan = Plan {
+            dim: self.dim,
+            approximate,
+            entry_x_axis: true,
+            offset: Vec3::new(0.5, 0.0, 0.5),
+            width: m.width(),
+            height: m.height(),
+            end: false,
+        };
+        let (tag, state) = self.take_vehicle_tree_transfer(id).expect("its tree");
+        self.remove_portal_vehicle_tree(id);
+        self.portals.arrivals.push(Arrival {
+            tnt_used_portal: false,
+            plan,
+            tag,
+            transferred: Some(TransferredArrivalState::VehicleTree(state)),
+        });
     }
 }
 
