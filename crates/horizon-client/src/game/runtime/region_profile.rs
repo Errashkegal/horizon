@@ -234,3 +234,88 @@ impl TickProfile {
         );
     }
 }
+
+/// A server-thread split that takes longer than this (ms) is logged with where its time went.
+pub(super) const SLOW_SPLIT_MS: f32 = 50.0;
+
+/// The parts of one split, merge or relend on the server's thread, timed one after the other: `finish` logs a
+/// line naming each part when the whole took longer than [`SLOW_SPLIT_MS`], so the cost of a slow one is named.
+pub(super) struct SplitLaps {
+    kind: &'static str,
+    last: Instant,
+    laps: Vec<(&'static str, f32)>,
+}
+
+impl SplitLaps {
+    pub(super) fn new(kind: &'static str) -> Self {
+        Self {
+            kind,
+            last: Instant::now(),
+            laps: Vec::new(),
+        }
+    }
+
+    /// The time since the last lap (or the start) goes to `what`; the same name again adds to it.
+    pub(super) fn lap(&mut self, what: &'static str) {
+        let now = Instant::now();
+        let ms = now.duration_since(self.last).as_secs_f32() * 1000.0;
+        self.last = now;
+        self.add(what, ms);
+    }
+
+    fn add(&mut self, what: &'static str, ms: f32) {
+        match self.laps.iter_mut().find(|l| l.0 == what) {
+            Some(l) => l.1 += ms,
+            None => self.laps.push((what, ms)),
+        }
+    }
+
+    /// The line for a split over `limit` ms, longest part first; `None` for a quick one.
+    fn slow_line(&self, limit: f32) -> Option<String> {
+        let total: f32 = self.laps.iter().map(|l| l.1).sum();
+        if total <= limit {
+            return None;
+        }
+        let mut laps = self.laps.clone();
+        laps.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let parts: Vec<String> = laps
+            .iter()
+            .map(|(what, ms)| format!("{what} {ms:.1}"))
+            .collect();
+        Some(format!(
+            "regions: a {} took {total:.0} ms on the server thread: {} ms",
+            self.kind,
+            parts.join(", ")
+        ))
+    }
+
+    pub(super) fn finish(self) {
+        if let Some(line) = self.slow_line(SLOW_SPLIT_MS) {
+            log::warn!("{line}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_slow_split_is_logged_with_its_longest_part_first_and_a_quick_one_is_not() {
+        let mut laps = SplitLaps::new("merge");
+        laps.add("absorb", 300.0);
+        laps.add("map", 2.0);
+        laps.add("absorb", 100.0);
+        laps.add("fork", 30.0);
+        assert_eq!(
+            laps.slow_line(SLOW_SPLIT_MS).as_deref(),
+            Some(
+                "regions: a merge took 432 ms on the server thread: absorb 400.0, fork 30.0, map 2.0 ms"
+            )
+        );
+        let mut quick = SplitLaps::new("merge");
+        quick.add("absorb", 20.0);
+        quick.add("map", 29.0);
+        assert_eq!(quick.slow_line(SLOW_SPLIT_MS), None);
+    }
+}

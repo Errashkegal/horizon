@@ -30,7 +30,7 @@
 //! alone by the watchdog ([`Game::let_region_go`]).
 use super::region_cell::{RegionCell, Watch};
 use super::region_map::{Area, Claim, Kind, RegionId, SectionMap};
-use super::region_profile::Step;
+use super::region_profile::{SplitLaps, Step};
 use super::{Dim, Game, Mob, Resources};
 use horizon_client::Result;
 use horizon_client::join_seq::{JoinList, Joined, ResidentList};
@@ -1479,6 +1479,7 @@ impl Game<'_> {
         if self.dimension_type().has_ender_dragon_fight && self.holds_fight() {
             self.load_fight();
         }
+        let mut laps = SplitLaps::new("split");
         let anchors = self.level_anchors();
         let levels = self.tickets.levels();
         let ticking = self
@@ -1501,6 +1502,7 @@ impl Game<'_> {
                 players.len()
             );
         }
+        laps.lap("cut");
         // Games for the regions: made on demand, kept for the next ticks.
         self.collect_region_games();
         let have = self.regions.spares.len();
@@ -1525,6 +1527,7 @@ impl Game<'_> {
             self.regions.entity_id_end = self.next_entity;
         }
         self.refill_entity_ids(&pool);
+        laps.lap("games");
         // Each region's players, by connection, split off once.
         let region_of_conn: HashMap<u32, usize> = self
             .lan
@@ -1552,7 +1555,9 @@ impl Game<'_> {
             .hub
             .lend_trackers(regions.count, |chunk| regions.of_chunk(chunk))
             .into_iter();
+        laps.lap("guests");
         let split = self.split_level(&regions, false);
+        laps.lap("split_level");
         let shared = Arc::new(SetShared::default());
         // A command on a place of this level runs in the region that owns it (region_scatter.rs).
         self.regions
@@ -1578,11 +1583,13 @@ impl Game<'_> {
         {
             let mob_ids: Vec<u32> = part.mobs.iter().map(|m| m.id).collect();
             self.lend_region(&mut w, part);
+            laps.lap("lend_region");
             // The level's own settings: a game made for another dimension earlier is this one's now.
             w.copy_world_settings_from(self);
             w.refill_entity_ids(&pool);
             self.lend_maps(&mut w);
             self.lend_level_owned(&mut w, &|c| regions.of_chunk(c) == Some(k));
+            laps.lap("settings");
             let conns: Vec<u32> = guests.iter().map(|g| g.conn).collect();
             host.hub.away.extend(conns.iter().copied());
             let mut shell = w.lan.take().unwrap_or_else(|| host.region_shell());
@@ -1592,6 +1599,7 @@ impl Game<'_> {
             }
             w.lan = Some(shell);
             w.bind_lan_residents();
+            laps.lap("hub");
             // The region claims its sections in the level's map: from here on it owns them.
             let id = self.regions.ids.fetch_add(1, Ordering::Relaxed) + 1;
             let area = regions.area_of(k);
@@ -1615,8 +1623,10 @@ impl Game<'_> {
             slot.conns = conns;
             slot.fresh = true;
             set.games.push(slot);
+            laps.lap("claim");
         }
         set.lent = Arc::new(lent);
+        laps.finish();
         self.lan = Some(host);
         self.regions.prof.note_resident();
         self.regions.prof.add(Step::Split, entered);
@@ -2102,6 +2112,7 @@ impl Game<'_> {
     /// since too), its entities and its players, moved back into its game. False when no player of the server's
     /// is left in its area: the region is let go (its sections are free, its game spare).
     fn relend_slot(&mut self, set: &mut ResidentSet, k: usize) -> bool {
+        let mut laps = SplitLaps::new("relend");
         let dim = self.dim;
         let Some(mut w) = set.games[k].game.take() else {
             return true;
@@ -2149,7 +2160,9 @@ impl Game<'_> {
             .lend_trackers(1, |chunk| layout.of_chunk(chunk))
             .into_iter()
             .next();
+        laps.lap("guests");
         let split = self.split_level(&layout, false);
+        laps.lap("split_level");
         let part = split
             .parts
             .into_iter()
@@ -2158,10 +2171,12 @@ impl Game<'_> {
         let chunks = split.chunks.into_iter().next().unwrap_or_default();
         let mob_ids: Vec<u32> = part.mobs.iter().map(|m| m.id).collect();
         self.lend_region(&mut w, part);
+        laps.lap("lend_region");
         w.copy_world_settings_from(self);
         w.refill_entity_ids(&pool);
         self.lend_maps(&mut w);
         self.lend_level_owned(&mut w, &|c| layout.of_chunk(c).is_some());
+        laps.lap("settings");
         let conns: Vec<u32> = guests.iter().map(|g| g.conn).collect();
         host.hub.away.extend(conns.iter().copied());
         let mut shell = w.lan.take().unwrap_or_else(|| host.region_shell());
@@ -2181,6 +2196,8 @@ impl Game<'_> {
         slot.fresh = true;
         slot.conns = conns;
         self.streaming.lent = Some(Arc::clone(&set.lent));
+        laps.lap("hub");
+        laps.finish();
         true
     }
 
@@ -3137,7 +3154,9 @@ impl Game<'_> {
             let (Some(mut big), Some(mut small)) = (slot.game.take(), gone_slot.game.take()) else {
                 continue;
             };
+            let mut laps = SplitLaps::new("merge");
             big.absorb_region(&mut small);
+            laps.lap("absorb");
             log::info!(
                 "regions: region {} merged into region {}",
                 gone_slot.uid,
@@ -3163,6 +3182,8 @@ impl Game<'_> {
             slot.wants_land |= gone_slot.wants_land;
             slot.game = Some(big);
             self.regions.spares.give(small);
+            laps.lap("slot");
+            laps.finish();
             merged = true;
         }
         merged
