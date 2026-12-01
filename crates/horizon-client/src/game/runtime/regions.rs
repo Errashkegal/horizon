@@ -906,12 +906,12 @@ fn region_is_spent(w: &Game<'_>) -> bool {
         && !w.streaming.busy()
 }
 
-/// Whether region game `w` has something for the server's thread, so its region must come back: a command that
-/// reaches past it, a trip between levels, a menu of a native mod. A raid or the dragon fight is not: the region
+/// Whether region game `w` has something for the server's thread, so its region must come back: a trip between
+/// levels. A raid or the dragon fight is not: the region
 /// that owns its ground runs it (game/runtime/region_level_data.rs). A player
 /// joining, leaving, dying or respawning is not among them: their region handles it, and tells the other regions
 /// through the shared list, the chat relay and the entity tracker.
-fn wants_land(w: &Game<'_>) -> bool {
+pub(super) fn wants_land(w: &Game<'_>) -> bool {
     // A respawn at the world spawn of the region's own level waits for chunks in the region, as any region's
     // player does: only a trip between levels is the server thread's.
     let trips_between_levels = w.has_trip_between_levels();
@@ -925,10 +925,9 @@ fn wants_land(w: &Game<'_>) -> bool {
     {
         return true;
     }
-    let Some(h) = w.lan.as_ref() else {
-        return true;
-    };
-    !h.commands.is_empty() || !h.quiet.is_empty() || !h.hub.native_menu_events.is_empty()
+    // Commands, quiet command lines and native menu events still queued at the end of its tick are its next
+    // tick's (`tick_lan_packets`): only a region game with no host of its own comes home.
+    w.lan.is_none()
 }
 
 impl Game<'_> {

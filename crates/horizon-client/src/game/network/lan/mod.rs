@@ -2733,6 +2733,15 @@ impl Game<'_> {
             return;
         };
         host = back;
+        // A command left queued (a region's from its last tick) runs now, before the quiet lines.
+        if !host.commands.is_empty() {
+            self.lan = Some(host);
+            horizon_client::spans::time("lan_guest_commands", || self.run_guest_commands());
+            host = self
+                .lan
+                .take()
+                .expect("the hub is back after the queued commands");
+        }
         if !host.quiet.is_empty() {
             self.lan = Some(host);
             horizon_client::spans::time("lan_quiet_commands", || self.run_quiet_commands());
