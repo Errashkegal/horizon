@@ -8,8 +8,9 @@ pub trait Hooks {
     /// (behind a proxy, the proxy's), empty for an integrated server's own
     /// player; `name` is the name the client sent, already one vanilla allows,
     /// but not yet proven to be the client's; `protocol` is the version its
-    /// handshake stated; `host` is the host name it connected to (the part
-    /// before its first NUL, empty when it stated none). Set `cancel` to
+    /// handshake stated; `host` is the host name it connected to, after any
+    /// `player_handshake` rewrite (the part before its first NUL, empty when
+    /// it stated none). Set `cancel` to
     /// refuse: the client is disconnected with `reason` (a plain
     /// "Disconnected" if it is left unset).
     ///

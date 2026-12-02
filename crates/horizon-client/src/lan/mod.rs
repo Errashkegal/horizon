@@ -966,9 +966,7 @@ impl Lan {
         let port = listener.local_addr()?.port();
         let stop = Arc::new(AtomicBool::new(false));
         let (accept_shared, accept_stop) = (self.shared.clone(), stop.clone());
-        let thread = std::thread::Builder::new()
-            .name("horizon-lan-accept".into())
-            .spawn(move || accept_loop(listener, accept_shared, &accept_stop))?;
+        let thread = spawn_accept(move || accept_loop(listener, accept_shared, &accept_stop))?;
         self._pinger = if announce && !test_loopback() {
             discovery::Pinger::start(self.shared.motd(), port).ok()
         } else {
@@ -1231,6 +1229,12 @@ fn canonical(addr: SocketAddr) -> SocketAddr {
     SocketAddr::new(addr.ip().to_canonical(), addr.port())
 }
 
+/// The listener's thread. `connection_accepted` runs on it, so it has the stack a wasm mod's
+/// call needs.
+fn spawn_accept(run: impl FnOnce() + Send + 'static) -> io::Result<JoinHandle<()>> {
+    horizon_guest_stack::spawn("horizon-lan-accept".into(), run)
+}
+
 fn accept_loop(listener: TcpListener, shared: Arc<Shared>, stop: &AtomicBool) {
     while !shared.stop.load(Ordering::Relaxed) && !stop.load(Ordering::Relaxed) {
         match listener.accept() {
@@ -1387,7 +1391,7 @@ mod tests {
 
         crate::native_client_hooks::test_hooks::install();
 
-        type Seen = Arc<std::sync::Mutex<Vec<String>>>;
+        type Seen = Arc<std::sync::Mutex<Vec<(String, bool)>>>;
         struct First(Seen);
         #[mod_api::__subscriptions]
         impl Hooks for First {
@@ -1396,7 +1400,9 @@ mod tests {
                 event: &mut mod_api::ConnectionAcceptedEvent<'_>,
             ) -> Flow {
                 let mut seen = self.0.lock().unwrap();
-                seen.push(event.address.to_owned());
+                // A wasm listener's call is refused on a thread without the guest stack.
+                let guest_stack = horizon_guest_stack::check_current().is_ok();
+                seen.push((event.address.to_owned(), guest_stack));
                 if seen.len() == 1 {
                     Flow::Cancel
                 } else {
@@ -1425,7 +1431,7 @@ mod tests {
             let accept = mod_platform::testing::inherit_mods(move |listener: &TcpListener| {
                 accept_loop(listener.try_clone().unwrap(), shared.clone(), &stopped);
             });
-            let worker = std::thread::spawn(move || accept(&listener));
+            let worker = spawn_accept(move || accept(&listener)).unwrap();
             // The legacy ping's one byte, which an accepted connection answers.
             let ping = || {
                 let mut socket = TcpStream::connect(address).unwrap();
@@ -1442,7 +1448,8 @@ mod tests {
             stop.store(true, Ordering::Relaxed);
             worker.join().unwrap();
         });
-        assert_eq!(*seen.lock().unwrap(), vec!["127.0.0.1", "127.0.0.1"]);
+        let heard = ("127.0.0.1".to_owned(), true);
+        assert_eq!(*seen.lock().unwrap(), vec![heard.clone(), heard]);
     }
 
     /// Once a stop waits for a proxy, no login takes a place, an op's neither.

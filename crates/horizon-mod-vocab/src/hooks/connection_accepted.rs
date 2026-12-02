@@ -13,9 +13,10 @@ pub trait Hooks {
     ///
     /// It runs on the listener's thread and has no host: answer from the
     /// address and the mod's own state alone, and return quickly, because no
-    /// other connection is accepted while it runs. A listener that panics is
-    /// skipped by this hook for the rest of the session and the connection is
-    /// let in.
+    /// other connection is accepted while it runs. A listener that panics, or a
+    /// wasm listener whose call is refused (its mod busy for too long) or
+    /// traps, is skipped by this hook for the rest of the session and the
+    /// connection is let in.
     #[notes = r#"## Connection accepted
 
 - **`connection_accepted(address, cancel)`**: every socket the server's listener accepts, before a byte of it is read. For connection throttles and address blocks. It runs on the listener's thread with no host, so a slow listener slows every new connection; a server with no mod that hears it pays one atomic load per connection."#]
