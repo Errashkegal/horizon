@@ -160,7 +160,7 @@ def scenario(bins, folder, server, port):
         command('tempmute Kim0 soon', "soon isn't a duration: 10m, 2h, 1d")
         command('mutelist', 'There are 2 mute(s):')
         command('mutelist', 'Lou0 was muted by Server until unmuted: spamming')
-        command('mutelist', 'Kim0 was muted by Server for 2 more hours')
+        command('mutelist', 'Kim0 was muted by Server for another 2 hours')
         mutes = json.loads((folder / 'chat-filter-mutes.json').read_text())['mutes']
         check([(m['name'], m['by'], m['until'] is None) for m in mutes] == [('Kim0', 'Server', False), ('Lou0', 'Server', True)],
               f'chat-filter-mutes.json has both mutes ({mutes})')
