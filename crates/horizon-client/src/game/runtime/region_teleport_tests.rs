@@ -2761,7 +2761,22 @@ fn alpha_in_a_region<'a>(
     folder: &str,
     regions: bool,
 ) -> (Game<'a>, Vec<Bot>) {
+    alpha_in_a_region_in(resources, folder, regions, false)
+}
+
+/// [`alpha_in_a_region`], with the world the mods see open first when `open` (a dedicated server's does after its
+/// levels load): the handles that riding and passengers go by exist then.
+fn alpha_in_a_region_in<'a>(
+    resources: &'a mut Option<Arc<Resources>>,
+    folder: &str,
+    regions: bool,
+    open: bool,
+) -> (Game<'a>, Vec<Bot>) {
     let (mut game, port) = serve_by_regions(resources, folder, 3);
+    if open {
+        game.native_lifecycle_open_started();
+        game.native_lifecycle_world_ready();
+    }
     let names: &[&'static str] = if regions {
         &["Alpha", "Bravo"]
     } else {
@@ -2943,6 +2958,173 @@ fn entities_and_a_player_go_through_a_nether_portal_in_a_region_with_no_landing(
             [on[0], on[2]],
             [1, 1],
             "the cow and the minecart went through"
+        );
+    });
+}
+
+/// What `count` finds in the level `dim`: in the server's game of it and in each region of it.
+fn count_in_level(game: &mut Game<'_>, dim: Dim, count: impl Fn(&Game<'_>) -> usize) -> usize {
+    let back = game.dim;
+    game.enter_level(dim).unwrap();
+    let mut n = count(game);
+    if let Some(set) = game.regions.resident.get_mut(&dim) {
+        for slot in &mut set.games {
+            // A region in its tick (each ticks on its own schedule) is waited for a moment.
+            let _ = slot.home(Some(Instant::now() + Duration::from_secs(5)));
+            n += slot.game.as_deref().map_or(0, &count);
+        }
+    }
+    game.enter_level(back).unwrap();
+    n
+}
+
+/// `f` on the game that holds Alpha, with Alpha's level in place and the entity they ride (None: none).
+fn at_alphas_game<R>(
+    game: &mut Game<'_>,
+    f: impl FnOnce(&Game<'_>, Option<u32>) -> R,
+) -> Option<R> {
+    let alpha = |w: &Game<'_>| {
+        w.lan.as_ref().and_then(|h| {
+            h.hub
+                .guests
+                .iter()
+                .find(|g| g.name == "Alpha" && g.placed)
+                .map(|g| (g.vehicle, g.dimension.clone()))
+        })
+    };
+    if let Some((vehicle, dim)) = alpha(game) {
+        let back = game.dim;
+        game.enter_level(Dim::from_id(&dim)).unwrap();
+        let out = f(game, vehicle);
+        game.enter_level(back).unwrap();
+        return Some(out);
+    }
+    in_region(game, "Alpha", |w| {
+        let (vehicle, _) = alpha(w)?;
+        Some(f(w, vehicle))
+    })
+    .flatten()
+}
+
+/// The ids of the minecarts or the boats a game holds.
+type VehiclesOf = fn(&Game<'_>) -> Vec<u32>;
+
+fn pigs(w: &Game<'_>) -> usize {
+    w.mobs
+        .iter()
+        .filter(|m| &*m.kind.id == "minecraft:pig" && !m.removed)
+        .count()
+}
+
+/// Alpha rides a `vehicle` (a boat with a pig riding it too, or a minecart) into a Nether portal, in a region.
+/// Returns what the Nether holds of them afterwards: the vehicles and the pigs. Checks on the way that the region
+/// never came home, that Alpha arrived in the Nether riding the vehicle, and that the pig still rides the boat.
+fn a_ridden_portal_walk(vehicle: &str, vehicles: VehiclesOf, pig: bool) -> [usize; 2] {
+    let mut resources = None;
+    let (mut game, bots) = alpha_in_a_region_in(&mut resources, "region-ridden-portal", true, true);
+    let at = find(&mut game, "Alpha").unwrap().position;
+    let (x, y, z) = (
+        at[0].floor() as i32 + 3,
+        at[1].floor() as i32,
+        at[2].floor() as i32 + 3,
+    );
+    bots[0].command(&format!(
+        "fill {} {} {z} {} {} {z} minecraft:obsidian",
+        x - 1,
+        y - 1,
+        x + 2,
+        y + 3
+    ));
+    bots[0].command(&format!(
+        "fill {x} {y} {z} {} {} {z} minecraft:nether_portal[axis=x]",
+        x + 1,
+        y + 2
+    ));
+    ticks(&mut game, "the portal built", 20);
+    let landed = connection_landings(&game);
+    let wanted = game.regions.prof.landed_for("region wants");
+    // The vehicle (and the pig on it) beside Alpha, outside the portal: Alpha sits on it, and it is moved into
+    // the portal with them.
+    let (px, py, pz) = (at[0] - 2.5, at[1], at[2]);
+    let kind = format!("@e[type={vehicle},limit=1]");
+    let passengers = if pig {
+        " {Passengers:[{id:\"minecraft:pig\",NoAI:1b}]}"
+    } else {
+        ""
+    };
+    bots[0].command(&format!("summon {vehicle} {px} {py} {pz}{passengers}"));
+    until(&mut game, "the vehicle summoned", 60, |g| {
+        count_in_level(g, Dim::Overworld, |w| vehicles(w).len()) == 1
+            && count_in_level(g, Dim::Overworld, pigs) == usize::from(pig)
+    });
+    // `ride` needs a mod lifecycle a test server has none of: Alpha is seated as a login restores a rider
+    // (`restore_guest_vehicles`).
+    let seated = in_region(&mut game, "Alpha", |w| {
+        let id = *vehicles(w).first()?;
+        let host = w.lan.as_ref()?;
+        let i = host.hub.guests.iter().position(|g| g.name == "Alpha")?;
+        let entity = host.hub.guests[i].entity_id as u32;
+        let order = w.boarding_order(id, entity, true);
+        w.lan.as_mut()?.hub.guests.update(i, |g| {
+            g.vehicle = Some(id);
+            g.vehicle_order = order;
+            g.moved = true;
+        });
+        Some(())
+    });
+    assert_eq!(seated, Some(Some(())), "Alpha sits on the vehicle");
+    let (cx, cz) = (f64::from(x) + 0.5, f64::from(z) + 0.5);
+    bots[0].command(&format!("tp {kind} {cx} {y} {cz}"));
+    until(&mut game, "Alpha in the Nether, riding", 240, |g| {
+        find(g, "Alpha").is_some_and(|h| h.dimension == "minecraft:the_nether")
+            && at_alphas_game(g, |w, v| v.is_some_and(|v| vehicles(w).contains(&v)))
+                .unwrap_or(false)
+    });
+    // Let anything that would follow, or come back, show.
+    ticks(&mut game, "the others' time to follow", 100);
+    assert_eq!(
+        game.regions.prof.landed_for("region wants"),
+        wanted,
+        "the ridden vehicle's trip needs no region home"
+    );
+    assert_eq!(connection_landings(&game), landed);
+    let riding = at_alphas_game(&mut game, |w, v| {
+        let v = v?;
+        let pig_mounted = w
+            .mobs
+            .iter()
+            .filter(|m| &*m.kind.id == "minecraft:pig")
+            .all(|m| m.extra.mount == Some(v));
+        Some((vehicles(w).contains(&v), pig_mounted))
+    })
+    .flatten();
+    assert_eq!(
+        riding,
+        Some((true, true)),
+        "Alpha, and the pig, still sit on the vehicle in the Nether"
+    );
+    assert_eq!(count_in_level(&mut game, Dim::Overworld, |w| vehicles(w).len()), 0);
+    assert_eq!(count_in_level(&mut game, Dim::Overworld, pigs), 0);
+    [
+        count_in_level(&mut game, Dim::Nether, |w| vehicles(w).len()),
+        count_in_level(&mut game, Dim::Nether, pigs),
+    ]
+}
+
+/// A player riding a minecart, or a boat with a pig on it, through a Nether portal in a region arrives in the
+/// Nether still riding it, the pig still on the boat; the region never comes home for it and nothing is left behind
+/// or made twice.
+#[test]
+#[ignore = "daily"]
+fn a_player_riding_a_vehicle_through_a_nether_portal_in_a_region_arrives_riding_with_no_landing() {
+    on_server_stack(|| {
+        assert_eq!(
+            a_ridden_portal_walk("minecraft:minecart", |w| w.carts.iter().map(|c| c.id).collect(), false),
+            [1, 0]
+        );
+        assert_eq!(
+            a_ridden_portal_walk("minecraft:oak_boat", |w| w.boats.iter().map(|b| b.id).collect(), true),
+            [1, 1]
         );
     });
 }

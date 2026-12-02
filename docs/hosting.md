@@ -961,15 +961,15 @@ entity crossing over, a mod's task) is sent there as a task and runs at that reg
 than without regions.
 
 **What still brings a region back to the server thread.** Nothing on a timer, no command, no chat line, no join,
-leave, death or respawn, no save and no native mod; a trip between levels (a portal, the End's exit) and an End
-gateway's jump to ground outside the region are the player's hand-off to where they land, not a landing. These do
-bring a region back, and only the region concerned, for one tick:
+leave, death or respawn, no save and no native mod; a trip between levels (a portal, the End's exit), a vehicle with
+players on it going through a portal, and an End gateway's jump to ground outside the region are the hand-off of the
+players and the arrival of the vehicle to where they land, not a landing. These do bring a region back, and only the
+region concerned, for one tick:
 
-- a vehicle with a player on it going through a portal (the server thread makes that trip);
 - an entity arriving through a portal whose exit search waits more than 10 seconds for ground the region does not
   hold;
 - closing the world (a dedicated server's `stop` brings none back) and the save on exit: every region comes back and
-  the whole level is saved once the ticks have ended. These two, and the vehicle, are the only landings left.
+  the whole level is saved once the ticks have ended. These two are the only landings left in normal play.
 
 **Order and randomness.** Regions tick at the same time, so what happens in one region and in another in the same
 tick has no order between them. Each region has a random of its own (the level's, and the one block ticks use),
@@ -1087,7 +1087,10 @@ ticks as a vanilla server or as with regions off.
   UUID the new region asks about: a target out of follow range or in another level is let go, a lead past 12 blocks
   breaks and drops, and a holder within reach takes the mob to its own region.
 - **Portals.** Mobs, items, minecarts and pearls go through portals in a region as without regions: the region sends
-  them to the level they go to, and that level's region of the exit takes them.
+  them to the level they go to, and that level's region of the exit takes them. A boat, a minecart or a mount with
+  players on it goes the same way, with its other passengers; the players go by their own trip, and ride it again
+  once both have arrived, whichever came first. Out of the End, a rider's own respawn point and the vehicle's exit
+  can be in different regions: then the rider arrives on foot.
 - **Block updates stay inside a region.** Redstone, fluids, pistons, falling blocks and explosions never cross a
   region's border, and the border never changes what they do: everything a block does at once reaches less than the
   one-section ring (a wire line 15 blocks, a piston 13, an explosion 1.7 blocks a point of power), and what waits for

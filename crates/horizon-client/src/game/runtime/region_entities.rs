@@ -1028,20 +1028,6 @@ impl Game<'_> {
         );
     }
 
-    /// Whether a vehicle a player of this game rides is in a portal: a region's game leaves it there
-    /// (`carries_riders`) until the region is home.
-    pub(super) fn ridden_vehicle_in_portal(&self) -> bool {
-        let Some(h) = self.lan.as_ref() else {
-            return false;
-        };
-        h.hub.guests.iter().filter_map(|g| g.vehicle).any(|v| {
-            self.portals
-                .entities
-                .iter()
-                .any(|(&id, s)| s.process.is_some() && self.vehicle_tree_contains_mount(id, v))
-        })
-    }
-
     /// Whether the lead of mob `id` waits for its holder's region to answer: its pending lead is not dropped yet.
     pub(super) fn far_leash_waits(&self, id: u32) -> bool {
         self.regions.crossing.leashes.contains_key(&id)

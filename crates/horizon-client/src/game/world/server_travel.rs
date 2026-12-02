@@ -901,7 +901,14 @@ impl Game<'_> {
             }
             // An End portal's exit is found as a player's (its own respawn
             // point out of the End).
-            let (target, plan) = (plan.dim, (!plan.end).then_some(plan));
+            let (target, rider_plan) = (plan.dim, (!plan.end).then_some(plan));
+            // A region's game holds one level: the vehicle goes as an arrival to the game that owns its exit,
+            // and its players by their own hand-off, with no landing.
+            if self.regions.link.is_some() && target != self.dim {
+                self.hand_off_ridden_vehicle(vehicle, entry, plan, &riders);
+                continue;
+            }
+            let plan = rider_plan;
             for conn in riders {
                 if !self
                     .lan
@@ -916,6 +923,42 @@ impl Game<'_> {
                 }
                 self.start_server_trip(conn, target, plan, false);
             }
+        }
+    }
+
+    /// The vehicle `vehicle` that server players `riders` ride, in a region's game, through the portal at `entry`
+    /// along `plan`: it leaves as an arrival (the whole tree, with its saved data, UUIDs and portal state), and
+    /// each rider begins their trip as any player's, handed off with the UUID of the mount they sat on in
+    /// `Guest::saved_vehicle`. Wherever each lands, a game that holds both the rider and the mount puts them
+    /// together again (`restore_guest_vehicles`), whichever arrived first.
+    fn hand_off_ridden_vehicle(&mut self, vehicle: u32, entry: BlockPos, plan: Plan, riders: &[u32]) {
+        let mut mounts: Vec<(u32, [i32; 4])> = Vec::new();
+        for &conn in riders {
+            let mount = self
+                .lan
+                .as_ref()
+                .and_then(|h| h.hub.guest(conn))
+                .and_then(|g| g.vehicle)
+                .filter(|&m| self.vehicle_tree_contains_mount(vehicle, m));
+            if let Some(mount) = mount {
+                mounts.push((conn, self.uuid_for(mount)));
+            }
+        }
+        if mounts.is_empty() || !self.send_ridden_vehicle_through_portal(vehicle, entry, plan) {
+            return;
+        }
+        let (target, rider_plan) = (plan.dim, (!plan.end).then_some(plan));
+        for (conn, mount) in mounts {
+            if let Some(host) = self.lan.as_mut()
+                && let Some(i) = host.hub.guests.iter().position(|g| g.conn == conn)
+            {
+                host.hub.guests.update(i, |g| {
+                    g.vehicle = None;
+                    g.vehicle_good = None;
+                    g.saved_vehicle = Some(mount);
+                });
+            }
+            self.start_server_trip(conn, target, rider_plan, false);
         }
     }
 
