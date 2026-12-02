@@ -3465,6 +3465,7 @@ impl Game<'_> {
         let tick_seeds: Vec<i32> = seeds.iter().map(|s| *s as i32).collect();
         // The world's chunks, the scheduled ticks and the random-tick sections move on threads of their own at
         // once (each touches only its own part of the level), the entities are sorted meanwhile on this one.
+        // `sequences` below is split after: it reads no entity.
         let (world, block_ticks, sections_of) = (
             &mut self.world,
             &mut self.block_ticks,
@@ -3472,73 +3473,110 @@ impl Game<'_> {
         );
         let (chunks_ref, seeds_ref, tick_seeds_ref) = (&chunks, &seeds, &tick_seeds);
         let scope_ref = scope.as_deref();
+        let mut mobs = Vec::new();
+        let mut dropped = Vec::new();
+        let mut orbs = Vec::new();
+        let mut projectiles = Vec::new();
+        let mut falling = Vec::new();
+        let mut paintings = Vec::new();
+        let mut item_frames = Vec::new();
+        let mut armor_stands = Vec::new();
+        let mut cushions = Vec::new();
+        let mut others = Vec::new();
+        let mut boats = Vec::new();
+        let mut carts = Vec::new();
+        let mut bolts = Vec::new();
+        let mut crystals = Vec::new();
+        let mut breath_clouds = Vec::new();
+        let mut tridents = Vec::new();
+        let mut rockets = Vec::new();
+        let mut ominous_spawners = Vec::new();
+        let mut tnts = Vec::new();
+        let mut hoppers = Vec::new();
+        let mut jukebox_sounds = Vec::new();
+        let mut lid_openers = Vec::new();
+        let mut knot_ids = Vec::new();
+        let mut scanned = Vec::new();
+        let mut lectern_pulses: Vec<Vec<((i32, i32, i32), i32)>> = Vec::new();
+        let mut chests = Vec::new();
+        let mut books = Vec::new();
+        let mut shulkers = Vec::new();
+        let mut bells = Vec::new();
+        let mut conduits = Vec::new();
+        let mut skulls = Vec::new();
+        let mut pots = Vec::new();
+        let mut gateway_servers = Vec::new();
+        let mut conduit_servers = Vec::new();
+        // The entities are sorted meanwhile on this thread, and the sections on a third. The lists above are
+        // assigned inside the scope: a scope's closure cannot initialise a variable declared outside it.
+        #[allow(unused_assignments)]
         let (worlds, ticks, sections) = std::thread::scope(|scope| {
             let worlds = scope.spawn(move || world.lend(n, of_chunk, seeds_ref, scope_ref));
             let ticks = scope.spawn(move || block_ticks.lend(chunks_ref, tick_seeds_ref, first));
-            let sections = sections_of.lend(n, of_chunk, scope_ref);
-            match (worlds.join(), ticks.join()) {
-                (Ok(w), Ok(t)) => (w, t, sections),
-                (Err(e), _) | (_, Err(e)) => std::panic::resume_unwind(e),
+            let sections = scope.spawn(move || sections_of.lend(n, of_chunk, scope_ref));
+            let v3 = |p: &horizon_core::geometry::Vec3| (p.x, p.z);
+            let a3 = |p: &[f64; 3]| (p[0], p[2]);
+            let b3 = |p: &[i32; 3]| (f64::from(p[0]), f64::from(p[2]));
+            mobs = split_list(&mut self.mobs, regions, |m| v3(&m.position));
+            dropped = split_list(&mut self.dropped, regions, |d| v3(&d.position));
+            orbs = split_list(&mut self.orbs, regions, |o| v3(&o.position));
+            projectiles =
+                split_list(
+                    &mut self.creatures.projectiles,
+                    regions,
+                    |p| v3(&p.position),
+                );
+            falling = split_list(&mut self.falling, regions, |f| v3(&f.position));
+            paintings = split_list(&mut self.paintings, regions, |p| b3(&p.pos));
+            item_frames = split_list(&mut self.item_frames, regions, |f| b3(&f.pos));
+            armor_stands = split_list(&mut self.armor_stands, regions, |s| v3(&s.position));
+            cushions = split_list(&mut self.cushions, regions, |c| v3(&c.position));
+            others = split_resident(&mut self.others, regions, |o| v3(&o.position));
+            boats = split_list(&mut self.boats, regions, |b| v3(&b.position));
+            carts = split_list(&mut self.carts, regions, |c| v3(&c.position));
+            bolts = split(&mut self.bolts, regions, |b| a3(&b.at));
+            crystals = split_list(&mut self.crystals, regions, |c| v3(&c.position));
+            breath_clouds = split_resident(&mut self.breath_clouds, regions, |b| a3(&b.at));
+            tridents = split_list(&mut self.tridents, regions, |t| v3(&t.position));
+            rockets = split_list(&mut self.rockets, regions, |r| v3(&r.position));
+            ominous_spawners =
+                split_resident(&mut self.ominous_spawners, regions, |o| a3(&o.position));
+            tnts = split_list(&mut self.tnts, regions, |t| v3(&t.position));
+            hoppers = split_map(&mut self.hoppers, regions, |p| block_chunk(*p));
+            jukebox_sounds = split_map(&mut self.jukebox_sounds, regions, |p| block_chunk(*p));
+            lid_openers = split_map(&mut self.lid_openers, regions, |p| block_chunk(*p));
+            knot_ids = split_map(&mut self.knot_ids, regions, array_chunk);
+            scanned = self
+                .creaking
+                .split_scanned(n, |key| regions.of_chunk(key), scope_ref);
+            lectern_pulses =
+                (0..n).map(|_| Vec::new()).collect();
+            self.lectern_pulses
+                .retain(|&(p, t)| match regions.of_chunk(block_chunk(p)) {
+                    Some(r) => {
+                        lectern_pulses[r].push((p, t));
+                        false
+                    }
+                    None => true,
+                });
+            let a = &mut self.be_anims;
+            chests = fx_split(&mut a.chests, regions, array_chunk);
+            books = fx_split(&mut a.books, regions, array_chunk);
+            shulkers = fx_split(&mut a.shulkers, regions, array_chunk);
+            bells = fx_split(&mut a.bells, regions, array_chunk);
+            conduits = fx_split(&mut a.conduits, regions, array_chunk);
+            skulls = fx_split(&mut a.skulls, regions, array_chunk);
+            pots = fx_split(&mut a.pots, regions, array_chunk);
+            gateway_servers = fx_split(&mut a.gateway_servers, regions, array_chunk);
+            conduit_servers = fx_split(&mut a.conduit_servers, regions, array_chunk);
+            match (worlds.join(), ticks.join(), sections.join()) {
+                (Ok(w), Ok(t), Ok(s)) => (w, t, s),
+                (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => std::panic::resume_unwind(e),
             }
         });
         let mut sequences = self.rand_sequences.split(n + 1);
         // The level's own sequences stay with the level (the first of the split).
         self.rand_sequences = sequences.remove(0);
-        let v3 = |p: &horizon_core::geometry::Vec3| (p.x, p.z);
-        let a3 = |p: &[f64; 3]| (p[0], p[2]);
-        let b3 = |p: &[i32; 3]| (f64::from(p[0]), f64::from(p[2]));
-        let mut mobs = split_list(&mut self.mobs, regions, |m| v3(&m.position));
-        let mut dropped = split_list(&mut self.dropped, regions, |d| v3(&d.position));
-        let mut orbs = split_list(&mut self.orbs, regions, |o| v3(&o.position));
-        let mut projectiles =
-            split_list(
-                &mut self.creatures.projectiles,
-                regions,
-                |p| v3(&p.position),
-            );
-        let mut falling = split_list(&mut self.falling, regions, |f| v3(&f.position));
-        let mut paintings = split_list(&mut self.paintings, regions, |p| b3(&p.pos));
-        let mut item_frames = split_list(&mut self.item_frames, regions, |f| b3(&f.pos));
-        let mut armor_stands = split_list(&mut self.armor_stands, regions, |s| v3(&s.position));
-        let mut cushions = split_list(&mut self.cushions, regions, |c| v3(&c.position));
-        let mut others = split_resident(&mut self.others, regions, |o| v3(&o.position));
-        let mut boats = split_list(&mut self.boats, regions, |b| v3(&b.position));
-        let mut carts = split_list(&mut self.carts, regions, |c| v3(&c.position));
-        let mut bolts = split(&mut self.bolts, regions, |b| a3(&b.at));
-        let mut crystals = split_list(&mut self.crystals, regions, |c| v3(&c.position));
-        let mut breath_clouds = split_resident(&mut self.breath_clouds, regions, |b| a3(&b.at));
-        let mut tridents = split_list(&mut self.tridents, regions, |t| v3(&t.position));
-        let mut rockets = split_list(&mut self.rockets, regions, |r| v3(&r.position));
-        let mut ominous_spawners =
-            split_resident(&mut self.ominous_spawners, regions, |o| a3(&o.position));
-        let mut tnts = split_list(&mut self.tnts, regions, |t| v3(&t.position));
-        let mut hoppers = split_map(&mut self.hoppers, regions, |p| block_chunk(*p));
-        let mut jukebox_sounds = split_map(&mut self.jukebox_sounds, regions, |p| block_chunk(*p));
-        let mut lid_openers = split_map(&mut self.lid_openers, regions, |p| block_chunk(*p));
-        let mut knot_ids = split_map(&mut self.knot_ids, regions, array_chunk);
-        let mut scanned = self
-            .creaking
-            .split_scanned(n, |key| regions.of_chunk(key), scope_ref);
-        let mut lectern_pulses: Vec<Vec<((i32, i32, i32), i32)>> =
-            (0..n).map(|_| Vec::new()).collect();
-        self.lectern_pulses
-            .retain(|&(p, t)| match regions.of_chunk(block_chunk(p)) {
-                Some(r) => {
-                    lectern_pulses[r].push((p, t));
-                    false
-                }
-                None => true,
-            });
-        let a = &mut self.be_anims;
-        let mut chests = fx_split(&mut a.chests, regions, array_chunk);
-        let mut books = fx_split(&mut a.books, regions, array_chunk);
-        let mut shulkers = fx_split(&mut a.shulkers, regions, array_chunk);
-        let mut bells = fx_split(&mut a.bells, regions, array_chunk);
-        let mut conduits = fx_split(&mut a.conduits, regions, array_chunk);
-        let mut skulls = fx_split(&mut a.skulls, regions, array_chunk);
-        let mut pots = fx_split(&mut a.pots, regions, array_chunk);
-        let mut gateway_servers = fx_split(&mut a.gateway_servers, regions, array_chunk);
-        let mut conduit_servers = fx_split(&mut a.conduit_servers, regions, array_chunk);
         let mut parts = Vec::with_capacity(n);
         for (r, ((world, ticks), sections)) in
             worlds.into_iter().zip(ticks).zip(sections).enumerate()
