@@ -616,15 +616,6 @@ impl Game<'_> {
         if !((0..9).contains(&p.slot) || p.slot == super::shield::OFFHAND_SLOT as i32) {
             return;
         }
-        if let Some(title) = &p.title
-            && !self.chat_filter_text(
-                conn,
-                &[title],
-                horizon_client::lan::hub::chat_filter::Place::Book,
-            )
-        {
-            return;
-        }
         let menu_slot = if p.slot == super::shield::OFFHAND_SLOT as i32 {
             45
         } else {
@@ -638,13 +629,15 @@ impl Game<'_> {
             if writable
                 && let (Some(player), Some(name)) = (g.lan_acting_uuid, g.lan_acting_name.clone())
             {
-                g.native_player_edit_book(
+                g.native_player_edit_book(mod_api::__private::PlayerEditBookCall {
                     player,
-                    &name,
-                    p.pages.len() as i32,
-                    p.title.is_some(),
-                    &mut cancel,
-                );
+                    name: &name,
+                    pages: p.pages.len() as i32,
+                    signing: p.title.is_some(),
+                    page_texts: &p.pages,
+                    title: p.title.as_deref(),
+                    cancel: &mut cancel,
+                });
             }
             if cancel {
                 return true;
