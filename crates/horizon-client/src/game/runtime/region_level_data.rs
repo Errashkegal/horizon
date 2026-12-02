@@ -75,6 +75,9 @@ pub(super) struct SharedLevelData {
     /// Each game's raids as it last told them, by level and game ([`SERVER`] for the server's): what a save of
     /// `raids.dat` writes. Held while the file is written, so two saves never interleave.
     raid_copies: Mutex<FxHashMap<(Dim, RegionId), Raids>>,
+    /// The region that holds each level's dragon fight, as it last told ([`Game::post_level_owned_copies`]): what
+    /// the watchdog needs to know when it lets a region go.
+    fight_holders: Mutex<FxHashMap<Dim, RegionId>>,
     /// What regions gave up, by level.
     home: Mutex<FxHashMap<Dim, Homecoming>>,
 }
@@ -304,6 +307,63 @@ impl Game<'_> {
                     g.put_fight_in(moving);
                 }
             });
+        }
+    }
+
+    /// The end of a region's tick: its raids as they are now, and whether it holds the End's fight, are told to
+    /// the shared data. The watchdog gives them to the server's game when it lets the region go
+    /// ([`Self::recover_level_owned`]), whatever state the region's game was left in.
+    pub(super) fn post_level_owned_copies(&self) {
+        let Some(id) = self.region_id() else {
+            return;
+        };
+        let data = &self.regions.global.data;
+        if self.raiding.raids_in(self.dim) {
+            if self.raiding.raids.map.is_empty() {
+                lock(&data.raid_copies).remove(&(self.dim, id));
+            } else {
+                self.post_raids_copy();
+            }
+        }
+        if self.dimension_type().has_ender_dragon_fight {
+            let mut holders = lock(&data.fight_holders);
+            if self.holds_fight() {
+                holders.insert(self.dim, id);
+            } else if holders.get(&self.dim) == Some(&id) {
+                holders.remove(&self.dim);
+            }
+        }
+    }
+
+    /// The watchdog let region `uid` go: the raids it last told are this game's again (a raid whose region is gone
+    /// goes on where its centre is next), and the End's fight, if it held it, is read again from its file. What
+    /// the region did since its last tick's end, and the fight since its last save, is lost.
+    pub(super) fn recover_level_owned(&mut self, uid: RegionId) {
+        let global = std::sync::Arc::clone(&self.regions.global);
+        let raids = lock(&global.data.raid_copies).remove(&(self.dim, uid));
+        let held = {
+            let mut holders = lock(&global.data.fight_holders);
+            holders.get(&self.dim) == Some(&uid) && holders.remove(&self.dim).is_some()
+        };
+        let mut recovered = (0, false);
+        if let Some(raids) = raids {
+            self.load_raids();
+            recovered.0 = raids.map.len();
+            self.raiding.raids.absorb(raids);
+            self.raiding.raids.dirty = true;
+            self.post_raids_copy();
+        }
+        if held && self.fight.is_elsewhere() && self.dimension_type().has_ender_dragon_fight {
+            self.fight = super::dragon::Fight::default();
+            self.load_fight();
+            recovered.1 = true;
+        }
+        if recovered.0 > 0 || recovered.1 {
+            log::warn!(
+                "regions: the server's game took back {} raids{} of region {uid}, which was let go",
+                recovered.0,
+                if recovered.1 { " and the dragon fight" } else { "" }
+            );
         }
     }
 

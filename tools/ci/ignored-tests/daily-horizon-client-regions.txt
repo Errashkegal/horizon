@@ -48,6 +48,7 @@ horizon-client game::region_teleport_tests::region_players_tests::the_scoreboard
 horizon-client game::region_teleport_tests::region_players_tests::the_lists_logins_respawns_difficulty_and_spectators_cross_regions_and_levels_without_landing lib daily resources
 # Raids, the dragon fight, the level-wide spawners and the level's shared data run in the regions that own them, with no landing.
 horizon-client game::region_teleport_tests::a_raid_runs_its_waves_and_its_bar_in_the_region_of_its_village_with_no_landing lib daily resources
+horizon-client game::region_teleport_tests::a_raid_goes_on_when_the_watchdog_lets_go_of_the_region_that_held_it lib daily resources
 horizon-client game::region_teleport_tests::the_dragon_fight_runs_in_the_region_that_holds_the_island_with_no_landing lib daily resources
 horizon-client game::region_teleport_tests::four_regions_make_the_level_wide_spawners_attempts_no_more_often_than_one_level lib daily resources
 horizon-client game::region_teleport_tests::a_map_and_locate_used_from_two_regions_at_once_lose_nothing_and_land_nothing lib daily resources

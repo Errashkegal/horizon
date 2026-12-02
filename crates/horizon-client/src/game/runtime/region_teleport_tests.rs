@@ -2464,6 +2464,68 @@ fn a_raid_runs_its_waves_and_its_bar_in_the_region_of_its_village_with_no_landin
     });
 }
 
+/// A region that held a raid is let go by the watchdog (its tick panics): the raid goes on in the server's game,
+/// with its id, instead of being lost until a restart. Only Bravo's region goes; Alpha's ticks on.
+#[test]
+#[ignore = "daily"]
+fn a_raid_goes_on_when_the_watchdog_lets_go_of_the_region_that_held_it() {
+    on_server_stack(|| {
+        let mut resources = None;
+        let (mut game, bots, _) =
+            regions_apart_seeing(&mut resources, "region-raid-let-go", &["Alpha", "Bravo"], 6, |g| {
+                g.ui.difficulty = 1;
+                g.world.health_rules.difficulty = horizon_world::food::Difficulty::Easy;
+            });
+        let (bx, bz) = (4800, 5);
+        until(&mut game, "the village's ground in Bravo's region", 120, |g| {
+            in_region(g, "Bravo", |w| {
+                (-1..=1).all(|dx| (-1..=1).all(|dz| w.world.chunks.contains_key(&((bx >> 4) + dx, (bz >> 4) + dz))))
+            }) == Some(true)
+        });
+        let bravo_conn = guest_conn_in(&mut game, "Bravo");
+        let started = in_region(&mut game, "Bravo", |w| {
+            let by = w.surface_height(bx, bz);
+            let at = [f64::from(bx) + 0.5, f64::from(by), f64::from(bz) + 0.5];
+            w.teleport_to(Target::Guest(bravo_conn), at, None, true);
+            for line in [
+                format!("setblock {} {by} {} minecraft:white_bed[part=foot,facing=north]", bx + 2, bz + 2),
+                format!("setblock {} {by} {} minecraft:white_bed[part=head,facing=north]", bx + 2, bz + 1),
+            ] {
+                assert!(w.native_run_command_with_output(&line).success, "{line}");
+            }
+            let at = [f64::from(bx) + 3.5, f64::from(by), f64::from(bz) + 2.5];
+            let id = w
+                .spawn_mob("minecraft:villager", at, true, crate::game::creatures::SpawnSite::Plain)
+                .expect("a villager");
+            let v = w.mobs.iter_mut().find(|m| m.id == id).unwrap();
+            v.no_ai = true;
+            v.extra.bed = Some([bx + 2, by, bz + 1]);
+            w.raid_command_create([bx, by, bz], 1)
+        });
+        assert_eq!(started, Some(true), "the raid starts in Bravo's region");
+        let id = in_region(&mut game, "Bravo", |w| w.raiding.raids.map.keys().copied().next())
+            .flatten()
+            .expect("Bravo holds the raid");
+        let alpha = cell_of(&mut game, "Alpha");
+        let bravo = cell_of(&mut game, "Bravo");
+        // A few of Bravo's ticks, so it has told the raid at the end of one.
+        ticks_over(&mut game, &[&bravo], 0.5);
+        bravo.lock().fault = Some(super::region_cell::Fault::Panic);
+        until(&mut game, "Bravo's region let go", 60, |g| {
+            regions_of(g, Dim::Overworld) == 1 && bots[1].seen.lock().unwrap().left.is_some()
+        });
+        assert!(bots[0].seen.lock().unwrap().left.is_none(), "Alpha was kicked");
+        assert!(
+            game.raiding.raids.map.contains_key(&id),
+            "the server's game holds the raid {id} now: {:?}",
+            game.raiding.raids.map.keys().collect::<Vec<_>>()
+        );
+        let before = alpha.lock().ticks;
+        ticks_over(&mut game, &[&alpha], 1.0);
+        assert!(alpha.lock().ticks > before, "Alpha's region ticks on");
+    });
+}
+
 /// The End's dragon fight runs in the region that holds the island, off the server's thread: the dragon is that
 /// region's and flies there, its bar is shown to the region's player, the other region of the End holds no fight,
 /// and the dragon's death ends the fight there and is saved by that region. Nothing lands.

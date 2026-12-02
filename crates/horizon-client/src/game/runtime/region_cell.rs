@@ -328,6 +328,7 @@ impl RegionCell {
                 // The end of its own tick: the sections it needs, a split, a merge to ask for.
                 report = w.region_topology();
                 w.fill_region_report(&mut report);
+                w.post_level_owned_copies();
                 Ok(())
             }))
             .unwrap_or_else(|_| Err("a region thread panicked".to_owned()));

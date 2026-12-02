@@ -2016,6 +2016,9 @@ impl Game<'_> {
         self.regions
             .tasks
             .merge_region(uid, super::region_tasks::SERVER);
+        // The raids and the End's fight it held go on in the server's game, and in the region that owns their
+        // ground when one does.
+        self.recover_level_owned(uid);
         log::error!(
             "regions: region {uid} of {} was let go: {why}; its {kicked} players were disconnected and its \
              chunks will be read again from disk; the other regions tick on",
