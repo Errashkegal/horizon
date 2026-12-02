@@ -137,6 +137,24 @@ pub(super) struct PortalTrip {
     pub respawn: Option<super::respawn_anchor::RespawnConfig>,
 }
 
+/// An End gateway's jump a region began for a player whose exit is not in its own ground. The player is handed off
+/// to the place the jump lands ([`Game::teleport_player_task`]); the game that holds them there makes the jump's
+/// trip from this note (`Game::adopt_gateway_trips`: it finds or builds the exit once its chunks have loaded).
+#[derive(Clone, Copy, Debug)]
+pub(super) struct GatewayHandoff {
+    pub conn: u32,
+    pub dim: Dim,
+    pub job: super::end::GatewayJob,
+    pub destination: [f64; 3],
+    /// Where the player stood when they entered the gateway.
+    pub origin: [f64; 3],
+    /// The server tick it was noted in: a note for a player who left before arriving is dropped.
+    pub since: u64,
+}
+
+/// How many server ticks a gateway note waits for its player to arrive.
+const GATEWAY_NOTE_TICKS: u64 = 1200;
+
 /// Where a handed-off player appears: a place in a level, with the rotation they keep (None: their own).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Arrival {
@@ -152,6 +170,8 @@ pub(super) struct Tasks {
     entities: Mutex<FxHashMap<u128, VecDeque<Task>>>,
     /// Players handed off by a region's task, for the server thread to deliver at a tick boundary.
     handoffs: Mutex<Vec<HandOff>>,
+    /// End gateway jumps handed off with a player, for the game that holds them at the exit to finish.
+    gateways: Mutex<Vec<GatewayHandoff>>,
     /// Entity tasks queued: a tick with none does not look at who its game holds.
     queued: AtomicUsize,
     /// Server ticks so far (for the age of a task).
@@ -419,6 +439,26 @@ impl Tasks {
     /// A player a region's task handed off.
     pub(super) fn hand_off(&self, hand_off: HandOff) {
         lock(&self.handoffs).push(hand_off);
+    }
+
+    /// A gateway jump handed off with its player.
+    pub(super) fn note_gateway(&self, note: GatewayHandoff) {
+        let mut all = lock(&self.gateways);
+        all.retain(|n| n.conn != note.conn);
+        all.push(note);
+    }
+
+    /// The gateway notes `wanted` says are for the caller; notes that waited too long are dropped.
+    pub(super) fn take_gateways(&self, wanted: impl Fn(&GatewayHandoff) -> bool) -> Vec<GatewayHandoff> {
+        let mut all = lock(&self.gateways);
+        if all.is_empty() {
+            return Vec::new();
+        }
+        let now = self.now();
+        all.retain(|n| now.saturating_sub(n.since) <= GATEWAY_NOTE_TICKS);
+        let (take, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut *all).into_iter().partition(wanted);
+        *all = keep;
+        take
     }
 
     /// The handed-off players `wanted` says are for the caller, in the order they were handed off.

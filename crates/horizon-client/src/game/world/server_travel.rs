@@ -363,26 +363,6 @@ impl Game<'_> {
             });
         }
     }
-    /// Whether a trip is waiting that the server's thread has to see: a portal, an End gateway, a respawn at a
-    /// bed or an anchor, a trip into another level than this game's. A resident region comes home for these. The
-    /// arrival of a player who is already in this level (a command's or a hand-off's, `placed` or not) and a
-    /// respawn at its own world spawn wait for the chunks around them, which the region loads itself: it finishes
-    /// them in `arrive_server_trips`. A trip of a player this game no longer holds is dropped there.
-    pub(super) fn has_trip_between_levels(&self) -> bool {
-        let holds = |conn: u32| {
-            self.lan
-                .as_ref()
-                .is_some_and(|h| h.hub.guests.iter().any(|g| g.conn == conn))
-        };
-        self.server_trips.iter().any(|t| {
-            holds(t.conn)
-                && !(t.dim == self.dim
-                    && !t.end
-                    && t.plan.is_none()
-                    && t.gateway.is_none()
-                    && (t.respawn.is_none() || t.world_spawn))
-        })
-    }
     /// Whether `conn` is between two levels: the server leaves its body
     /// alone until it arrives.
     pub(super) fn on_server_trip(&self, conn: u32) -> bool {
@@ -1210,7 +1190,7 @@ impl Game<'_> {
     /// the End (keeping the player's motion and look): straight to an exact
     /// exit, else once the destination has loaded around the player, who
     /// waits there (its exit is found among those blocks, or built).
-    fn start_gateway_trip(&mut self, conn: u32, gateway: [i32; 3]) {
+    pub(super) fn start_gateway_trip(&mut self, conn: u32, gateway: [i32; 3]) {
         let Some(i) = self
             .lan
             .as_ref()
@@ -1224,6 +1204,47 @@ impl Game<'_> {
         }
         let at = [destination.x, destination.y, destination.z];
         let origin = self.guest_position_or(conn, at);
+        // A region's game holds its own ground alone: a jump to an exit outside it is the player's hand-off to
+        // the place it lands, with no landing; the game that holds them there makes the trip.
+        if let Some(link) = self.regions.link.clone() {
+            let chunk = (
+                (destination.x.floor() as i32) >> 4,
+                (destination.z.floor() as i32) >> 4,
+            );
+            let mine = self.world.chunks.contains_key(&chunk)
+                && link
+                    .shared
+                    .map
+                    .owner_of_chunk(chunk)
+                    .is_some_and(|o| o.id == link.id);
+            if !mine {
+                let uuid = self.lan.as_ref().map(|h| h.hub.guests[i].uuid);
+                let Some(uuid) = uuid else {
+                    return;
+                };
+                if !matches!(job, GatewayJob::Known { exact: true, .. }) {
+                    self.regions
+                        .tasks
+                        .note_gateway(super::region_tasks::GatewayHandoff {
+                            conn,
+                            dim: self.dim,
+                            job,
+                            destination: at,
+                            origin,
+                            since: self.regions.tasks.now(),
+                        });
+                }
+                self.teleport_player_task(
+                    uuid,
+                    super::region_tasks::Arrival {
+                        dim: self.dim,
+                        position: at,
+                        rotation: None,
+                    },
+                );
+                return;
+            }
+        }
         // Relative.union(DELTA, ROTATION).
         if let Some(host) = self.lan.as_mut() {
             host.hub.teleport_keeping_motion(i, at);
@@ -1253,10 +1274,66 @@ impl Game<'_> {
         });
     }
 
+    /// The gateway jumps a region handed off with their players ([`Game::start_gateway_trip`]), for the players
+    /// this game holds at the exit: a region game, or the server's game in a level with no resident regions (in
+    /// one with regions, the player is placed in the region that owns the exit first). Each becomes the trip that
+    /// finds or builds the exit once its chunks have loaded, and holds the player until then.
+    pub(super) fn adopt_gateway_trips(&mut self) {
+        let dim = self.dim;
+        if self.regions.link.is_none() && self.regions.resident.contains_key(&dim) {
+            return;
+        }
+        let Some(host) = self.lan.as_ref() else {
+            return;
+        };
+        let held: Vec<u32> = host
+            .hub
+            .guests
+            .iter()
+            .filter(|g| host.hub.here(g))
+            .map(|g| g.conn)
+            .collect();
+        for note in self
+            .regions
+            .tasks
+            .take_gateways(|n| n.dim == dim && held.contains(&n.conn))
+        {
+            if let Some(c) = note.job.source_chunk()
+                && !self.end.areas.contains(&c)
+            {
+                self.end.areas.push(c);
+                self.streaming.extra.push((c, 1));
+            }
+            // The arrival's own hold for the chunks gives way to this trip.
+            self.server_trips.retain(|t| !t.is(note.conn));
+            self.server_trips.push(Trip {
+                conn: note.conn,
+                dim,
+                source: dim,
+                target: Vec3::new(note.destination[0], note.destination[1], note.destination[2]),
+                end: false,
+                plan: None,
+                vehicle: None,
+                gateway: Some(note.job),
+                respawn: None,
+                consume: false,
+                world_spawn: false,
+                missing: None,
+                finder: None,
+                placed: false,
+                hold: true,
+                left: None,
+                origin: note.origin,
+                cause: Some("end_gateway"),
+            });
+        }
+    }
+
     /// The trips into the level in place whose destination has loaded
     /// around their target: the exit (the Nether portal found or built, the
     /// End platform, the Overworld's spawn column) and the teleport there.
     fn arrive_server_trips(&mut self) {
+        self.adopt_gateway_trips();
         self.follow_command_arrivals();
         let mut k = 0;
         while k < self.server_trips.len() {

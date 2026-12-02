@@ -906,18 +906,13 @@ fn region_is_spent(w: &Game<'_>) -> bool {
         && !w.streaming.busy()
 }
 
-/// Whether region game `w` has something for the server's thread, so its region must come back: a trip between
-/// levels. A raid or the dragon fight is not: the region
-/// that owns its ground runs it (game/runtime/region_level_data.rs). A player
-/// joining, leaving, dying or respawning is not among them: their region handles it, and tells the other regions
-/// through the shared list, the chat relay and the entity tracker.
+/// Whether region game `w` has something for the server's thread, so its region must come back. One thing is left:
+/// a vehicle a player rides, in a portal (the server's game takes it and its riders across). A trip between
+/// levels is the player's hand-off, a gateway's jump included (`start_gateway_trip`); a raid or the dragon fight is
+/// run by the region that owns its ground (game/runtime/region_level_data.rs); a player joining, leaving, dying or
+/// respawning is their region's, which tells the other regions through the shared list, the chat relay and the
+/// entity tracker. Closing the world and the exit save land every region too, without asking this.
 pub(super) fn wants_land(w: &Game<'_>) -> bool {
-    // A respawn at the world spawn of the region's own level waits for chunks in the region, as any region's
-    // player does: only a trip between levels is the server thread's.
-    // A level teleport is handed off where it runs (`run_level_teleports`): one queued now runs at its next tick.
-    if w.has_trip_between_levels() {
-        return true;
-    }
     // A vehicle that carries a player into a portal: the server's game makes that trip (region_entities.rs). An
     // arrival whose exit reaches past the region's ground lands in it once it has waited long enough
     // (`resolve_arrivals`).
@@ -925,8 +920,10 @@ pub(super) fn wants_land(w: &Game<'_>) -> bool {
         return true;
     }
     // Commands, quiet command lines and native menu events still queued at the end of its tick are its next
-    // tick's (`tick_lan_packets`): only a region game with no host of its own comes home.
-    w.lan.is_none()
+    // tick's (`tick_lan_packets`). A region game always holds a host shell of its own once it ticks: every
+    // lend (`lend_region`, a split, a hand-off) puts one in before the region's first tick.
+    debug_assert!(w.lan.is_some(), "a region game that ticks has a host shell");
+    false
 }
 
 impl Game<'_> {

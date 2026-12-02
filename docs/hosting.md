@@ -961,15 +961,15 @@ entity crossing over, a mod's task) is sent there as a task and runs at that reg
 than without regions.
 
 **What still brings a region back to the server thread.** Nothing on a timer, no command, no chat line, no join,
-leave, death or respawn, no save and no native mod. These do, and only the region concerned comes back, for one tick:
+leave, death or respawn, no save and no native mod; a trip between levels (a portal, the End's exit) and an End
+gateway's jump to ground outside the region are the player's hand-off to where they land, not a landing. These do
+bring a region back, and only the region concerned, for one tick:
 
-- an End gateway, and a vehicle with a player on it going through a portal (the server thread makes those trips);
+- a vehicle with a player on it going through a portal (the server thread makes that trip);
 - an entity arriving through a portal whose exit search waits more than 10 seconds for ground the region does not
   hold;
-- as a fallback, a region whose tick ends with something only the server thread does still queued: a trip into
-  another level, a player's command or a native mod's menu event (each is normally handed on during the tick);
-- closing the world (a dedicated server's `stop` brings none back): every region comes back and the whole level is
-  saved once the ticks have ended.
+- closing the world (a dedicated server's `stop` brings none back) and the save on exit: every region comes back and
+  the whole level is saved once the ticks have ended. These two, and the vehicle, are the only landings left.
 
 **Order and randomness.** Regions tick at the same time, so what happens in one region and in another in the same
 tick has no order between them. Each region has a random of its own (the level's, and the one block ticks use),

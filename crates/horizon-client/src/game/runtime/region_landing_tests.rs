@@ -164,3 +164,59 @@ fn an_arrival_stuck_past_its_time_lands_in_its_region_with_no_landing() {
         });
     });
 }
+
+/// An End gateway's jump whose exit is outside the region's ground hands the player off to where it lands, with a
+/// note of the jump, as a level teleport does; the game that holds them at the exit makes the trip that finds it.
+#[test]
+#[ignore = "daily"]
+fn an_end_gateway_jump_out_of_a_regions_ground_hands_the_player_off_with_no_landing() {
+    crate::game::region_teleport_tests::on_server_stack(|| {
+        region_of_two_far_players(|a, spare, _shared, spares| {
+            spares.give(spare);
+            a.build_registries();
+            a.world.block_entities.insert(
+                (3, 64, 5),
+                crate::game::BlockEntity::EndGateway(horizon_client::chunk::block_entity::EndGateway {
+                    age: 0,
+                    exit_portal: Some([-4000, 64, 0]),
+                    exact_teleport: false,
+                }),
+            );
+            let dim = a.dim;
+            a.start_gateway_trip(12, [3, 64, 5]);
+            assert!(!wants_land(a));
+            assert_eq!(guest_conns(a), [13], "the player left with their kit");
+            let handed = a.regions.tasks.take_handoffs(|_| true);
+            assert_eq!(handed.len(), 1);
+            assert_eq!(handed[0].kit.guest.conn, 12);
+            assert_eq!(handed[0].arrival.dim, dim);
+            assert_eq!(handed[0].arrival.position, [-3999.5, 64.0, 0.5]);
+            // Where they arrive, the game holding them finishes the jump: a trip that waits for the exit's chunks.
+            let kit = handed.into_iter().next().unwrap().kit;
+            a.lan.as_mut().unwrap().give_player_kit(kit, dim);
+            a.bind_lan_residents();
+            assert!(!a.on_server_trip(12));
+            a.adopt_gateway_trips();
+            assert!(a.on_server_trip(12), "the jump's trip waits for its exit");
+            assert!(!wants_land(a), "and the region stays out");
+        });
+    });
+}
+
+/// A region split off from a spare game, which had no host of its own, gets its host shell with its players before
+/// its first tick: no region game that ticks lacks one, so there is no landing for it (`wants_land` asserts it).
+#[test]
+#[ignore = "daily"]
+fn a_region_born_of_a_spare_game_has_a_host_shell_and_wants_nothing() {
+    crate::game::region_teleport_tests::on_server_stack(|| {
+        region_of_two_far_players(|a, spare, _shared, spares| {
+            assert!(spare.lan.is_none(), "a spare game has no host yet");
+            spares.give(spare);
+            let report = a.region_topology();
+            let born = report.born.into_iter().next().expect("a new region");
+            assert!(born.game.lan.is_some());
+            assert!(!wants_land(&born.game));
+            assert!(!wants_land(a));
+        });
+    });
+}
