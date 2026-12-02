@@ -341,12 +341,21 @@ fn warn_removed_filter() {
     }
 }
 
-/// The server folder's mutes (docs/mutes.md); an unreadable file is logged and read as empty.
+/// The server folder's mutes (docs/mutes.md). An unreadable file is logged, moved aside to
+/// `<file>.broken` so the next mute doesn't write over it, and read as empty.
 fn load_mutes() -> horizon_server_files::mutes::MuteList {
     let mut mutes =
         horizon_server_files::mutes::MuteList::new(horizon_server_files::mutes::MUTES_FILE);
     if let Err(e) = mutes.load() {
-        log("WARN", &format!("Couldn't load {}: {e}", mutes.file.display()));
+        let aside = mutes.file.with_extension("json.broken");
+        let kept = match std::fs::rename(&mutes.file, &aside) {
+            Ok(()) => format!("; kept as {}", aside.display()),
+            Err(_) => String::new(),
+        };
+        log(
+            "WARN",
+            &format!("Couldn't load {}: {e}{kept}", mutes.file.display()),
+        );
     }
     mutes
 }
