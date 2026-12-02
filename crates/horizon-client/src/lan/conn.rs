@@ -16,6 +16,7 @@ use super::{
     io_pool::{self, Session as _},
 };
 use crate::raw_payloads::{Side, Transport};
+use crate::text::Text;
 use horizon_protocol::{
     PROTOCOL_VERSION,
     connection::{ConnWriter, Connection, Counters},
@@ -1225,7 +1226,7 @@ pub fn native_player_login_start(
     protocol: i32,
     host: &str,
     cancel: &mut bool,
-    reason: &mut Option<crate::text::Text>,
+    reason: &mut Option<Text>,
 ) {
     crate::native_client_hooks::player_login_start(address, name, protocol, host, cancel, reason);
 }
