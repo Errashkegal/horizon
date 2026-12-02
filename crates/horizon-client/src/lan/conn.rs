@@ -1640,7 +1640,8 @@ fn login_and_configure(
         }),
     )?;
     let mut info = ClientInformation::new(10);
-    let mut brand = String::from("vanilla");
+    // Empty until the client names itself, as `PlayerRef::client_brand` says.
+    let mut brand = String::new();
     let known_pack = loop {
         let (id, payload) = c.recv().map_err(e)?;
         let Some(packet) = receive_configuration(
@@ -3769,6 +3770,54 @@ mod tests {
                 _ => {}
             }
         }
+    }
+
+    /// `PlayerRef::client_brand` documents an empty brand for a client that sent none, which a
+    /// mod needs to tell it from a vanilla one.
+    #[test]
+    fn a_client_that_sends_no_brand_joins_with_none() {
+        let config = crate::lan::NetConfig {
+            announce: false,
+            listen: false,
+            ..crate::lan::NetConfig::lan(0, "Owner - World".into(), 8)
+        };
+        let lan = crate::lan::Lan::start_with(Arc::new(SyncData::empty()), config).unwrap();
+        let mut c = Connection::local(lan.connect_local().unwrap());
+        c.reader
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        login_profile(&mut c, "Owner");
+        c.send(&login::Serverbound::LoginAcknowledged(horizon_protocol::packets::Empty).encode())
+            .unwrap();
+        loop {
+            let (id, payload) = c.recv().unwrap();
+            match cfg::Clientbound::decode(id, &payload).unwrap() {
+                cfg::Clientbound::SelectKnownPacks(p) => {
+                    c.send(&cfg::Serverbound::SelectKnownPacks(p).encode())
+                        .unwrap();
+                }
+                cfg::Clientbound::FinishConfiguration(_) => break,
+                _ => {}
+            }
+        }
+        c.send(&cfg::Serverbound::FinishConfiguration(horizon_protocol::packets::Empty).encode())
+            .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let brand = loop {
+            let joined = lan
+                .poll()
+                .into_iter()
+                .find_map(|receipt| match receipt.into_parts() {
+                    (crate::lan::NetEvent::Joined(joined), _) => Some(joined.brand),
+                    _ => None,
+                });
+            if let Some(brand) = joined {
+                break brand;
+            }
+            assert!(std::time::Instant::now() < deadline, "no join");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(brand, "");
     }
 
     #[test]
