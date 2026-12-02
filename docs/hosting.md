@@ -1151,9 +1151,6 @@ the last save left them), its part of the level is freed, and its chunks and ent
 whoever needs them next, so what changed there since the last save is lost. A raid or the End's fight it held is
 lost until the next restart. The other regions tick on, and the log names the region and why.
 
-**Known gaps.** A region's streamer does not yet finish ground it was not lent: a chunk at the very edge of what the
-server had loaded can stay unlit in a region and run no block ticks there.
-
 ### Mob AI far from players: `[entities] dab`
 
 Off by default, because it is not vanilla's behaviour: mobs far from every player react more slowly. It is

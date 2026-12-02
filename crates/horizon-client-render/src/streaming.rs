@@ -2039,6 +2039,11 @@ impl Streaming {
                             None
                         }
                     }
+                    // A region's streamer lights its edge chunks beside ground it does not own with an empty
+                    // column in its place; the chunk is lit again once that ground is here ([`World::seam_light`]).
+                    None if !self.owns(n.0, n.1) => {
+                        Some(Arc::new(Chunk::with_layout(n.0, n.1, world.layout())))
+                    }
                     None => return None,
                 };
             }
@@ -2063,6 +2068,7 @@ impl Streaming {
         light_region_ready(
             world,
             |x, z| self.in_range(x, z, 1),
+            |x, z| !self.owns(x, z),
             &self.decorated,
             &self.protos,
             x,
@@ -2709,6 +2715,13 @@ impl Streaming {
                         continue;
                     };
                     world.dirty_light.remove(&(x, z));
+                    if self.own.is_some()
+                        && (-1..=1).any(|dz| {
+                            (-1..=1).any(|dx| !world.chunks.contains_key(&(x + dx, z + dz)))
+                        })
+                    {
+                        world.seam_light.insert((x, z));
+                    }
                     self.sequence += 1;
                     self.lighting.insert((x, z), self.sequence);
                     self.light_snapshots
@@ -4672,6 +4685,57 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "daily"]
+    fn a_region_lights_the_chunks_at_its_edge() {
+        use horizon_world::registry::BlockStateId;
+        struct Saved;
+        impl ChunkGenerator for Saved {
+            type Worker = ();
+            fn worker(&self) {}
+            fn proto(&self, _: &mut (), _: i32, _: i32) -> Proto {
+                Box::new(())
+            }
+            fn finish(&self, _: Proto) -> Chunk {
+                Chunk::empty(0, 0)
+            }
+            fn load(&self, x: i32, z: i32) -> Option<Chunk> {
+                Some(Chunk::empty(x, z))
+            }
+        }
+        // Lit columns after a streamer has run for a while around (0, 0): with `own` limiting it to x <= 0
+        // (a region whose ground ends there) and without.
+        let run = |own: bool| {
+            let mut streaming = Streaming::new(Arc::new(Saved), resources_context(), 2);
+            streaming.radius = 3;
+            if own {
+                streaming.own = Some(Arc::new(|x, _| x <= 0));
+            }
+            let mut world = World::new(BlockStateId(0), 0);
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(3);
+            while std::time::Instant::now() < end {
+                let _ = streaming.update(&mut world);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            let mut lit: Vec<_> = world
+                .chunks
+                .keys()
+                .filter(|&&(x, z)| streaming.is_lit(x, z))
+                .copied()
+                .collect();
+            lit.sort();
+            let mut held: Vec<_> = world.chunks.keys().copied().collect();
+            held.sort();
+            (held, lit)
+        };
+        let (_, all_lit) = run(false);
+        let (held, lit) = run(true);
+        // The region lights what a streamer with the whole level lights on its ground.
+        let want: Vec<_> = all_lit.iter().filter(|k| k.0 <= 0).copied().collect();
+        assert!(held.iter().all(|k| k.0 <= 0));
+        assert_eq!(lit, want, "held {held:?}");
+    }
+
+    #[test]
     fn checked_out_proto_is_the_read_only_state_given_to_the_save_job() {
         struct Access;
         impl ProtoAccess for Access {
@@ -5661,21 +5725,49 @@ mod tests {
         let in_range = |x: i32, z: i32| x.abs() + z.abs() <= 1;
         let none = FxHashSet::<(i32, i32)>::default();
         let empty = FxHashMap::<(i32, i32), Option<Proto>>::default();
-        assert!(light_region_ready(&world, in_range, &none, &empty, 0, 0));
+        assert!(light_region_ready(
+            &world,
+            in_range,
+            |_, _| false,
+            &none,
+            &empty,
+            0,
+            0
+        ));
         // A corner is missing, and nothing stands in for it yet.
         world.chunks.remove(&(1, 1));
-        assert!(!light_region_ready(&world, in_range, &none, &empty, 0, 0));
+        assert!(!light_region_ready(
+            &world,
+            in_range,
+            |_, _| false,
+            &none,
+            &empty,
+            0,
+            0
+        ));
         // A decorated, checked-in proto chunk past the area lights against.
         let decorated: FxHashSet<(i32, i32)> = [(1, 1)].into_iter().collect();
         let mut protos: FxHashMap<(i32, i32), Option<Proto>> = Default::default();
         protos.insert((1, 1), Some(Box::new(()) as Proto));
         assert!(light_region_ready(
-            &world, in_range, &decorated, &protos, 0, 0
+            &world,
+            in_range,
+            |_, _| false,
+            &decorated,
+            &protos,
+            0,
+            0
         ));
         // The proto is checked out to a job: it cannot be read.
         protos.insert((1, 1), None);
         assert!(!light_region_ready(
-            &world, in_range, &decorated, &protos, 0, 0
+            &world,
+            in_range,
+            |_, _| false,
+            &decorated,
+            &protos,
+            0,
+            0
         ));
         // A neighbour inside the area waits for the chunk itself.
         world.chunks.remove(&(1, 0));
@@ -5683,7 +5775,13 @@ mod tests {
         inside.insert((1, 0));
         protos.insert((1, 0), Some(Box::new(()) as Proto));
         assert!(!light_region_ready(
-            &world, in_range, &inside, &protos, 0, 0
+            &world,
+            in_range,
+            |_, _| false,
+            &inside,
+            &protos,
+            0,
+            0
         ));
     }
 
