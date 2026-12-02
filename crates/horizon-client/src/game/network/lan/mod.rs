@@ -1756,6 +1756,8 @@ impl Game<'_> {
                     && g.vehicle.is_none()
                     && g.dimension == self.dim.id()
                     && g.sent_chunks.contains(&chunk)
+                    // A rider whose trip through a portal is still finding its exit rides on arriving.
+                    && !self.on_server_trip(g.conn)
             })
             .collect();
         for (i, uuid) in waiting {

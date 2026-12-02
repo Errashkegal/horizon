@@ -1149,9 +1149,9 @@ impl Game<'_> {
     /// portal: only a server moves players between its levels. Elsewhere a
     /// ridden vehicle stays, rather than leave its rider behind.
     fn carries_riders(&self) -> bool {
-        // A region's game holds one level: its ridden vehicle waits in the portal until the region is home
-        // (`regions.rs`, `wants_land`), where the server's game takes it and its riders across.
-        self.options.dedicated.is_some() && self.regions.link.is_none()
+        // A region's game holds one level: its ridden vehicle leaves as an arrival and its riders by their
+        // hand-off (`carry_riders_through_portals`).
+        self.options.dedicated.is_some()
     }
     /// The vehicles that went through a portal in `dim` with server players
     /// on them.
@@ -1671,21 +1671,7 @@ impl Game<'_> {
             if !self.may_travel_through(id, &plan) {
                 return;
             }
-            let Some((mut tag, state)) = self.take_vehicle_tree_transfer(id) else {
-                return;
-            };
-            // Entity.removeAfterChangingDimensions drops the leash.
-            if let Tag::Compound(c) = &mut tag {
-                c.remove(&"leash".into());
-            }
-            self.remove_portal_vehicle_tree(id);
-            self.portals.arrivals.push(Arrival {
-                tnt_used_portal: false,
-                plan,
-                tag,
-                transferred: Some(TransferredArrivalState::VehicleTree(state)),
-            });
-            self.portals.dirty = true;
+            self.queue_vehicle_arrival(id, plan);
         } else if let Some(i) = self.boats.iter().position(|b| b.id == id) {
             let b = &self.boats[i];
             let (width, height) = (super::boats::WIDTH as f32, super::boats::HEIGHT as f32);
@@ -1693,18 +1679,7 @@ impl Game<'_> {
             if !self.may_travel_through(id, &plan) {
                 return;
             }
-            self.release_vehicle_container(id);
-            let Some((tag, state)) = self.take_vehicle_tree_transfer(id) else {
-                return;
-            };
-            self.remove_portal_vehicle_tree(id);
-            self.portals.arrivals.push(Arrival {
-                tnt_used_portal: false,
-                plan,
-                tag,
-                transferred: Some(TransferredArrivalState::VehicleTree(state)),
-            });
-            self.portals.dirty = true;
+            self.queue_vehicle_arrival(id, plan);
         } else if let Some(i) = self.carts.iter().position(|c| c.id == id) {
             let c = &self.carts[i];
             let (width, height) = (
@@ -1715,10 +1690,31 @@ impl Game<'_> {
             if !self.may_travel_through(id, &plan) {
                 return;
             }
+            self.queue_vehicle_arrival(id, plan);
+        }
+        self.finish_portal_departure(arrivals, id, entry, cooldown);
+    }
+
+    /// A vehicle (a mob, a boat or a minecart) with its passengers, taken out of the level as one more waiting
+    /// arrival that lands through `plan`'s portal. False when it could not be taken.
+    fn queue_vehicle_arrival(&mut self, id: u32, plan: Plan) -> bool {
+        let is_mob = self.mobs.iter().any(|m| m.id == id);
+        let is_cart = self.carts.iter().any(|c| c.id == id);
+        if !is_mob && !is_cart && !self.boats.iter().any(|b| b.id == id) {
+            return false;
+        }
+        if !is_mob {
             self.release_vehicle_container(id);
-            let Some((mut tag, state)) = self.take_vehicle_tree_transfer(id) else {
-                return;
-            };
+        }
+        let Some((mut tag, state)) = self.take_vehicle_tree_transfer(id) else {
+            return false;
+        };
+        if is_mob {
+            // Entity.removeAfterChangingDimensions drops the leash.
+            if let Tag::Compound(c) = &mut tag {
+                c.remove(&"leash".into());
+            }
+        } else if is_cart {
             // `PositionMoveRotation.of(this)` takes the cart's `getKnownMovement`.
             let m = super::vehicle_teleport::cart_known_movement(
                 horizon_client::entity_nbt::motion(&tag),
@@ -1726,15 +1722,21 @@ impl Game<'_> {
             if let Tag::Compound(c) = &mut tag {
                 c.insert("Motion".into(), doubles([m.x, m.y, m.z]));
             }
-            self.remove_portal_vehicle_tree(id);
-            self.portals.arrivals.push(Arrival {
-                tnt_used_portal: false,
-                plan,
-                tag,
-                transferred: Some(TransferredArrivalState::VehicleTree(state)),
-            });
-            self.portals.dirty = true;
         }
+        self.remove_portal_vehicle_tree(id);
+        self.portals.arrivals.push(Arrival {
+            tnt_used_portal: false,
+            plan,
+            tag,
+            transferred: Some(TransferredArrivalState::VehicleTree(state)),
+        });
+        self.portals.dirty = true;
+        true
+    }
+
+    /// The end of `Entity.handlePortal`'s teleport for an entity that left as an arrival (`arrivals` is how many
+    /// waited before): its portal cooldown, which the arriving entity restores, and the mods' portal event.
+    fn finish_portal_departure(&mut self, arrivals: usize, id: u32, entry: BlockPos, cooldown: i32) {
         if self.portals.arrivals.len() > arrivals {
             if let Some(Arrival {
                 tag: Tag::Compound(c),
@@ -1746,6 +1748,27 @@ impl Game<'_> {
             self.native_entity_portal(self.dim.id(), id, [entry.x, entry.y, entry.z]);
         }
     }
+
+    /// A vehicle server players ride, in a region's game, going through the portal at `entry` along `plan`: the
+    /// vehicle with its passengers leaves as an arrival for the game that owns its exit (`route_portal_arrivals`),
+    /// and the players are handed off by their own trips ([`Game::carry_riders_through_portals`]), which ride it
+    /// again once both are there. False when the vehicle could not be taken.
+    pub(super) fn send_ridden_vehicle_through_portal(
+        &mut self,
+        id: u32,
+        entry: BlockPos,
+        plan: Plan,
+    ) -> bool {
+        let arrivals = self.portals.arrivals.len();
+        let cooldown = self.dimension_changing_delay(id);
+        self.queue_vehicle_arrival(id, plan);
+        self.finish_portal_departure(arrivals, id, entry, cooldown);
+        self.portals.carried_cooldown.remove(&id);
+        self.portals.carried_motion.remove(&id);
+        self.portals.carried_at.remove(&id);
+        self.portals.arrivals.len() > arrivals
+    }
+
     /// The chunks of the arrivals still waiting to land in `dim`, for the
     /// streaming `extra` areas that light them: vanilla's portal ticket
     /// (`Entity.teleport` adds `TicketType.PORTAL` at the destination) keeps
