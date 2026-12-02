@@ -88,6 +88,14 @@ fn heal_later(host: &mut dyn ServerHost, player: PlayerRef) {
 }
 ```
 
+A player's inventory is the same: `server_player_inventory` and `server_move_inventory_stack` answer
+`PlayerInventoryError::Elsewhere` for a player another region holds (never their saved file, which their region
+would save over), and a move between two regions is two calls in two tasks. `server_take_inventory_stack` takes the
+exact stack out of one inventory and `server_give_inventory_stack` puts one whole into another, each in the game of
+the player it is about: take where the stack is, give where it goes, and give it back where it came from when the
+second is refused, so the stack is never in two inventories. Players who are off the server are read from their file
+by any game.
+
 The mod keeps which player a token is for itself (a map from the `TaskId` to the player): the
 event names the task, not its entity.
 
