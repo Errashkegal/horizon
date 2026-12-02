@@ -1771,7 +1771,9 @@ impl Game<'_> {
     }
     /// Horizon has no text filter of its own (server mods such as chat-guard moderate text):
     /// every text is allowed.
-    pub(super) fn native_text_allowed(&self, _text: &str) -> Option<bool> {
+    pub(super) fn native_text_allowed(&self, text: &str) -> Option<bool> {
+        // The parameter keeps its name: server mods declare this internal by its signature.
+        let _ = text;
         Some(true)
     }
     /// A system line in every player's chat and the server's log.

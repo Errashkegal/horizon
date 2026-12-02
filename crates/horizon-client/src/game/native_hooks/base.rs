@@ -1994,13 +1994,16 @@ impl Game<'_> {
         self.fire_player_bed_enter(player, name, pos, cancel);
     }
     /// A server player's book edit or signing packet is about to be applied. `pages` is its page
-    /// count; `signing` means the packet has a title; `page_texts` and `title` are what it sends.
-    /// Set `cancel` to drop the edit.
+    /// count; `signing` means the packet has a title. Set `cancel` to drop the edit.
     pub(in crate::game) fn native_player_edit_book(
         &mut self,
-        call: mod_api::__private::PlayerEditBookCall<'_>,
+        player: u128,
+        name: &str,
+        pages: i32,
+        signing: bool,
+        cancel: &mut bool,
     ) {
-        self.fire_player_edit_book(call);
+        self.fire_player_edit_book(player, name, pages, signing, cancel);
     }
     /// A player shearing a mob is about to do so. Set `cancel` to leave the mob and shears unchanged.
     /// The guest's state is swapped in.

@@ -1,5 +1,5 @@
 //! A server mod's ban and mute (`native_player_moderation`), the mute's enforcement, and the text
-//! `player_edit_book` hands a mod, against real LAN guests.
+//! `player_edit_book_text` hands a mod, against real LAN guests.
 
 use super::native_guest_turn_tests::with_guests;
 use horizon_client::items::ItemStack;
@@ -7,7 +7,7 @@ use horizon_protocol::packets::play::EditBook;
 use horizon_server_files::duration::now_millis;
 use horizon_server_files::mutes::MuteList;
 use horizon_server_files::user_lists::{BanList, IpBanList, NameAndId, OpList, WhiteList};
-use mod_api::{Flow, Hooks, ModEntry, PlayerEditBookEvent, ServerHost, prelude::*};
+use mod_api::{Flow, Hooks, ModEntry, PlayerEditBookTextEvent, ServerHost, prelude::*};
 use std::sync::{Arc, Mutex};
 
 fn scratch(tag: &str) -> std::path::PathBuf {
@@ -97,10 +97,10 @@ struct Reader(Heard);
 
 #[mod_api::__subscriptions]
 impl Hooks for Reader {
-    fn player_edit_book(
+    fn player_edit_book_text(
         &self,
         _: &mut dyn ServerHost,
-        event: &mut PlayerEditBookEvent<'_>,
+        event: &mut PlayerEditBookTextEvent<'_>,
     ) -> Flow {
         self.0.lock().unwrap().push((
             event.page_texts.to_vec(),
@@ -116,7 +116,7 @@ impl Hooks for Reader {
 
 #[test]
 #[ignore = "daily"]
-fn player_edit_book_hands_a_mod_the_pages_and_the_title() {
+fn player_edit_book_text_hands_a_mod_the_pages_and_the_title() {
     let heard = Heard::default();
     let mods = vec![ModEntry::new(
         "book_reader",

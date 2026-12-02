@@ -629,15 +629,22 @@ impl Game<'_> {
             if writable
                 && let (Some(player), Some(name)) = (g.lan_acting_uuid, g.lan_acting_name.clone())
             {
-                g.native_player_edit_book(mod_api::__private::PlayerEditBookCall {
+                g.native_player_edit_book(
                     player,
-                    name: &name,
-                    pages: p.pages.len() as i32,
-                    signing: p.title.is_some(),
-                    page_texts: &p.pages,
-                    title: p.title.as_deref(),
-                    cancel: &mut cancel,
-                });
+                    &name,
+                    p.pages.len() as i32,
+                    p.title.is_some(),
+                    &mut cancel,
+                );
+                if !cancel {
+                    g.native_player_edit_book_text(
+                        player,
+                        &name,
+                        &p.pages,
+                        p.title.as_deref(),
+                        &mut cancel,
+                    );
+                }
             }
             if cancel {
                 return true;
