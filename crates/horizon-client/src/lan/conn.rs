@@ -848,7 +848,8 @@ fn serve_connection(
             let host = typed_address(&intention, c.is_memory())
                 .map(|(host, _)| host.to_string())
                 .unwrap_or_default();
-            serve_status(&mut c, &shared, intention.protocol, &host)
+            let address = (!c.is_memory()).then_some(address.ip());
+            serve_status(&mut c, &shared, intention.protocol, address, &host)
         }
         handshake::TRANSFER if !shared.accepts_transfers() => {
             login_disconnect(
@@ -893,7 +894,7 @@ fn serve_connection(
                 return Ok(());
             }
             let typed = typed_address(&intention, c.is_memory());
-            serve_login(c, address, typed, &shared, counted)
+            serve_login(c, address, intention.protocol, typed, &shared, counted)
         }
         other => Err(format!("unknown intent {other}")),
     }
@@ -926,6 +927,7 @@ fn serve_status(
     c: &mut Connection,
     shared: &Shared,
     protocol: i32,
+    address: Option<std::net::IpAddr>,
     virtual_host: &str,
 ) -> Result<(), String> {
     let e = |e: horizon_protocol::Error| e.to_string();
@@ -943,7 +945,7 @@ fn serve_status(
                     None => PROTOCOL_VERSION,
                 };
                 // The mods may change the answer, or cancel it: the connection then closes.
-                let Some(json) = shared.status_for(protocol, shown, virtual_host) else {
+                let Some(json) = shared.status_for(protocol, shown, address, virtual_host) else {
                     return Ok(());
                 };
                 c.send(
@@ -1196,6 +1198,57 @@ pub fn native_player_login_profile(
     crate::native_client_hooks::player_login_profile(player, name, properties);
 }
 
+/// A socket the listener accepted, before anything is read from it (`connection_accepted`).
+/// Runs on the listener's thread, so the callback it reaches has no host.
+#[inline(never)]
+pub fn native_connection_accepted(address: &str, cancel: &mut bool) {
+    crate::native_client_hooks::connection_accepted(address, cancel);
+}
+
+/// Whether a mod turns away the socket just accepted from `ip`. One atomic load, and nothing
+/// allocated, when none listens.
+pub(super) fn refused_on_accept(ip: std::net::IpAddr) -> bool {
+    if !mod_api::__private::listened(mod_api::HookId::ConnectionAccepted) {
+        return false;
+    }
+    let mut cancel = false;
+    native_connection_accepted(&ip.to_string(), &mut cancel);
+    cancel
+}
+
+/// A client's Login Start (`player_login_start`), before encryption and the Mojang lookup. Runs
+/// on the connection thread, so the callback it reaches has no host.
+#[inline(never)]
+pub fn native_player_login_start(
+    address: &str,
+    name: &str,
+    protocol: i32,
+    host: &str,
+    cancel: &mut bool,
+    reason: &mut Option<crate::text::Text>,
+) {
+    crate::native_client_hooks::player_login_start(address, name, protocol, host, cancel, reason);
+}
+
+/// The disconnect reason, when a mod refuses the login that sent this Login Start.
+fn refused_at_login_start(
+    address: Option<std::net::IpAddr>,
+    name: &str,
+    protocol: i32,
+    host: &str,
+) -> Option<horizon_core::nbt::Tag> {
+    if !mod_api::__private::listened(mod_api::HookId::PlayerLoginStart) {
+        return None;
+    }
+    let address = address.map(|ip| ip.to_string()).unwrap_or_default();
+    let (mut cancel, mut reason) = (false, None);
+    native_player_login_start(&address, name, protocol, host, &mut cancel, &mut reason);
+    cancel.then(|| match reason {
+        Some(text) => crate::lan::data::component_nbt(&text.component()),
+        None => translatable("multiplayer.disconnect.generic", &[]),
+    })
+}
+
 /// Holds an admitted login's uuid until the login reaches play. Dropping it while armed releases
 /// the uuid, including while a panic unwinds.
 struct Admission<'a> {
@@ -1230,6 +1283,7 @@ impl Drop for Admission<'_> {
 fn serve_login(
     mut c: Connection,
     address: std::net::SocketAddr,
+    protocol: i32,
     typed: Option<(Arc<str>, u16)>,
     shared: &Arc<Shared>,
     counted: Option<super::Counted>,
@@ -1252,6 +1306,16 @@ fn serve_login(
                 ],
             ),
         );
+        return Ok(());
+    }
+    // `player_login_start`: the mods refuse a login before it costs a Mojang lookup.
+    if let Some(reason) = refused_at_login_start(
+        (!c.is_memory()).then_some(address.ip()),
+        &hello.name,
+        protocol,
+        typed.as_ref().map_or("", |(host, _)| host),
+    ) {
+        login_disconnect(&mut c, &reason);
         return Ok(());
     }
     let (mut name, mut address) = (hello.name.clone(), address);
@@ -3077,6 +3141,92 @@ mod tests {
         assert!(
             profile.properties.is_empty(),
             "a list past the limits keeps the login's own properties"
+        );
+    }
+
+    /// A mod hears a Login Start's address, name, protocol and host, and its refusal reaches
+    /// the client with its reason as the very first packet: an online server has asked for no
+    /// encryption, and so for no Mojang lookup.
+    #[test]
+    fn a_refused_login_start_disconnects_before_encryption() {
+        use mod_api::{Flow, Hooks, ModEntry, PlayerLoginStartEvent};
+
+        crate::native_client_hooks::test_hooks::install();
+
+        type Seen = Arc<std::sync::Mutex<Vec<(String, String, i32, String)>>>;
+        struct Gate(Seen);
+        #[mod_api::__subscriptions]
+        impl Hooks for Gate {
+            fn player_login_start(&self, event: &mut PlayerLoginStartEvent<'_>) -> Flow {
+                self.0.lock().unwrap().push((
+                    event.address.to_owned(),
+                    event.name.to_owned(),
+                    event.protocol,
+                    event.host.to_owned(),
+                ));
+                *event.reason = Some(mod_api::Text::literal("No bots"));
+                Flow::Cancel
+            }
+        }
+
+        let lan = crate::lan::Lan::start_with(
+            Arc::new(SyncData::empty()),
+            crate::lan::NetConfig {
+                listen: false,
+                online: Some(Arc::new(crate::lan::OnlineMode::generate(false).unwrap())),
+                ..crate::lan::NetConfig::loopback(0, "Mods".into(), 8)
+            },
+        )
+        .unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let seen = Seen::default();
+        let mods: mod_platform::Mods =
+            vec![ModEntry::new("gate", Box::new(Gate(seen.clone())))].into();
+        let reply = mod_platform::testing::with_mods(mods, || {
+            let client = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            let (server, peer) = listener.accept().unwrap();
+            let shared = lan.shared.clone();
+            let serve = mod_platform::testing::inherit_mods(move |server: &std::net::TcpStream| {
+                let c = Connection::from_stream(server.try_clone().unwrap()).unwrap();
+                let _ = super::serve_connection(c, peer, shared, None);
+            });
+            let worker =
+                horizon_guest_stack::spawn("mod-gate".into(), move || serve(&server)).unwrap();
+            let mut c = Connection::from_stream(client).unwrap();
+            c.send(
+                &handshake::Serverbound::Intention(handshake::Intention {
+                    protocol: PROTOCOL_VERSION,
+                    host: "play.example\0proxy".into(),
+                    port: 25565,
+                    intent: handshake::LOGIN,
+                })
+                .encode(),
+            )
+            .unwrap();
+            c.send(
+                &login::Serverbound::Hello(login::ServerHello {
+                    name: "Bot_1".into(),
+                    uuid: 0,
+                })
+                .encode(),
+            )
+            .unwrap();
+            let (id, payload) = c.recv().unwrap();
+            worker.join().unwrap();
+            login::Clientbound::decode(id, &payload).unwrap()
+        });
+        match reply {
+            login::Clientbound::Disconnect(d) => assert_eq!(d.reason_json, "\"No bots\""),
+            other => panic!("expected a disconnect, got {other:?}"),
+        }
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec![(
+                "127.0.0.1".to_owned(),
+                "Bot_1".to_owned(),
+                PROTOCOL_VERSION,
+                "play.example".to_owned()
+            )]
         );
     }
 
