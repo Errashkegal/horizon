@@ -108,8 +108,9 @@ pub(crate) enum ConfiguredHandler {
     BuiltIn,
     /// A handler some mod gathered.
     Gathered(String),
-    /// A handler id no mod gathered (a typo, or the handler mod missing or disabled): a custom
-    /// handler was configured and none could be selected, so the built-in handler answers.
+    /// A handler id no mod gathered (a typo, or the handler mod missing or disabled). It is not
+    /// the built-in handler: a custom handler was configured, none could be selected, and command
+    /// usages with a node are refused.
     Missing(String),
 }
 
@@ -123,21 +124,27 @@ pub(crate) fn configured_handler(configured: &str, gathered: &[(&str, &str)]) ->
         return ConfiguredHandler::Gathered(configured.to_owned());
     }
     log::warn!(
-        "permission-handler \"{configured}\" names no gathered handler; the built-in handler answers"
+        "permission-handler \"{configured}\" names no gathered handler; command usages with a permission node are refused"
     );
     ConfiguredHandler::Missing(configured.to_owned())
 }
 
 /// Registers each gathered handler factory (`(id, providing mod)` pairs), selects one and publishes the service through
 /// `finish_gathering`. A duplicate or empty id returns its error before anything is selected, so
-/// the service stays uninitialized and refuses every query. A configured id no mod gathered
-/// selects the built-in handler. The node set must already be gathered. Side: server.
+/// the service stays uninitialized, refuses every query and is marked failed (`node_policy` is
+/// `Refused`). A configured id no mod gathered selects the built-in handler for queries and
+/// marks the service `Refused` for command usages with a node. The node set must already be
+/// gathered. Side: server.
 pub(crate) fn gather_handlers(
     service: &mut PermissionService,
     gathered: &[(&str, &str)],
     configured: &str,
 ) -> Result<(), PermissionError> {
-    register_gathered(service, gathered)?;
+    let registered = register_gathered(service, gathered);
+    if registered.is_err() {
+        service.mark_setup_failed();
+        return registered;
+    }
     let selected = match configured_handler(configured, gathered) {
         ConfiguredHandler::BuiltIn => None,
         ConfiguredHandler::Gathered(id) | ConfiguredHandler::Missing(id) => Some(id),

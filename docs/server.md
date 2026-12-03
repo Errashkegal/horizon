@@ -552,8 +552,9 @@ for the exact formula and platform limitations.
 
 `permission-handler` (in `[properties]`, or `server.properties`) names the permission handler a mod
 provides for permission nodes. Empty, the default, keeps the operator-level answers. A name no mod
-provides is logged and the default answers permission queries. A handler that fails refuses the
-query; it never grants.
+provides is logged and the default still answers permission queries, but mod commands that ask a
+permission node are refused, not run at an operator level. A handler that fails refuses the query;
+it never grants.
 
 ```toml
 # Horizon server settings (docs/server.md). The server writes them into server.properties before
