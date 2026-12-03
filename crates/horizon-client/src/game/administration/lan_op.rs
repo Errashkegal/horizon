@@ -48,8 +48,7 @@ impl Game<'_> {
             return false;
         };
         host.hub.ops.insert(uuid, level);
-        // The new level changes what the permission nodes and the mods decide: asked again first.
-        self.resend_commands_filtered();
+        host.hub.resend_commands();
         true
     }
 }

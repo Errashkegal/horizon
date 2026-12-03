@@ -1,12 +1,11 @@
-//! Permission nodes for server mods: gathering them and the handler when a server starts, the
-//! host's query with its recursion guard, and dropping the service when the server closes.
+//! Permission nodes for server mods: gathering them when a server starts, the host's query, and
+//! dropping the service when the server closes.
 
 use super::Game;
-use super::handler::gather_handlers;
-use super::permission_service::{LevelSource, ModAnswer, ModAnswers, PermissionService};
+use super::permission_service::{LevelSource, PermissionService};
 use mod_api::{
     NodeDefault, PermissionContext, PermissionError, PermissionLevel, PermissionNode,
-    PermissionNodes, PermissionValue, PermissionValueType,
+    PermissionNodes, PermissionValue,
 };
 use std::{
     collections::HashMap,
@@ -18,36 +17,14 @@ use std::{
 /// an integrated or LAN server has none, and its players' levels exist only on the player.
 type LiveLevels = Arc<Mutex<HashMap<u128, u8>>>;
 
-/// Whether a query is being answered, so one asked again meanwhile is refused as recursive.
+/// The state of the game's queries: the live operator levels the built-in handler reads.
 /// Side: server.
 #[derive(Default)]
 pub(crate) struct QueryState {
-    active: bool,
-    tripped: bool,
     live_levels: LiveLevels,
 }
 
 impl QueryState {
-    /// Starts a query. Refused with `Recursive` while another is being answered, and the
-    /// enclosing query is then refused too when it ends (`leave`).
-    fn enter(&mut self) -> Result<(), PermissionError> {
-        if self.active {
-            self.tripped = true;
-            return Err(PermissionError::Recursive);
-        }
-        self.active = true;
-        Ok(())
-    }
-
-    /// Ends the query `enter` started; a query asked again while it was answered fails it too.
-    fn leave<T>(&mut self, result: Result<T, PermissionError>) -> Result<T, PermissionError> {
-        self.active = false;
-        if std::mem::take(&mut self.tripped) {
-            return Err(PermissionError::Recursive);
-        }
-        result
-    }
-
     /// The built-in handler's operator levels: an online player's live level first, then
     /// `listed` (the dedicated server's operator list by UUID), else level 0. An integrated or LAN
     /// server has no list, so its players' levels exist only as their live level.
@@ -77,20 +54,18 @@ impl QueryState {
     }
 }
 
-/// What a query needs of the game: its service and guard, who is online, and the mods' answers.
-/// The game implements it; the tests do with a fake that can ask again from inside an answer.
-pub(crate) trait PermissionHost: ModAnswers {
-    /// The service and the guard of the open server.
+/// What a query needs of the game: its service and query state, and who is online. The game
+/// implements it; the tests do with a fake.
+pub(crate) trait PermissionHost {
+    /// The service and the query state of the open server.
     fn permission_parts(&mut self) -> (&mut PermissionService, &mut QueryState);
 
     /// The live operator level of `uuid`, or `None` when the player is not on this server.
     fn online_level(&self, uuid: u128) -> Option<u8>;
 }
 
-/// Answers `node` for `uuid` through the server's selected handler. `online` is `uuid` when the
-/// player is on this server. The service is taken out of the host while it answers, because a mod
-/// handler is handed the host: a query it asks again finds the guard set and fails with
-/// `Recursive`, and so does the enclosing query. Side: server.
+/// Answers `node` for `uuid` through the server's handler. `online` is `uuid` when the player is
+/// on this server. Side: server.
 pub(crate) fn run_query<H: PermissionHost>(
     host: &mut H,
     node: &PermissionNode,
@@ -99,23 +74,19 @@ pub(crate) fn run_query<H: PermissionHost>(
 ) -> Result<PermissionValue, PermissionError> {
     let level = host.online_level(uuid);
     let (service, state) = host.permission_parts();
-    state.enter()?;
     state.set_live_level(uuid, level);
-    let mut taken = std::mem::take(service);
-    let result = taken.query_with(node, level.map(|_| uuid), uuid, contexts, host);
-    let (service, state) = host.permission_parts();
-    *service = taken;
-    state.leave(result)
+    service.query(node, level.map(|_| uuid), uuid, contexts)
 }
 
 /// `run_query` for a Boolean node. Refused with `WrongType` for any other node, before any handler
 /// runs. Side: server.
+#[cfg(test)]
 pub(crate) fn run_query_bool<H: PermissionHost>(
     host: &mut H,
     node: &PermissionNode,
     uuid: u128,
 ) -> Result<bool, PermissionError> {
-    if node.value_type != PermissionValueType::Boolean {
+    if node.value_type != mod_api::PermissionValueType::Boolean {
         return Err(PermissionError::WrongType);
     }
     match run_query(host, node, uuid, &[])? {
@@ -159,33 +130,18 @@ pub(super) fn gathered_nodes(
     Ok(collector.service)
 }
 
-impl ModAnswers for Game<'_> {
-    fn answer(
-        &mut self,
-        handler: &str,
-        provider: &str,
-        node: &PermissionNode,
-        default: &NodeDefault,
-        online: Option<u128>,
-        uuid: u128,
-        contexts: &[PermissionContext],
-    ) -> Option<ModAnswer> {
-        let mut answer = None;
-        self.native_permission_handler_query(mod_api::__private::PermissionHandlerQueryCall {
-            handler,
-            provider,
-            node,
-            default,
-            online,
-            uuid,
-            contexts,
-            answer: &mut answer,
-        });
-        answer.map(|answered| ModAnswer {
-            mod_id: answered.mod_id.to_owned(),
-            answer: answered.answer,
-        })
-    }
+/// The level the dedicated server's operator list (`ops.json`) gives `uuid`, when it lists it.
+fn listed_level(
+    lists: Option<&Arc<Mutex<crate::game::dedicated::Lists>>>,
+    uuid: u128,
+) -> Option<i32> {
+    let lists = lists?.lock().ok()?;
+    lists
+        .ops
+        .entries()
+        .into_iter()
+        .find(|entry| entry.user.id == uuid)
+        .map(|entry| entry.level)
 }
 
 impl PermissionHost for Game<'_> {
@@ -196,8 +152,7 @@ impl PermissionHost for Game<'_> {
         )
     }
 
-    /// A guest still joining counts: its first command tree is decided while it is not placed yet,
-    /// and must see the same online state as the command it runs right after.
+    /// A guest still joining counts: it is on the server from its login on.
     fn online_level(&self, uuid: u128) -> Option<u8> {
         self.lan.as_ref().and_then(|host| {
             host.hub
@@ -210,49 +165,30 @@ impl PermissionHost for Game<'_> {
 }
 
 impl Game<'_> {
-    /// Gathers this server's permission nodes and handlers and selects the handler
-    /// `configured_handler` names (`permission-handler`; empty selects the built-in one). Asked
-    /// once per server start, after the operator list is read and before `server_starting`. The
-    /// built-in handler reads an online player's live operator level, else the operator list by
-    /// UUID. Side: server.
-    pub(super) fn gather_permission_nodes(&mut self, configured_handler: &str) {
+    /// Gathers this server's permission nodes and starts answering through the built-in handler.
+    /// Asked once per server start, after the operator list is read and before `server_starting`.
+    /// The built-in handler reads an online player's live operator level, else the operator list
+    /// by UUID. Side: server.
+    pub(super) fn gather_permission_nodes(&mut self) {
         let lists = self.server_lists.clone();
-        let levels = self.permission_query_state.level_source(move |uuid| {
-            let lists = lists.as_ref()?.lock().ok()?;
-            lists
-                .ops
-                .entries()
-                .into_iter()
-                .find(|entry| entry.user.id == uuid)
-                .map(|entry| entry.level)
-        });
+        let levels = self
+            .permission_query_state
+            .level_source(move |uuid| listed_level(lists.as_ref(), uuid));
         let mut service = PermissionService::new();
         service.set_level_source(levels);
         let mut service = match gathered_nodes(service, Self::native_permission_gather_nodes) {
             Ok(service) => service,
             Err(error) => {
-                // Two mods declared the same node: the gather failed as a whole, so no handler is
-                // selected and the service stays empty and uninitialized, refusing every query. It
-                // is marked failed, so command usages with a node are refused too, not run at
-                // their operator levels.
+                // Two mods declared the same node: the gather failed as a whole, so the service
+                // stays empty and uninitialized, refusing every query.
                 log::error!(
-                    "permission nodes were not gathered ({error}): no permission query is answered and command usages with a permission node are refused"
+                    "permission nodes were not gathered ({error}): no permission query is answered"
                 );
-                self.permission_service = PermissionService::failed();
+                self.permission_service = PermissionService::new();
                 return;
             }
         };
-        let mut handlers = Vec::new();
-        self.native_permission_gather_handler(&mut handlers);
-        let gathered: Vec<(&str, &str)> = handlers
-            .iter()
-            .map(|handler| (handler.answer.as_str(), handler.mod_id))
-            .collect();
-        if let Err(error) = gather_handlers(&mut service, &gathered, configured_handler) {
-            log::error!(
-                "permission handlers were not gathered ({error}): no permission query is answered and command usages with a permission node are refused"
-            );
-        }
+        service.finish_gathering();
         self.permission_service = service;
     }
 
@@ -274,12 +210,24 @@ impl Game<'_> {
         run_query(self, node, uuid, contexts)
     }
 
-    /// `permission_query` for a Boolean node. Side: server.
-    pub(super) fn permission_query_bool(
-        &mut self,
-        node: &PermissionNode,
-        uuid: u128,
-    ) -> Result<bool, PermissionError> {
-        run_query_bool(self, node, uuid)
+    /// `operator_level` (`ServerHost`): the operator level of `uuid`, online or offline. An online
+    /// player's live level first, then the dedicated server's operator list, then the world's
+    /// operators of a LAN or single-player server, else 0. None on a client. Side: server.
+    pub(super) fn operator_level(&self, uuid: u128) -> Option<u8> {
+        if !self.is_logical_server() {
+            return None;
+        }
+        let level = self
+            .online_level(uuid)
+            .map(i32::from)
+            .or_else(|| listed_level(self.server_lists.as_ref(), uuid))
+            .or_else(|| {
+                self.lan
+                    .as_ref()
+                    .and_then(|host| host.hub.ops.get(&uuid))
+                    .map(|&level| i32::from(level))
+            })
+            .unwrap_or(0);
+        Some(level.clamp(0, 4) as u8)
     }
 }

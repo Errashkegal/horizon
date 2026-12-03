@@ -131,17 +131,6 @@ pub trait PlayersServerHost {
     /// [`Profiles::resolve_name`](crate::Profiles).
     #[access(WorldOnly)]
     fn profile_by_name(&self, name: &str) -> Option<GameProfile>;
-    /// Side: server.
-    /// Sends `player` their command tree again, as vanilla does on join, respawn, dimension
-    /// change and an operator change: the tree their permission level may use, with the mods' say
-    /// on it (a command whose check fails for them is left out). Only that player's client is sent
-    /// a packet. Call it when a mod's answers for that player change; the server checks every run
-    /// anyway, so a stale tree affects suggestions only. Refuses, sending nothing, with
-    /// `PlayerWorldRefusal`: `Client`, `Stale` (no such player in the server's list, or a handle of
-    /// an earlier open of the world) and `NoConnection` (a fake player).
-    #[access(WorldOnly)]
-    fn player_resend_command_tree(&mut self, player: PlayerRef) -> Result<(), PlayerWorldRefusal>;
-
     /// Answers the permission node `node` for the player `uuid` through the one selected handler.
     /// The built-in handler answers from the node's default, a custom one from its own policy.
     /// Online and offline UUIDs are both accepted. Refuses with `Unregistered` for a node that is
@@ -156,6 +145,15 @@ pub trait PlayersServerHost {
         uuid: u128,
         contexts: &[PermissionContext],
     ) -> Result<PermissionValue, PermissionError>;
+
+    /// Side: server.
+    /// The operator level, 0 to 4, of the player `uuid`, online or offline: an online player's
+    /// live level (as `player_permission_level` reads it), else the level the operator list
+    /// (`ops.json` on a dedicated server, the world's operators on a LAN or single-player one)
+    /// gives that UUID, else 0. A permission handler that grants by role or operator level reads
+    /// it for players who are not online. None on a client.
+    #[access(WorldOnly)]
+    fn operator_level(&self, uuid: u128) -> Option<u8>;
 }
 /// The client host's methods of the `players` area, implemented by the game and reached through [`crate::ClientHost`].
 #[horizon_mod_api_macros::host_area]
