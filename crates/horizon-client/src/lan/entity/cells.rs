@@ -27,7 +27,8 @@ fn broadcast_to_player(v: &Viewer, p: &Probe) -> bool {
         v.permission,
         p.spectator,
         p.watching,
-        p.hidden,
+        // A player hidden by a permission node is shown to the viewers the node grants.
+        p.hidden.filter(|_| !v.tracker.sees_hidden(p.uuid)),
     )
 }
 

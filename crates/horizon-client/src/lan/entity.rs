@@ -855,9 +855,22 @@ pub struct Tracker {
     /// Entities (by UUID) a native mod hid from this client alone
     /// (`entity_set_visible_to`): never paired with it, whatever the other rules say.
     hidden: crate::fast_hash::FxHashSet<u128>,
+    /// Players hidden by a permission node (`Hub::hidden` at `u8::MAX`, the game's
+    /// `player_hide_node`) whom this client's player is granted to see: the game sets it.
+    sees_hidden: crate::fast_hash::FxHashSet<u128>,
 }
 
 impl Tracker {
+    /// Sets the node-hidden players this client's player may see; true when that changed.
+    pub fn set_sees_hidden(&mut self, players: crate::fast_hash::FxHashSet<u128>) -> bool {
+        let changed = self.sees_hidden != players;
+        self.sees_hidden = players;
+        changed
+    }
+    /// Whether this client's player may see `uuid`, a player hidden by a permission node.
+    pub fn sees_hidden(&self, uuid: u128) -> bool {
+        self.sees_hidden.contains(&uuid)
+    }
     /// Hides the entity `uuid` from this client (`false`: it already was), or shows it
     /// again (`false`: it was not hidden). The next sweep pairs or unpairs it.
     pub fn set_entity_hidden(&mut self, uuid: u128, hidden: bool) -> bool {

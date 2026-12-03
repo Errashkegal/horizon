@@ -1,4 +1,5 @@
 # arismoko/horizon#1034 (permission nodes): a stale PlayerRef handle is an unknown player; the test reads the prepared 26.3 data.
 horizon-client game::native_permission_player_ref_tests::a_stale_handle_with_the_same_uuid_is_an_unknown_player_and_the_current_one_is_answered lib daily resources
-# horizon-rust/horizon#17822 (permission nodes): operator_level against a server world read the prepared 26.3 data.
+# horizon-rust/horizon#17822 (permission nodes): operator_level and player_hide_node against a server world read the prepared 26.3 data.
 horizon-client game::native_permission_game_tests::operator_level_reads_online_players_live_and_offline_ones_from_the_operator_lists lib daily resources
+horizon-client game::native_permission_game_tests::a_node_hidden_player_is_seen_by_whom_the_node_grants_until_a_resend_asks_again lib daily resources
