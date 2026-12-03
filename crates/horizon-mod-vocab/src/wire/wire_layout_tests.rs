@@ -586,6 +586,21 @@ fn registration_and_attribute_records_have_declared_field_bytes() {
             id("minecraft:generic.attack_damage"),
             modifier,
             EquipmentSlotGroup::MainHand,
+            Option::<NamedSlotGroup>::None,
+        ),
+    );
+    let named = ItemAttributeModifier::named(
+        id("minecraft:luck"),
+        AttributeModifier::new(id("example:ring"), 1.0, AttributeOperation::AddValue),
+        NamedSlotGroup::new("curios:ring").unwrap(),
+    );
+    fields(
+        named.clone(),
+        (
+            id("minecraft:luck"),
+            AttributeModifier::new(id("example:ring"), 1.0, AttributeOperation::AddValue),
+            EquipmentSlotGroup::Any,
+            Some(NamedSlotGroup::new("curios:ring").unwrap()),
         ),
     );
     fields(
@@ -1301,9 +1316,9 @@ fn the_derive_compiles_where_prelude_names_are_shadowed_and_means_the_same() {
 }
 
 #[test]
-fn a_command_keeps_its_api_0_2_bytes_and_a_node_command_adds_its_own() {
-    // `register_commands` and `register_client_commands` share `Command`: it stays the two fields
-    // mods built for API 0.2 send. The node travels in `NodeCommand`, beside it.
+fn a_node_command_is_its_command_bytes_then_its_node() {
+    // `register_commands` and `register_client_commands` share `Command`, which carries no node:
+    // the node travels in `NodeCommand`, beside it, so a plain command's bytes do not change.
     let bytes = |put: &dyn Fn(&mut Writer)| {
         let mut out = Writer::new();
         put(&mut out);
@@ -1314,6 +1329,7 @@ fn a_command_keeps_its_api_0_2_bytes_and_a_node_command_adds_its_own() {
         bytes(&|out| {
             out.put(&"pay <amount:integer>".to_owned());
             out.put(&3u8);
+            out.put(&None::<String>);
         })
     );
     let node = PermissionNode {
