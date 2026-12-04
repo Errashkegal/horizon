@@ -160,6 +160,10 @@ pub fn client_requirement(id: &str) -> Option<String> {
     Some(format!("sends the required payload {channel} to clients"))
 }
 
+/// Which mod registered each `register_commands` entry, and the one mod a taken vanilla root's
+/// `run_mod_command` goes to (`replace_vanilla_commands`). Not part of the mod surface.
+pub use crate::command::owners::{take_usage_owners, with_run_owner};
+
 /// The command argument types mods registered at startup, by namespaced id, for the game's
 /// command trees. Not part of the mod surface.
 pub fn command_argument_types() -> Vec<(String, std::sync::Arc<dyn crate::CommandArgumentType>)> {
