@@ -28,12 +28,12 @@ pub(crate) fn own_usages(
 
 /// The owners [`own_usages`] recorded for the last `register_commands` dispatch, by index, and
 /// cleared. Shorter than the output when an entry was added outside any listener.
-pub fn take_usage_owners() -> Vec<&'static str> {
+pub(crate) fn take_usage_owners() -> Vec<&'static str> {
     USAGE_OWNERS.with(|owners| std::mem::take(&mut *owners.borrow_mut()))
 }
 
 /// Runs `f` with `run_mod_command` dispatched only to `owner` (all mods with `None`).
-pub fn with_run_owner<T>(owner: Option<&'static str>, f: impl FnOnce() -> T) -> T {
+pub(crate) fn with_run_owner<T>(owner: Option<&'static str>, f: impl FnOnce() -> T) -> T {
     struct Restore(Option<&'static str>);
     impl Drop for Restore {
         fn drop(&mut self) {
