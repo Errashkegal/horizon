@@ -160,9 +160,17 @@ pub fn client_requirement(id: &str) -> Option<String> {
     Some(format!("sends the required payload {channel} to clients"))
 }
 
-/// Which mod registered each `register_commands` entry, and the one mod a taken vanilla root's
-/// `run_mod_command` goes to (`replace_vanilla_commands`). Not part of the mod surface.
-pub use crate::command::owners::{take_usage_owners, with_run_owner};
+/// Which mod registered each entry of the last `register_commands` dispatch, by index, and
+/// cleared. Not part of the mod surface.
+pub fn take_usage_owners() -> Vec<&'static str> {
+    crate::command::owners::take_usage_owners()
+}
+
+/// Runs `f` with `run_mod_command` dispatched only to `owner`: the mod that took over the vanilla
+/// root being run (`replace_vanilla_commands`). Not part of the mod surface.
+pub fn with_run_owner<T>(owner: Option<&'static str>, f: impl FnOnce() -> T) -> T {
+    crate::command::owners::with_run_owner(owner, f)
+}
 
 /// The command argument types mods registered at startup, by namespaced id, for the game's
 /// command trees. Not part of the mod surface.
