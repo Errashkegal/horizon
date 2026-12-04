@@ -972,7 +972,7 @@ pub(super) fn emit<'a>(
             None if mod_cancel && name == "run_mod_command" => (
                 String::new(),
                 format!(
-                    "{{ let __owner = super::command_owner(); let mut {entered} = super::runtime::ListenerScope::new(); for ({receives}, {mod_entry}) in super::listening(HookId::{hook_id}) {{ if let Some(expected) = __owner && {mod_entry}.id != expected {{ continue; }} if {event}.cancelled && !{receives} {{ continue; }} let {mod_item} = {entered}.enter({mod_entry}, \"{name}\"); {cancel_step} }} }} *{o} = {event}.cancelled;",
+                    "{{ let __owner = super::command_owner(); let mut {entered} = super::runtime::ListenerScope::new(); for ({receives}, {mod_entry}) in super::listening(HookId::{hook_id}) {{ if __owner.is_some_and(|expected| {mod_entry}.id != expected) || ({event}.cancelled && !{receives}) {{ continue; }} let {mod_item} = {entered}.enter({mod_entry}, \"{name}\"); {cancel_step} }} }} *{o} = {event}.cancelled;",
                     o = cancel_out.unwrap()
                 ),
             ),
