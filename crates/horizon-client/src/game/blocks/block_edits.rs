@@ -45,8 +45,17 @@ impl Game<'_> {
         };
         let tags = [&self.res.items().block_tags, &world_items.block_tags];
         let facts = self.res.facts();
+        // A mod hearing `block_changed_by` hears every block the edit changes.
+        let heard = super::block_change_cause::heard() && self.native_authoritative();
         let watched = std::mem::take(&mut self.world.watched);
-        let out = self.world.edit_runs(
+        let kept = |s: u32| {
+            let f = facts.get(BlockStateId(s));
+            watched.get(s as usize).copied().unwrap_or(false)
+                || f.block_entity
+                || stateful.get(s as usize).copied().unwrap_or(false)
+                || BlockEntity::for_block(&f.name).is_some()
+        };
+        let mut out = self.world.edit_runs(
             &runs,
             |f, s| {
                 super::commands::block_input_matches(
@@ -56,14 +65,19 @@ impl Game<'_> {
                     BlockStateId(s),
                 )
             },
-            |s| {
-                let f = facts.get(BlockStateId(s));
-                watched.get(s as usize).copied().unwrap_or(false)
-                    || f.block_entity
-                    || stateful.get(s as usize).copied().unwrap_or(false)
-                    || BlockEntity::for_block(&f.name).is_some()
-            },
+            |s| heard || kept(s),
         );
+        // Only the changes the edit tracks for itself go on to the block entities below; the
+        // others were tracked for `block_changed_by` alone.
+        let heard_only: Vec<_> = if heard {
+            let (own, others) = std::mem::take(&mut out.tracked)
+                .into_iter()
+                .partition(|&(_, old, new)| kept(old) || kept(new));
+            out.tracked = own;
+            others
+        } else {
+            Vec::new()
+        };
         self.world.watched = watched;
         // The block entities the new blocks bring, as `native_set_block` makes them (a mod block's own,
         // included), in the order `replace_block_entities` takes them: the positions needing a fresh entity.
@@ -84,6 +98,33 @@ impl Game<'_> {
         let mut made =
             make_block_entities(&wanted, |state| self.new_block_entity_for_state(*state))
                 .into_iter();
+        // What `block_changed_by` hears: the changes, and the block entities they take away, read
+        // before they go.
+        let heard_changes: Vec<_> = if heard {
+            let facts = self.res.facts();
+            let name = |s: u32| facts.get(BlockStateId(s)).name.clone();
+            out.tracked
+                .iter()
+                .chain(&heard_only)
+                .map(|&((x, y, z), old, new)| {
+                    let was = name(old);
+                    let entity = (was != name(new))
+                        .then(|| {
+                            let entity = self.world.block_entities.get(&(x, y, z))?;
+                            super::native_block_entity_refs::save_without_metadata(
+                                &self.world,
+                                (x, y, z),
+                                entity,
+                                &was,
+                            )
+                        })
+                        .flatten();
+                    (x, y, z, old, new, entity)
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         let facts = self.res.facts();
         let removed = replace_block_entities(
             &mut self.world,
@@ -93,6 +134,23 @@ impl Game<'_> {
         );
         for pos in removed {
             self.jukebox_removed(pos);
+        }
+        if !heard_changes.is_empty() {
+            let cause = super::block_change_cause::api_cause(
+                horizon_world::level::change_cause::current(),
+            );
+            self.with_level(|_, level, _| {
+                for (x, y, z, old, new, entity) in heard_changes {
+                    level.native_block_changed_by(
+                        level.dimension,
+                        horizon_core::position::BlockPos::new(x, y, z),
+                        BlockStateId(old),
+                        BlockStateId(new),
+                        &cause,
+                        entity,
+                    );
+                }
+            });
         }
         Ok(out.changed)
     }

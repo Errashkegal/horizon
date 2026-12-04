@@ -47,6 +47,7 @@ pub mod rotation;
 pub(crate) mod runtime_levels;
 pub(crate) mod scheduler;
 pub(crate) mod bans;
+pub(crate) mod block_change_cause;
 pub(crate) mod server_console;
 pub(crate) mod server_reload;
 pub mod snapshots;
