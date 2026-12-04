@@ -1,8 +1,7 @@
 # Architecture: feature → files → checks
 
 The 40 areas changed most often in the 30 days to 2026-10-23 (commits on main touching the area; `game.rs` is
-counted only for the game loop because nearly every gameplay change touches it). Rules and build/test commands are in
-[CLAUDE.md](../CLAUDE.md) (and [AGENTS.md](../AGENTS.md)).
+counted only for the game loop because nearly every gameplay change touches it). Rules and build/test commands are in [AGENTS.md](../AGENTS.md).
 
 Gameplay lives in the `horizon-client` library; `main.rs` is a thin executable calling
 `entry::main`. The reusable modules, control tool and probes belong to `horizon-client-lib`,
