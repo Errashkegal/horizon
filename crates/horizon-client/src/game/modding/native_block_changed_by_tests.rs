@@ -42,6 +42,8 @@ fn causes(heard: &Heard, pos: [i32; 3]) -> Vec<BlockChangeCause> {
 }
 
 fn open(game: &mut super::Game<'_>) {
+    game.build_registries();
+    game.set_allow_commands(true);
     game.options.dedicated = Some(Vec::new());
     game.world
         .chunks
@@ -75,7 +77,7 @@ fn block_changed_by_names_the_player_the_command_the_explosion_and_the_mod() {
             .unwrap();
             assert_eq!(causes(&heard, [3, 64, 0]), [BlockChangeCause::Player { uuid: 12 }]);
             // A command.
-            assert!(game.native_run_command("setblock 4 64 0 stone"));
+            assert!(game.run_command("setblock 4 64 0 stone"));
             assert_eq!(causes(&heard, [4, 64, 0]), [BlockChangeCause::Command]);
             // A blast with no entity behind it.
             game.server_explode(
@@ -123,10 +125,10 @@ fn a_rollback_restores_a_chest_and_a_sign_from_what_block_changed_by_kept() {
     mod_platform::testing::with_mods(logging(&heard), || {
         with_guests(|game| {
             open(game);
-            assert!(game.native_run_command(
+            assert!(game.run_command(
                 "setblock 1 64 0 chest{Items:[{Slot:0b,id:\"minecraft:apple\",count:20}]}"
             ));
-            assert!(game.native_run_command(
+            assert!(game.run_command(
                 "setblock 2 64 0 oak_sign{front_text:{messages:[\"Keep out\",\"\",\"\",\"\"]}}"
             ));
             let level = game.level(game.dim.id()).unwrap();
@@ -137,7 +139,7 @@ fn a_rollback_restores_a_chest_and_a_sign_from_what_block_changed_by_kept() {
             let (chest, sign) = (before(game, [1, 64, 0]), before(game, [2, 64, 0]));
             assert!(chest.contains_key(&"Items".into()), "{chest:?}");
             // A grief: both go, and the log keeps what they held.
-            assert!(game.native_run_command("fill 1 64 0 2 64 0 air"));
+            assert!(game.run_command("fill 1 64 0 2 64 0 air"));
             let kept = |pos| {
                 heard
                     .lock()

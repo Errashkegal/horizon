@@ -6,6 +6,32 @@ use horizon_core::nbt::Compound;
 use horizon_world::level::change_cause::{self, ChangeCause};
 use horizon_world::registry::BlockStateId;
 
+thread_local! {
+    /// The block entity a command cleared just before its write, which `block_changed_by` hands
+    /// over as the one the write took away (`place_state` clears it first, as vanilla does).
+    static CLEARED: std::cell::RefCell<Option<((i32, i32, i32), Compound)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Keeps the saved data of the block entity about to be cleared at `pos` for the next write there.
+pub(in crate::game) fn stash_cleared(pos: (i32, i32, i32), data: Option<Compound>) {
+    CLEARED.with(|cleared| *cleared.borrow_mut() = data.map(|data| (pos, data)));
+}
+
+/// The stashed block entity of `pos`, taken.
+fn take_cleared(pos: (i32, i32, i32)) -> Option<Compound> {
+    CLEARED.with(|cleared| {
+        let mut cleared = cleared.borrow_mut();
+        match cleared.take() {
+            Some((at, data)) if at == pos => Some(data),
+            other => {
+                *cleared = other;
+                None
+            }
+        }
+    })
+}
+
 /// The cause as the mod API names it; no scope is `Unknown`.
 pub(in crate::game) fn api_cause(cause: Option<ChangeCause>) -> mod_api::BlockChangeCause {
     use mod_api::BlockChangeCause as Api;
@@ -64,6 +90,9 @@ impl GameLevel<'_> {
             return None;
         }
         let key = (pos.x, pos.y, pos.z);
+        if let Some(cleared) = take_cleared(key) {
+            return Some(cleared);
+        }
         let entity = self.world.block_entities.get(&key)?;
         super::native_block_entity_refs::save_without_metadata(self.world, key, entity, was)
     }
