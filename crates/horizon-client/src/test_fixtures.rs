@@ -16,8 +16,6 @@ use std::{
 };
 
 pub(crate) struct Vanilla {
-    /// The root everything below was read from: additional test data uses the same root.
-    pub root: PathBuf,
     pub assets: Assets,
     pub render: RenderAssets,
     pub facts: BlockFacts,
@@ -51,7 +49,6 @@ pub(crate) fn vanilla() -> Option<&'static Vanilla> {
             let collision = crate::collisions::load(&root, assets.registry).unwrap();
             let motion = MotionResources::load(&root, &assets).unwrap();
             Some(Vanilla {
-                root,
                 facts,
                 assets,
                 render,
