@@ -43,7 +43,9 @@ pub(in crate::game) struct Source {
 fn server_keeps(t: &StoreTarget) -> bool {
     matches!(
         t,
-        StoreTarget::Score(..) | StoreTarget::Bossbar(..) | StoreTarget::Data(DataRef::Storage(_), ..)
+        StoreTarget::Score(..)
+            | StoreTarget::Bossbar(..)
+            | StoreTarget::Data(DataRef::Storage(_), ..)
     )
 }
 
@@ -337,7 +339,8 @@ impl Game<'_> {
                 let outer = sums.then(|| self.exec.held_stores.replace(Vec::new()));
                 let result = self.run_chain_here(root, ctx);
                 if let Some(outer) = outer {
-                    let held = std::mem::replace(&mut self.exec.held_stores, outer).unwrap_or_default();
+                    let held =
+                        std::mem::replace(&mut self.exec.held_stores, outer).unwrap_or_default();
                     self.store_across(held, sent);
                 }
                 self.exec.in_scatter = false;
@@ -435,9 +438,9 @@ impl Game<'_> {
         let origin = self.queue_id();
         let mut later = Vec::new();
         for (chain, success, value) in held {
-            let (server, here): (Vec<_>, Vec<_>) = chain
-                .into_iter()
-                .partition(|e| origin == crate::game::region_tasks::SERVER || server_keeps(&e.target));
+            let (server, here): (Vec<_>, Vec<_>) = chain.into_iter().partition(|e| {
+                origin == crate::game::region_tasks::SERVER || server_keeps(&e.target)
+            });
             self.store_chain(&here, success, value);
             if !server.is_empty() {
                 later.push((server, success, value));

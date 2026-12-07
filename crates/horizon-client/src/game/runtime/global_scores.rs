@@ -196,7 +196,9 @@ impl Game<'_> {
         // Only the parts read again take the region's changes again: the others hold them already.
         for ops in &unacked {
             if board {
-                ops.board.iter().for_each(|op| board_sync::apply(&mut b, op));
+                ops.board
+                    .iter()
+                    .for_each(|op| board_sync::apply(&mut b, op));
             }
             if storage {
                 ops.storage.iter().for_each(|op| st.apply(op));

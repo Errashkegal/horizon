@@ -986,7 +986,8 @@ fn bots_exploring_in_separate_regions_load_their_terrain_without_landing() {
                         (h.position[2].floor() as i32) >> 4,
                     );
                     let seen = b.seen.lock().unwrap();
-                    (cx - 3..=cx + 3).all(|x| (cz - 3..=cz + 3).all(|z| seen.chunks.contains(&(x, z))))
+                    (cx - 3..=cx + 3)
+                        .all(|x| (cz - 3..=cz + 3).all(|z| seen.chunks.contains(&(x, z))))
                 })
         });
         // A third player joins at the world spawn, where no region is any more: a region is made there, and its
@@ -1000,8 +1001,9 @@ fn bots_exploring_in_separate_regions_load_their_terrain_without_landing() {
         until(&mut game, "Charlie in a region of their own", 240, |g| {
             regions_of(g, Dim::Overworld) == before + 1
                 && find(g, "Charlie").is_some_and(|h| h.region.is_some())
-                && (-3..=3)
-                    .all(|x| (-3..=3).all(|z| charlie.seen.lock().unwrap().chunks.contains(&(x, z))))
+                && (-3..=3).all(|x| {
+                    (-3..=3).all(|z| charlie.seen.lock().unwrap().chunks.contains(&(x, z)))
+                })
         });
         assert!(
             regions_of(&game, Dim::Overworld) >= 2,
@@ -1675,7 +1677,8 @@ fn commands_reach_players_in_other_regions_and_levels_and_the_teleport_table_pas
         // Whatever landed to set this up is not what is measured.
         let base = connection_landings(&game);
 
-        let at = |g: &mut Game<'_>, n: &str| find(g, n).map(|h| (h.position, h.dimension, h.region));
+        let at =
+            |g: &mut Game<'_>, n: &str| find(g, n).map(|h| (h.position, h.dimension, h.region));
 
         // The review's table. Row 1: the Overworld, to a player in another region of it.
         alpha.command("tp Bravo");
@@ -1706,7 +1709,10 @@ fn commands_reach_players_in_other_regions_and_levels_and_the_teleport_table_pas
         until(&mut game, "Delta at Charlie in the Overworld", 300, |g| {
             let (d, c) = (at(g, "Delta"), at(g, "Charlie"));
             d.zip(c).is_some_and(|(d, c)| {
-                is(Some(d.0), charlie_at) && d.1 == Dim::Overworld.id() && d.2.is_some() && d.2 == c.2
+                is(Some(d.0), charlie_at)
+                    && d.1 == Dim::Overworld.id()
+                    && d.2.is_some()
+                    && d.2 == c.2
             }) && delta.dimension() == Dim::Overworld.id()
         });
         // Row 5: the End, a command into the Overworld, `execute in`, for the player who typed it.
@@ -1816,7 +1822,8 @@ fn commands_reach_players_in_other_regions_and_levels_and_the_teleport_table_pas
         let deaths = charlie.seen.lock().unwrap().deaths;
         alpha.command("kill Charlie");
         until(&mut game, "Charlie killed", 180, |_| {
-            charlie.seen.lock().unwrap().deaths > deaths && told(alpha, "commands.kill.success") >= 1
+            charlie.seen.lock().unwrap().deaths > deaths
+                && told(alpha, "commands.kill.success") >= 1
         });
         // Nothing waited for a region to come home.
         assert_eq!(
@@ -1946,7 +1953,8 @@ fn an_autosave_brings_no_region_home_and_each_region_writes_its_own_chunks_and_e
 /// lost or doubled: the block is in its chunk, there is one stand, and both players come back where they stood.
 #[test]
 #[ignore = "daily"]
-fn two_players_walk_together_until_their_regions_merge_and_apart_until_they_split_and_the_world_reopens_whole() {
+fn two_players_walk_together_until_their_regions_merge_and_apart_until_they_split_and_the_world_reopens_whole()
+ {
     on_server_stack(|| {
         let mut resources = None;
         let (mut game, port) = serve_by_regions(&mut resources, "region-merge-split", 2);
@@ -1958,7 +1966,12 @@ fn two_players_walk_together_until_their_regions_merge_and_apart_until_they_spli
         let y = find(&mut game, "Alpha").unwrap().position[1];
         // Bravo 480 blocks east (more than seven sections): two regions.
         let far = 480.5;
-        game.teleport_to(Target::Guest(guest_conn(&game, "Bravo")), [far, y, 0.5], None, true);
+        game.teleport_to(
+            Target::Guest(guest_conn(&game, "Bravo")),
+            [far, y, 0.5],
+            None,
+            true,
+        );
         until(&mut game, "two regions of the Overworld", 240, |g| {
             regions_of(g, Dim::Overworld) == 2
                 && region_of_player(g, "Alpha").is_some()
@@ -1985,7 +1998,10 @@ fn two_players_walk_together_until_their_regions_merge_and_apart_until_they_spli
             .map(|line| w.native_run_command_with_output(&line))
         })
         .expect("Bravo's region");
-        assert!(made.iter().all(|r| r.success), "made in Bravo's region: {made:?}");
+        assert!(
+            made.iter().all(|r| r.success),
+            "made in Bravo's region: {made:?}"
+        );
         // A flying player's pace (a block every 100 ms, each region on its own schedule) from `from` to `to` on x.
         let walk = |game: &mut Game<'_>, from: f64, to: f64, what: &str| {
             let start = Instant::now();
@@ -2035,7 +2051,8 @@ fn two_players_walk_together_until_their_regions_merge_and_apart_until_they_spli
         drop(game);
         drop((alpha, bravo));
         let root = std::path::PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
-        let home = std::path::PathBuf::from(std::env::var_os("HORIZON_HOME").unwrap()).join("region-merge-split");
+        let home = std::path::PathBuf::from(std::env::var_os("HORIZON_HOME").unwrap())
+            .join("region-merge-split");
         let mut resources = None;
         let mut game = open_flat_with(&mut resources, &root, &home, false);
         let port = serve(&mut game);
@@ -2051,7 +2068,11 @@ fn two_players_walk_together_until_their_regions_merge_and_apart_until_they_spli
             .map(|t| readable(&format!("{t:?}")))
             .filter(|t| t.contains("minecraft:armor_stand") && t.contains("walker"))
             .collect();
-        assert_eq!(stands.len(), 1, "one armor stand, neither lost nor doubled: {stands:?}");
+        assert_eq!(
+            stands.len(),
+            1,
+            "one armor stand, neither lost nor doubled: {stands:?}"
+        );
         let _alpha = join_bot(&mut game, port, "Alpha");
         let _bravo = join_bot(&mut game, port, "Bravo");
         until(&mut game, "the bots back in the world", 120, |g| {
@@ -2060,7 +2081,10 @@ fn two_players_walk_together_until_their_regions_merge_and_apart_until_they_spli
         for (name, at) in [("Alpha", alpha_at), ("Bravo", bravo_at)] {
             let now = find(&mut game, name).unwrap().position;
             let off = (0..3).map(|i| (now[i] - at[i]).abs()).fold(0.0, f64::max);
-            assert!(off < 1.5, "{name} came back where they stood: {at:?} then {now:?}");
+            assert!(
+                off < 1.5,
+                "{name} came back where they stood: {at:?} then {now:?}"
+            );
         }
     });
 }
@@ -2189,8 +2213,10 @@ fn a_region_that_panics_or_hangs_is_let_go_alone_and_its_chunks_are_read_again_f
             in_region(g, "Bravo", |w| w.world.chunks.contains_key(&(cx, cz))) == Some(true)
         });
         let placed = in_region(&mut game, "Bravo", |w| {
-            w.native_run_command_with_output(&format!("setblock {bx} {yi} {bz} minecraft:gold_block"))
-                .success
+            w.native_run_command_with_output(&format!(
+                "setblock {bx} {yi} {bz} minecraft:gold_block"
+            ))
+            .success
         });
         assert_eq!(placed, Some(true));
         game.save_game().expect("save-all");
@@ -2357,11 +2383,22 @@ fn a_raid_runs_its_waves_and_its_bar_in_the_region_of_its_village_with_no_landin
         let (bx, bz) = (4800, 5);
         // The ground around the village loaded in Bravo's region: a wave is spawned within a few blocks of it, on
         // loaded and entity-ticking chunks (`findRandomSpawnPos`), and the countdown is cut short below.
-        until(&mut game, "the village's ground in Bravo's region", 120, |g| {
-            in_region(g, "Bravo", |w| {
-                (-1..=1).all(|dx| (-1..=1).all(|dz| w.world.chunks.contains_key(&((bx >> 4) + dx, (bz >> 4) + dz))))
-            }) == Some(true)
-        });
+        until(
+            &mut game,
+            "the village's ground in Bravo's region",
+            120,
+            |g| {
+                in_region(g, "Bravo", |w| {
+                    (-1..=1).all(|dx| {
+                        (-1..=1).all(|dz| {
+                            w.world
+                                .chunks
+                                .contains_key(&((bx >> 4) + dx, (bz >> 4) + dz))
+                        })
+                    })
+                }) == Some(true)
+            },
+        );
         // A village by Bravo, on the ground: a bed a villager claims. A raid's wave spawns on the surface no more than
         // 96 blocks from its centre, and Bravo stands well above this flat world's ground.
         let bravo = guest_conn_in(&mut game, "Bravo");
@@ -2417,7 +2454,8 @@ fn a_raid_runs_its_waves_and_its_bar_in_the_region_of_its_village_with_no_landin
                 raid.cooldown_ticks = raid.cooldown_ticks.min(20);
                 let state = (raid.groups_spawned, raid.num_groups, raid.is_victory());
                 for r in raiders {
-                    let _ = w.native_run_command_with_output(&format!("kill @e[type=minecraft:{r}]"));
+                    let _ =
+                        w.native_run_command_with_output(&format!("kill @e[type=minecraft:{r}]"));
                 }
                 Some(state)
             })
@@ -2471,31 +2509,60 @@ fn a_raid_runs_its_waves_and_its_bar_in_the_region_of_its_village_with_no_landin
 fn a_raid_goes_on_when_the_watchdog_lets_go_of_the_region_that_held_it() {
     on_server_stack(|| {
         let mut resources = None;
-        let (mut game, bots, _) =
-            regions_apart_seeing(&mut resources, "region-raid-let-go", &["Alpha", "Bravo"], 6, |g| {
+        let (mut game, bots, _) = regions_apart_seeing(
+            &mut resources,
+            "region-raid-let-go",
+            &["Alpha", "Bravo"],
+            6,
+            |g| {
                 g.ui.difficulty = 1;
                 g.world.health_rules.difficulty = horizon_world::food::Difficulty::Easy;
-            });
+            },
+        );
         let (bx, bz) = (4800, 5);
-        until(&mut game, "the village's ground in Bravo's region", 120, |g| {
-            in_region(g, "Bravo", |w| {
-                (-1..=1).all(|dx| (-1..=1).all(|dz| w.world.chunks.contains_key(&((bx >> 4) + dx, (bz >> 4) + dz))))
-            }) == Some(true)
-        });
+        until(
+            &mut game,
+            "the village's ground in Bravo's region",
+            120,
+            |g| {
+                in_region(g, "Bravo", |w| {
+                    (-1..=1).all(|dx| {
+                        (-1..=1).all(|dz| {
+                            w.world
+                                .chunks
+                                .contains_key(&((bx >> 4) + dx, (bz >> 4) + dz))
+                        })
+                    })
+                }) == Some(true)
+            },
+        );
         let bravo_conn = guest_conn_in(&mut game, "Bravo");
         let started = in_region(&mut game, "Bravo", |w| {
             let by = w.surface_height(bx, bz);
             let at = [f64::from(bx) + 0.5, f64::from(by), f64::from(bz) + 0.5];
             w.teleport_to(Target::Guest(bravo_conn), at, None, true);
             for line in [
-                format!("setblock {} {by} {} minecraft:white_bed[part=foot,facing=north]", bx + 2, bz + 2),
-                format!("setblock {} {by} {} minecraft:white_bed[part=head,facing=north]", bx + 2, bz + 1),
+                format!(
+                    "setblock {} {by} {} minecraft:white_bed[part=foot,facing=north]",
+                    bx + 2,
+                    bz + 2
+                ),
+                format!(
+                    "setblock {} {by} {} minecraft:white_bed[part=head,facing=north]",
+                    bx + 2,
+                    bz + 1
+                ),
             ] {
                 assert!(w.native_run_command_with_output(&line).success, "{line}");
             }
             let at = [f64::from(bx) + 3.5, f64::from(by), f64::from(bz) + 2.5];
             let id = w
-                .spawn_mob("minecraft:villager", at, true, crate::game::creatures::SpawnSite::Plain)
+                .spawn_mob(
+                    "minecraft:villager",
+                    at,
+                    true,
+                    crate::game::creatures::SpawnSite::Plain,
+                )
                 .expect("a villager");
             let v = w.mobs.iter_mut().find(|m| m.id == id).unwrap();
             v.no_ai = true;
@@ -2503,9 +2570,11 @@ fn a_raid_goes_on_when_the_watchdog_lets_go_of_the_region_that_held_it() {
             w.raid_command_create([bx, by, bz], 1)
         });
         assert_eq!(started, Some(true), "the raid starts in Bravo's region");
-        let id = in_region(&mut game, "Bravo", |w| w.raiding.raids.map.keys().copied().next())
-            .flatten()
-            .expect("Bravo holds the raid");
+        let id = in_region(&mut game, "Bravo", |w| {
+            w.raiding.raids.map.keys().copied().next()
+        })
+        .flatten()
+        .expect("Bravo holds the raid");
         let alpha = cell_of(&mut game, "Alpha");
         let bravo = cell_of(&mut game, "Bravo");
         // A few of Bravo's ticks, so it has told the raid at the end of one.
@@ -2514,7 +2583,10 @@ fn a_raid_goes_on_when_the_watchdog_lets_go_of_the_region_that_held_it() {
         until(&mut game, "Bravo's region let go", 60, |g| {
             regions_of(g, Dim::Overworld) == 1 && bots[1].seen.lock().unwrap().left.is_some()
         });
-        assert!(bots[0].seen.lock().unwrap().left.is_none(), "Alpha was kicked");
+        assert!(
+            bots[0].seen.lock().unwrap().left.is_none(),
+            "Alpha was kicked"
+        );
         assert!(
             game.raiding.raids.map.contains_key(&id),
             "the server's game holds the raid {id} now: {:?}",
@@ -2555,7 +2627,10 @@ fn the_dragon_fight_runs_in_the_region_that_holds_the_island_with_no_landing() {
             let end = Dim::End.id();
             let (b, c) = (find(g, "Bravo"), find(g, "Charlie"));
             b.zip(c).is_some_and(|(b, c)| {
-                b.dimension == end && c.dimension == end && b.region.is_some() && b.region != c.region
+                b.dimension == end
+                    && c.dimension == end
+                    && b.region.is_some()
+                    && b.region != c.region
             })
         });
         until(&mut game, "the dragon in Bravo's region", 300, |g| {
@@ -3106,7 +3181,10 @@ fn a_ridden_portal_walk(vehicle: &str, vehicles: VehiclesOf, pig: bool) -> [usiz
         Some((true, true)),
         "Alpha, and the pig, still sit on the vehicle in the Nether"
     );
-    assert_eq!(count_in_level(&mut game, Dim::Overworld, |w| vehicles(w).len()), 0);
+    assert_eq!(
+        count_in_level(&mut game, Dim::Overworld, |w| vehicles(w).len()),
+        0
+    );
     assert_eq!(count_in_level(&mut game, Dim::Overworld, pigs), 0);
     [
         count_in_level(&mut game, Dim::Nether, |w| vehicles(w).len()),
@@ -3122,11 +3200,19 @@ fn a_ridden_portal_walk(vehicle: &str, vehicles: VehiclesOf, pig: bool) -> [usiz
 fn a_player_riding_a_vehicle_through_a_nether_portal_in_a_region_arrives_riding_with_no_landing() {
     on_server_stack(|| {
         assert_eq!(
-            a_ridden_portal_walk("minecraft:minecart", |w| w.carts.iter().map(|c| c.id).collect(), false),
+            a_ridden_portal_walk(
+                "minecraft:minecart",
+                |w| w.carts.iter().map(|c| c.id).collect(),
+                false
+            ),
             [1, 0]
         );
         assert_eq!(
-            a_ridden_portal_walk("minecraft:oak_boat", |w| w.boats.iter().map(|b| b.id).collect(), true),
+            a_ridden_portal_walk(
+                "minecraft:oak_boat",
+                |w| w.boats.iter().map(|b| b.id).collect(),
+                true
+            ),
             [1, 1]
         );
     });

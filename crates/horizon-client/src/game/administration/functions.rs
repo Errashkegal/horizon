@@ -167,9 +167,13 @@ impl FnState {
             return;
         }
         self.store.functions.clone_from(&from.store.functions);
-        self.store.function_tags.clone_from(&from.store.function_tags);
+        self.store
+            .function_tags
+            .clone_from(&from.store.function_tags);
         self.store.predicates.clone_from(&from.store.predicates);
-        self.store.item_modifiers.clone_from(&from.store.item_modifiers);
+        self.store
+            .item_modifiers
+            .clone_from(&from.store.item_modifiers);
         self.ticking = None;
         self.permission = from.permission;
         self.loaded = true;

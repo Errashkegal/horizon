@@ -83,7 +83,11 @@ fn a_players_pearls_leave_with_them_and_come_back_in_the_region_that_holds_each(
         let port = game.lan.as_ref().unwrap().settings.port;
         let owner = owner_ints("Alpha");
         let at = find(&mut game, "Alpha").unwrap().position;
-        let near = [at[0].floor() + 3.5, at[1].floor() + 1.0, at[2].floor() + 3.5];
+        let near = [
+            at[0].floor() + 3.5,
+            at[1].floor() + 1.0,
+            at[2].floor() + 3.5,
+        ];
         let far = [4803.5, at[1].floor() + 1.0, 8.5];
         summon_pearl(&bots[0], owner, near, true);
         summon_pearl(&bots[1], owner, far, true);
@@ -93,11 +97,16 @@ fn a_players_pearls_leave_with_them_and_come_back_in_the_region_that_holds_each(
         });
 
         bots[0].hang_up();
-        until(&mut game, "Alpha gone with both pearls in their file", 60, |g| {
-            find(g, "Alpha").is_none()
-                && pearls_in_file(g, "Alpha") == 2
-                && pearls_in_world(g, owner).is_empty()
-        });
+        until(
+            &mut game,
+            "Alpha gone with both pearls in their file",
+            60,
+            |g| {
+                find(g, "Alpha").is_none()
+                    && pearls_in_file(g, "Alpha") == 2
+                    && pearls_in_world(g, owner).is_empty()
+            },
+        );
 
         let _alpha = join_bot(&mut game, port, "Alpha");
         until(&mut game, "both pearls back in the world", 60, |g| {
@@ -124,7 +133,12 @@ fn a_pearl_that_lands_takes_its_thrower_whichever_region_it_lands_in() {
                 (h.position[0] - near[0]).abs() < 2.0 && (h.position[2] - near[1]).abs() < 2.0
             })
         };
-        until(&mut game, "Alpha taken to where their pearl landed", 60, lands_near);
+        until(
+            &mut game,
+            "Alpha taken to where their pearl landed",
+            60,
+            lands_near,
+        );
 
         let far = [4806.5, 5.5];
         summon_pearl(&bots[1], owner, [far[0], height, far[1]], false);
@@ -135,7 +149,15 @@ fn a_pearl_that_lands_takes_its_thrower_whichever_region_it_lands_in() {
                     && h.region == find(g, "Bravo").and_then(|b| b.region)
             })
         };
-        until(&mut game, "Alpha taken into Bravo's region by a pearl", 60, lands_far);
-        assert!(pearls_in_world(&mut game, owner).is_empty(), "both pearls were spent");
+        until(
+            &mut game,
+            "Alpha taken into Bravo's region by a pearl",
+            60,
+            lands_far,
+        );
+        assert!(
+            pearls_in_world(&mut game, owner).is_empty(),
+            "both pearls were spent"
+        );
     });
 }

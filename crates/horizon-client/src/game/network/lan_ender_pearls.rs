@@ -127,17 +127,24 @@ impl Game<'_> {
     fn file_pearls_of(&mut self, uuid: u128) {
         static FILES: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let owner = playerdata::uuid_ints(uuid);
-        let held = self.lan.as_ref().is_some_and(|h| {
-            h.ender_pearls.iter().any(|w| w.owner == owner)
-        }) || self.holds_pearl_of(&thrown_by(owner));
+        let held = self
+            .lan
+            .as_ref()
+            .is_some_and(|h| h.ender_pearls.iter().any(|w| w.owner == owner))
+            || self.holds_pearl_of(&thrown_by(owner));
         if !held {
             return;
         }
         // Games take turns: each reads the file the one before wrote.
-        let _turn = FILES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _turn = FILES
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let file = playerdata::path(&self.world_root, uuid);
         let Some(mut tag) = horizon_client::save::read_dat(&file) else {
-            log::warn!("{} does not read: its pearls stay in the world", file.display());
+            log::warn!(
+                "{} does not read: its pearls stay in the world",
+                file.display()
+            );
             return;
         };
         let mut saved = self.take_pearls_of(owner);
@@ -323,7 +330,9 @@ impl Game<'_> {
         }
         for w in moved {
             let owns = self.regions.tasks.owner(w.dim, w.chunk);
-            self.regions.tasks.region(owns, move |g| g.wait_for_ender_pearl(w));
+            self.regions
+                .tasks
+                .region(owns, move |g| g.wait_for_ender_pearl(w));
         }
         for w in ready {
             self.spawn_saved_ender_pearl(w.chunk, w.tag, dim.id());

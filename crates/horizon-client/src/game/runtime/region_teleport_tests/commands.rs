@@ -399,8 +399,14 @@ fn selectors_that_pick_a_few_or_filter_find_entities_and_players_in_every_region
             Some(2),
             "`execute if entity` counts the villagers of every region"
         );
-        let told = console_told(&mut game, "data get entity @e[type=minecraft:villager,tag=far,limit=1] Tags");
-        assert!(told.contains("far"), "the far villager's tags were read: {told}");
+        let told = console_told(
+            &mut game,
+            "data get entity @e[type=minecraft:villager,tag=far,limit=1] Tags",
+        );
+        assert!(
+            told.contains("far"),
+            "the far villager's tags were read: {told}"
+        );
 
         // Alpha's picks among every region's entities: the nearest villager tagged `far`, and the furthest one.
         alpha.command("tag @n[type=minecraft:villager,tag=far] add nearest_far");
@@ -423,12 +429,24 @@ fn selectors_that_pick_a_few_or_filter_find_entities_and_players_in_every_region
         alpha.command("give @r[scores={pts=3}] minecraft:emerald 1");
         alpha.command("give @a[team=blue,limit=1] minecraft:gold_ingot 1");
         until(&mut game, "Bravo's picked items", 180, |g| {
-            ["minecraft:diamond", "minecraft:emerald", "minecraft:gold_ingot"]
-                .iter()
-                .all(|item| carried(g, "Bravo", item) == 1)
+            [
+                "minecraft:diamond",
+                "minecraft:emerald",
+                "minecraft:gold_ingot",
+            ]
+            .iter()
+            .all(|item| carried(g, "Bravo", item) == 1)
         });
-        for item in ["minecraft:diamond", "minecraft:emerald", "minecraft:gold_ingot"] {
-            assert_eq!(carried(&mut game, "Alpha", item), 0, "Alpha was not picked for {item}");
+        for item in [
+            "minecraft:diamond",
+            "minecraft:emerald",
+            "minecraft:gold_ingot",
+        ] {
+            assert_eq!(
+                carried(&mut game, "Alpha", item),
+                0,
+                "Alpha was not picked for {item}"
+            );
         }
 
         // `execute if score` on a holder Bravo's region holds.
@@ -442,11 +460,7 @@ fn selectors_that_pick_a_few_or_filter_find_entities_and_players_in_every_region
             "the test read Bravo's score"
         );
 
-        assert_eq!(
-            connection_landings(&game),
-            base,
-            "no landing for the picks"
-        );
+        assert_eq!(connection_landings(&game), base, "no landing for the picks");
     });
 }
 
@@ -507,7 +521,11 @@ fn the_consoles_stop_brings_no_region_home_and_each_region_saves_its_players_and
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
         for b in &bots {
-            assert!(b.seen.lock().unwrap().left.is_some(), "{} was sent away", b.name);
+            assert!(
+                b.seen.lock().unwrap().left.is_some(),
+                "{} was sent away",
+                b.name
+            );
         }
         drop(game);
         drop(bots);
@@ -517,15 +535,25 @@ fn the_consoles_stop_brings_no_region_home_and_each_region_saves_its_players_and
         let mut resources = None;
         let mut game = open_flat_with(&mut resources, &root, &home, false);
         let port = serve(&mut game);
-        let chunk = game.save.raw_chunk(4803 >> 4, 0).expect("Bravo's chunk is saved");
+        let chunk = game
+            .save
+            .raw_chunk(4803 >> 4, 0)
+            .expect("Bravo's chunk is saved");
         assert!(
             readable(&format!("{chunk:?}")).contains("minecraft:gold_block"),
             "the block placed in Bravo's region is in its saved chunk"
         );
         let _bravo = join_bot(&mut game, port, "Bravo");
-        until(&mut game, "Bravo back in the world", 120, |g| find(g, "Bravo").is_some());
+        until(&mut game, "Bravo back in the world", 120, |g| {
+            find(g, "Bravo").is_some()
+        });
         let now = find(&mut game, "Bravo").unwrap().position;
-        let off = (0..3).map(|i| (now[i] - bravo_at[i]).abs()).fold(0.0, f64::max);
-        assert!(off < 1.5, "Bravo came back where they stood: {bravo_at:?} then {now:?}");
+        let off = (0..3)
+            .map(|i| (now[i] - bravo_at[i]).abs())
+            .fold(0.0, f64::max);
+        assert!(
+            off < 1.5,
+            "Bravo came back where they stood: {bravo_at:?} then {now:?}"
+        );
     });
 }

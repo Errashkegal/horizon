@@ -112,10 +112,7 @@ enum Runs {
 
 /// Where the leaf command `id` (with its parsed `ctx`) runs with regions out.
 fn runs_at(id: &str, ctx: &Context) -> Runs {
-    fn at(
-        points: &'static [&'static str],
-        boxes: &'static [(&'static str, &'static str)],
-    ) -> Runs {
+    fn at(points: &'static [&'static str], boxes: &'static [(&'static str, &'static str)]) -> Runs {
         Runs::At { points, boxes }
     }
     match id {
@@ -132,7 +129,11 @@ fn runs_at(id: &str, ctx: &Context) -> Runs {
         id if id.starts_with("data.") || id.starts_with("item") || id.starts_with("loot.") => {
             if ctx.get("targetPos").is_some() || ctx.get("sourcePos").is_some() {
                 at(&["targetPos", "sourcePos"], &[])
-            } else if !ctx.has("storage") && ctx.get("source").is_some_and(|a| matches!(a, Arg::Resource(_))) {
+            } else if !ctx.has("storage")
+                && ctx
+                    .get("source")
+                    .is_some_and(|a| matches!(a, Arg::Resource(_)))
+            {
                 Runs::Server
             } else {
                 Runs::Here
@@ -170,9 +171,15 @@ fn runs_at(id: &str, ctx: &Context) -> Runs {
         | "return.value"
         | "return.fail"
         | "native_mod_command" => Runs::Here,
-        id if ["time.", "waypoint.", "dialog.", "posteffect.", "modprofile."]
-            .iter()
-            .any(|p| id.starts_with(p)) =>
+        id if [
+            "time.",
+            "waypoint.",
+            "dialog.",
+            "posteffect.",
+            "modprofile.",
+        ]
+        .iter()
+        .any(|p| id.starts_with(p)) =>
         {
             Runs::Here
         }
@@ -313,8 +320,8 @@ fn plan_selectors<'c>(root: &'c Context, ctx: &'c Context) -> Vec<&'c Selector> 
 /// whose every filter a player in another region can be checked against from the shared roster: the place, the
 /// level and the name.
 fn picks_players_by_place(s: &Selector) -> bool {
-    let players_only = !s.include_entities
-        || matches!(&s.types[..], [(ty, false)] if ty == "minecraft:player");
+    let players_only =
+        !s.include_entities || matches!(&s.types[..], [(ty, false)] if ty == "minecraft:player");
     !s.is_self()
         && s.player_name.is_none()
         && s.uuid.is_none()
@@ -391,10 +398,20 @@ impl Game<'_> {
         root: &Context,
         ctx: &Context,
     ) -> R<Option<RegionId>> {
-        if !self.other_games() || matches!(root.literals.first().map(String::as_str), Some("execute" | "return")) {
+        if !self.other_games()
+            || matches!(
+                root.literals.first().map(String::as_str),
+                Some("execute" | "return")
+            )
+        {
             return Ok(None);
         }
-        if self.regions.remote_source.as_ref().is_some_and(|s| s.hops >= 2) {
+        if self
+            .regions
+            .remote_source
+            .as_ref()
+            .is_some_and(|s| s.hops >= 2)
+        {
             return Ok(None);
         }
         let here = self.queue_id();
@@ -636,11 +653,9 @@ impl Game<'_> {
             .map(|h| h.hub.roster_others_list())
             .unwrap_or_default();
         let mut found = Vec::new();
-        let area = s
-            .delta
-            .iter()
-            .any(Option::is_some)
-            .then(|| super::selector_bounds::selector_box(origin, s.delta.map(|d| d.unwrap_or(0.0))));
+        let area = s.delta.iter().any(Option::is_some).then(|| {
+            super::selector_bounds::selector_box(origin, s.delta.map(|d| d.unwrap_or(0.0)))
+        });
         for e in others {
             let Some(place) = e.place else { continue };
             if s.world_limited() && place.dimension != level {
@@ -675,9 +690,15 @@ impl Game<'_> {
     /// The score holders a scoreboard command run here finds, set for it to use ([`Self::pinned_holders`]) while
     /// it runs, the ones it replaces returned: `@a` finds the players of every region, whose scores are in the
     /// region's copy of the board too. None when no other game holds players, or `root` names no score holder.
-    pub(in crate::game) fn pin_holders(&mut self, root: &Context) -> Option<Vec<(Selector, Vec<Holder>)>> {
+    pub(in crate::game) fn pin_holders(
+        &mut self,
+        root: &Context,
+    ) -> Option<Vec<(Selector, Vec<Holder>)>> {
         if !self.other_games()
-            || matches!(root.literals.first().map(String::as_str), Some("execute" | "return"))
+            || matches!(
+                root.literals.first().map(String::as_str),
+                Some("execute" | "return")
+            )
             || !root.args.iter().any(|a| {
                 matches!(
                     a.value,
@@ -737,10 +758,13 @@ impl Game<'_> {
                     sort: Sort::Arbitrary,
                     ..s.clone()
                 };
-                if !s.is_self() && s.limit == usize::MAX && picks_players_by_place(&Selector {
-                    limit: 1,
-                    ..unbounded
-                }) {
+                if !s.is_self()
+                    && s.limit == usize::MAX
+                    && picks_players_by_place(&Selector {
+                        limit: 1,
+                        ..unbounded
+                    })
+                {
                     holders.extend(roster(self).into_iter().map(|(_, n)| Holder::named(&n)));
                 }
             }
@@ -808,7 +832,11 @@ impl Game<'_> {
         if !self.other_games()
             || !self.may_send_on()
             || self.exec.in_scatter
-            || self.regions.remote_source.as_ref().is_some_and(|s| s.hops >= 2)
+            || self
+                .regions
+                .remote_source
+                .as_ref()
+                .is_some_and(|s| s.hops >= 2)
         {
             return Ok(None);
         }
@@ -890,7 +918,14 @@ impl Game<'_> {
         }
     }
 
-    fn send_out(&mut self, plan: Plan, routed: bool, from_test: bool, root: &Context, ctx: &Context) {
+    fn send_out(
+        &mut self,
+        plan: Plan,
+        routed: bool,
+        from_test: bool,
+        root: &Context,
+        ctx: &Context,
+    ) {
         let tasks = Arc::clone(&self.regions.tasks);
         let origin = self.queue_id();
         let src = self.sender(routed);
@@ -1118,8 +1153,9 @@ fn leading_test_selectors(root: &Context) -> Vec<(Selector, PickUse)> {
             }
         } else if n.has("score") {
             for name in ["target", "source"] {
-                if let Some(Arg::ScoreHolder(horizon_client::command::args::ScoreHolderArg::Selector(s))) =
-                    n.get(name)
+                if let Some(Arg::ScoreHolder(
+                    horizon_client::command::args::ScoreHolderArg::Selector(s),
+                )) = n.get(name)
                     && !s.is_self()
                 {
                     out.push((s.clone(), PickUse::Holders));
@@ -1174,7 +1210,9 @@ impl Game<'_> {
             .iter()
             .map(String::as_str)
             .find(|w| *w != "execute");
-        if root.literals.first().map(String::as_str) != Some("execute") || matches!(first, Some("as" | "at")) {
+        if root.literals.first().map(String::as_str) != Some("execute")
+            || matches!(first, Some("as" | "at"))
+        {
             out.extend(
                 plan_selectors(root, ctx)
                     .into_iter()
@@ -1233,7 +1271,11 @@ impl Game<'_> {
 
     /// The entities this game holds that pass each of `picks`, from the place `src` names, in the order this
     /// game finds them. A region of another level has none for a selector bound to the source's level.
-    fn candidates(&mut self, picks: &[(Selector, PickUse)], src: &RemoteSource) -> Vec<Vec<Candidate>> {
+    fn candidates(
+        &mut self,
+        picks: &[(Selector, PickUse)],
+        src: &RemoteSource,
+    ) -> Vec<Vec<Candidate>> {
         let region = self.regions.link.is_some();
         let source = super::execute::Source {
             entity: None,
@@ -1269,7 +1311,10 @@ impl Game<'_> {
                                 let name = game.holder_name(t);
                                 let uuid = game.pick_uuid(t).or_else(|| {
                                     let w = horizon_client::save::uuid_from_text(name.as_deref()?)?;
-                                    Some(w.iter().fold(0u128, |u, &x| u << 32 | u128::from(x as u32)))
+                                    Some(
+                                        w.iter()
+                                            .fold(0u128, |u, &x| u << 32 | u128::from(x as u32)),
+                                    )
                                 })?;
                                 Some((uuid, at, name))
                             })
@@ -1361,7 +1406,10 @@ mod tests {
             combine([Plan::Games(vec![2]), Plan::Games(vec![1, 2])]),
             Some(Plan::Games(vec![1, 2]))
         );
-        assert_eq!(combine([Plan::Entity(7), Plan::Games(vec![1])]), Some(Plan::All));
+        assert_eq!(
+            combine([Plan::Entity(7), Plan::Games(vec![1])]),
+            Some(Plan::All)
+        );
         assert_eq!(combine([Plan::Entity(7), Plan::All]), Some(Plan::All));
     }
 

@@ -449,14 +449,18 @@ impl Tasks {
     }
 
     /// The gateway notes `wanted` says are for the caller; notes that waited too long are dropped.
-    pub(super) fn take_gateways(&self, wanted: impl Fn(&GatewayHandoff) -> bool) -> Vec<GatewayHandoff> {
+    pub(super) fn take_gateways(
+        &self,
+        wanted: impl Fn(&GatewayHandoff) -> bool,
+    ) -> Vec<GatewayHandoff> {
         let mut all = lock(&self.gateways);
         if all.is_empty() {
             return Vec::new();
         }
         let now = self.now();
         all.retain(|n| now.saturating_sub(n.since) <= GATEWAY_NOTE_TICKS);
-        let (take, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut *all).into_iter().partition(wanted);
+        let (take, keep): (Vec<_>, Vec<_>) =
+            std::mem::take(&mut *all).into_iter().partition(wanted);
         *all = keep;
         take
     }

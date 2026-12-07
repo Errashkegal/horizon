@@ -388,7 +388,8 @@ fn the_lists_logins_respawns_difficulty_and_spectators_cross_regions_and_levels_
         echo.hang_up();
         until(&mut game, "Echo gone and saved", 240, |g| {
             find(g, "Echo").is_none()
-                && horizon_client::lan::playerdata::path(&g.world_root, offline_uuid("Echo")).exists()
+                && horizon_client::lan::playerdata::path(&g.world_root, offline_uuid("Echo"))
+                    .exists()
         });
         let echo_again = join_bot(&mut game, port, "Echo");
         until(&mut game, "Echo back in Charlie's region", 240, |g| {
@@ -419,7 +420,8 @@ fn the_lists_logins_respawns_difficulty_and_spectators_cross_regions_and_levels_
         });
         charlie.respawn();
         until(&mut game, "Charlie respawned in the Overworld", 300, |g| {
-            find(g, "Charlie").is_some_and(|h| h.dimension == Dim::Overworld.id() && h.region.is_some())
+            find(g, "Charlie")
+                .is_some_and(|h| h.dimension == Dim::Overworld.id() && h.region.is_some())
                 && charlie.dimension() == Dim::Overworld.id()
                 && holding(g, "Charlie", |p| !p.dead && p.health > 0.0).unwrap_or(false)
         });

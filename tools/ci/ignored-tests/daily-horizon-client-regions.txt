@@ -63,3 +63,8 @@ horizon-client game::region_landing_tests::a_region_born_of_a_spare_game_has_a_h
 # Ender pearls with regions on: they leave with their player and come back where their chunks are, and a landing takes its thrower.
 horizon-client game::region_teleport_tests::region_pearls::a_players_pearls_leave_with_them_and_come_back_in_the_region_that_holds_each lib daily resources
 horizon-client game::region_teleport_tests::region_pearls::a_pearl_that_lands_takes_its_thrower_whichever_region_it_lands_in lib daily resources
+# Lighting at a region's edge, saves with an entity crossing, selectors and the console's stop across regions.
+horizon-client-render streaming::tests::a_region_lights_the_chunks_at_its_edge lib daily resources
+horizon-client game::region_entities_tests::an_entity_crossing_regions_during_a_save_round_is_saved_exactly_once lib daily resources
+horizon-client game::region_teleport_tests::commands::selectors_that_pick_a_few_or_filter_find_entities_and_players_in_every_region_with_no_landing lib daily resources
+horizon-client game::region_teleport_tests::commands::the_consoles_stop_brings_no_region_home_and_each_region_saves_its_players_and_ground lib daily resources

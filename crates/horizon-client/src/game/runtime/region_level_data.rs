@@ -235,17 +235,20 @@ impl Game<'_> {
         } else {
             Raids::default()
         };
-        let fight = (self.dimension_type().has_ender_dragon_fight
-            && self.holds_fight()
-            && !owned((0, 0)))
-        .then(|| self.take_fight_out());
+        let fight =
+            (self.dimension_type().has_ender_dragon_fight && self.holds_fight() && !owned((0, 0)))
+                .then(|| self.take_fight_out());
         if raids.map.is_empty() && fight.is_none() {
             return;
         }
         log::info!(
             "regions: region {id} gives {} raids{} back to the server",
             raids.map.len(),
-            if fight.is_some() { " and the dragon fight" } else { "" }
+            if fight.is_some() {
+                " and the dragon fight"
+            } else {
+                ""
+            }
         );
         let global = std::sync::Arc::clone(&self.regions.global);
         {
@@ -362,7 +365,11 @@ impl Game<'_> {
             log::warn!(
                 "regions: the server's game took back {} raids{} of region {uid}, which was let go",
                 recovered.0,
-                if recovered.1 { " and the dragon fight" } else { "" }
+                if recovered.1 {
+                    " and the dragon fight"
+                } else {
+                    ""
+                }
             );
         }
     }

@@ -934,7 +934,13 @@ impl Game<'_> {
     /// each rider begins their trip as any player's, handed off with the UUID of the mount they sat on in
     /// `Guest::saved_vehicle`. Wherever each lands, a game that holds both the rider and the mount puts them
     /// together again (`restore_guest_vehicles`), whichever arrived first.
-    fn hand_off_ridden_vehicle(&mut self, vehicle: u32, entry: BlockPos, plan: Plan, riders: &[u32]) {
+    fn hand_off_ridden_vehicle(
+        &mut self,
+        vehicle: u32,
+        entry: BlockPos,
+        plan: Plan,
+        riders: &[u32],
+    ) {
         let mut mounts: Vec<(u32, [i32; 4])> = Vec::new();
         for &conn in riders {
             let mount = self
@@ -1385,7 +1391,11 @@ impl Game<'_> {
                 conn: note.conn,
                 dim,
                 source: dim,
-                target: Vec3::new(note.destination[0], note.destination[1], note.destination[2]),
+                target: Vec3::new(
+                    note.destination[0],
+                    note.destination[1],
+                    note.destination[2],
+                ),
                 end: false,
                 plan: None,
                 vehicle: None,

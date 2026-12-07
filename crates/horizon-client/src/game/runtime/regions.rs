@@ -2500,7 +2500,9 @@ impl Game<'_> {
             while k < set.games.len() {
                 match set.games[k].home(Some(until)) {
                     Ok(true) => k += 1,
-                    Ok(false) => self.let_region_go(&mut set, k, None, "it did not end its tick to stop"),
+                    Ok(false) => {
+                        self.let_region_go(&mut set, k, None, "it did not end its tick to stop")
+                    }
                     Err(e) => {
                         let game = match set.games[k].cell.watch() {
                             Watch::Failed(_, game) => game,
@@ -2874,7 +2876,9 @@ impl Game<'_> {
                     .map
                     .set_kind(link.id, section, super::region_map::Kind::Ring)
             {
-                self.regions.area.insert(section, super::region_map::Kind::Ring);
+                self.regions
+                    .area
+                    .insert(section, super::region_map::Kind::Ring);
             }
         }
         if stale.len() >= SHRINK_SLACK {
@@ -3517,12 +3521,11 @@ impl Game<'_> {
             mobs = split_list(&mut self.mobs, regions, |m| v3(&m.position));
             dropped = split_list(&mut self.dropped, regions, |d| v3(&d.position));
             orbs = split_list(&mut self.orbs, regions, |o| v3(&o.position));
-            projectiles =
-                split_list(
-                    &mut self.creatures.projectiles,
-                    regions,
-                    |p| v3(&p.position),
-                );
+            projectiles = split_list(
+                &mut self.creatures.projectiles,
+                regions,
+                |p| v3(&p.position),
+            );
             falling = split_list(&mut self.falling, regions, |f| v3(&f.position));
             paintings = split_list(&mut self.paintings, regions, |p| b3(&p.pos));
             item_frames = split_list(&mut self.item_frames, regions, |f| b3(&f.pos));
@@ -3546,8 +3549,7 @@ impl Game<'_> {
             scanned = self
                 .creaking
                 .split_scanned(n, |key| regions.of_chunk(key), scope_ref);
-            lectern_pulses =
-                (0..n).map(|_| Vec::new()).collect();
+            lectern_pulses = (0..n).map(|_| Vec::new()).collect();
             self.lectern_pulses
                 .retain(|&(p, t)| match regions.of_chunk(block_chunk(p)) {
                     Some(r) => {
@@ -4076,12 +4078,7 @@ pub(super) mod tests {
                 // tick boundary (it was, about five times a second, on a world with 20 roaming players).
                 assert_eq!(*shared.merges.lock().unwrap(), Default::default());
                 let born = &report.born[0];
-                assert!(
-                    shared
-                        .map
-                        .neighbours(link.id, &a.regions.area)
-                        .is_empty()
-                );
+                assert!(shared.map.neighbours(link.id, &a.regions.area).is_empty());
                 assert!(
                     shared
                         .map

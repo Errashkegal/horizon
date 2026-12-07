@@ -2497,12 +2497,14 @@ impl Game<'_> {
             }
         } else {
             // Also sent to other regions: told once they answered (`hold_console_scatter`).
-            self.regions.console_scattered =
-                Some((scattered, crate::game::region_tasks::Outcome {
+            self.regions.console_scattered = Some((
+                scattered,
+                crate::game::region_tasks::Outcome {
                     ok: ok && !routed,
                     lines,
                     ..Default::default()
-                }));
+                },
+            ));
         }
         // ServerPlayer.onEffectAdded and onEffectUpdated send an effect
         // the command gave as it was given: vanilla's console runs after

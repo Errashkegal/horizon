@@ -100,11 +100,12 @@ fn entities_crossing_between_regions_a_thousand_times_are_neither_lost_nor_doubl
             );
             pearl.id = 614;
             a.creatures.projectiles.push(pearl);
-            a.armor_stands.push(horizon_client::entities::ArmorStand::new(
-                615,
-                Vec3::new(8.5, 64.0, 3.5),
-                0.0,
-            ));
+            a.armor_stands
+                .push(horizon_client::entities::ArmorStand::new(
+                    615,
+                    Vec3::new(8.5, 64.0, 3.5),
+                    0.0,
+                ));
             a.persist.uuids.insert(611, [6, 1, 1, 1]);
             let whole = |a: &Game<'_>, b: &Game<'_>| {
                 let (x, y) = (census(a), census(b));
@@ -125,7 +126,11 @@ fn entities_crossing_between_regions_a_thousand_times_are_neither_lost_nor_doubl
                 } else {
                     cross(&mut b, a, -FAR, &travellers);
                 }
-                assert_eq!(whole(a, &b), before, "crossing {crossing}: nothing lost or doubled");
+                assert_eq!(
+                    whole(a, &b),
+                    before,
+                    "crossing {crossing}: nothing lost or doubled"
+                );
             }
             // After an even number of crossings A holds what it held, with what is kept for it.
             assert_eq!(census(a), on_a);
@@ -175,13 +180,20 @@ fn a_mob_handed_away_from_its_target_and_lead_holder_asks_for_them_and_lets_go_o
             a.mobs.push(m);
             a.hand_off_strays(None);
             b.run_region_tasks();
-            let m = b.mobs.iter().find(|m| m.id == 701).expect("handed to B with its boat");
+            let m = b
+                .mobs
+                .iter()
+                .find(|m| m.id == 701)
+                .expect("handed to B with its boat");
             assert_eq!(m.extra.mount, Some(boat));
             // What stayed in A is a UUID now: its region is asked where it is.
             assert_eq!(m.ai.target, None);
             assert_eq!(m.extra.leash, None);
             assert_eq!(m.extra.leash_pending, Some(Pending::Uuid(uuid_ints(12))));
-            assert!(b.far_leash_waits(701), "the lead is not dropped while A answers");
+            assert!(
+                b.far_leash_waits(701),
+                "the lead is not dropped while A answers"
+            );
             // A answers at its next tick; B reads the answer at its own: 4800 blocks is past the lead's reach and
             // the cow's follow range.
             a.run_region_tasks();
@@ -191,9 +203,7 @@ fn a_mob_handed_away_from_its_target_and_lead_holder_asks_for_them_and_lets_go_o
             assert_eq!(m.ai.target, None);
             assert!(!b.far_leash_waits(701));
             assert!(
-                b.dropped
-                    .iter()
-                    .any(|d| &*d.stack.item == "minecraft:lead"),
+                b.dropped.iter().any(|d| &*d.stack.item == "minecraft:lead"),
                 "a broken lead drops as an item"
             );
             assert!(b.regions.crossing.leashes_and_targets_are_empty());
@@ -256,8 +266,10 @@ fn an_entity_crossing_regions_during_a_save_round_is_saved_exactly_once() {
             b.save = std::sync::Arc::clone(&a.save);
             let cow = a.res.mob_types().get("minecraft:cow").unwrap().clone();
             let (early, late) = ([7, 1, 1, 1], [7, 2, 2, 2]);
-            a.mobs.push(Mob::new(801, cow.clone(), Vec3::new(4.5, 64.0, 4.5), 0.0));
-            a.mobs.push(Mob::new(802, cow, Vec3::new(6.5, 64.0, 6.5), 0.0));
+            a.mobs
+                .push(Mob::new(801, cow.clone(), Vec3::new(4.5, 64.0, 4.5), 0.0));
+            a.mobs
+                .push(Mob::new(802, cow, Vec3::new(6.5, 64.0, 6.5), 0.0));
             a.persist.uuids.insert(801, early);
             a.persist.uuids.insert(802, late);
 
@@ -267,8 +279,15 @@ fn an_entity_crossing_regions_during_a_save_round_is_saved_exactly_once() {
             b.take_save_ask((1, 1));
             cross(a, &mut b, FAR, &[801]);
             b.save_region_if_due();
-            assert_eq!(saved_copies(a, early), 1, "round 1: the cow that crossed after A's save");
-            assert!(mob_ids(&b).contains(&801), "B holds it once its save has run");
+            assert_eq!(
+                saved_copies(a, early),
+                1,
+                "round 1: the cow that crossed after A's save"
+            );
+            assert!(
+                mob_ids(&b).contains(&801),
+                "B holds it once its save has run"
+            );
 
             // Round 2: B saves first; cow 802 crosses from A before A has taken the ask.
             b.take_save_ask((2, 2));
@@ -276,7 +295,11 @@ fn an_entity_crossing_regions_during_a_save_round_is_saved_exactly_once() {
             cross(a, &mut b, FAR, &[802]);
             a.take_save_ask((2, 2));
             a.save_region_if_due();
-            assert_eq!(saved_copies(a, late), 1, "round 2: the cow that crossed before A's save");
+            assert_eq!(
+                saved_copies(a, late),
+                1,
+                "round 2: the cow that crossed before A's save"
+            );
             assert_eq!(saved_copies(a, early), 1, "round 2: the first cow");
         });
     });

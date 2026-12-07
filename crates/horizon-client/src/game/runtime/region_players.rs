@@ -47,12 +47,10 @@ impl Game<'_> {
     /// Kicks the player `uuid` in the region that holds them (a task that follows them); nothing when no other
     /// game holds them.
     pub(super) fn kick_away(&mut self, uuid: u128, reason: Tag) {
-        let away = self.lan.as_ref().is_some_and(|h| {
-            h.hub
-                .roster_others_list()
-                .iter()
-                .any(|e| e.uuid == uuid)
-        });
+        let away = self
+            .lan
+            .as_ref()
+            .is_some_and(|h| h.hub.roster_others_list().iter().any(|e| e.uuid == uuid));
         if !away {
             return;
         }

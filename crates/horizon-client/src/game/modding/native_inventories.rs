@@ -284,7 +284,10 @@ impl Game<'_> {
     fn finish_inventory_autosaves(&mut self, players: &[u128]) -> Result<(), Error> {
         let host = self.lan.as_ref().ok_or(Error::NoServer)?;
         // A player another region holds is live there: neither their file nor this game's guests are theirs.
-        if players.iter().any(|&uuid| host.hub.far_player(uuid).is_some()) {
+        if players
+            .iter()
+            .any(|&uuid| host.hub.far_player(uuid).is_some())
+        {
             return Err(Error::Elsewhere);
         }
         if players
@@ -406,7 +409,9 @@ impl Game<'_> {
         match side {
             Side::Live(i) => {
                 let host = self.lan.as_mut().expect("live");
-                host.hub.guests.update(i, |g| set_guest_slots(g, kind, slots));
+                host.hub
+                    .guests
+                    .update(i, |g| set_guest_slots(g, kind, slots));
                 Ok(())
             }
             Side::File(mut saved) => {

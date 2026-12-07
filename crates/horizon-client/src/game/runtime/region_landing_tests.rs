@@ -66,7 +66,10 @@ fn commands_and_quiet_lines_left_at_a_regions_tick_end_run_in_its_next_ticks_wit
             region_packet_step(a);
             assert!(a.lan.as_ref().unwrap().quiet.is_empty());
             assert_eq!(guest_conns(a), [12, 13]);
-            assert_eq!(a.lan.as_ref().unwrap().hub.guest(12).unwrap().position, place);
+            assert_eq!(
+                a.lan.as_ref().unwrap().hub.guest(12).unwrap().position,
+                place
+            );
         });
     });
 }
@@ -87,14 +90,13 @@ fn a_level_teleport_of_a_regions_player_hands_them_off_with_no_landing() {
                 .update_guest(12, |g| g.xp_level = 17)
                 .unwrap();
             let dim = a.dim;
-            a.level_teleports
-                .push(super::server_travel::LevelTeleport {
-                    conn: 12,
-                    dim: super::Dim::Nether,
-                    at: [40.5, 70.0, -8.5],
-                    rotation: Some([45.0, 5.0]),
-                    vehicle: None,
-                });
+            a.level_teleports.push(super::server_travel::LevelTeleport {
+                conn: 12,
+                dim: super::Dim::Nether,
+                at: [40.5, 70.0, -8.5],
+                rotation: Some([45.0, 5.0]),
+                vehicle: None,
+            });
             a.run_level_teleports();
             assert!(!wants_land(a));
             assert_eq!(a.dim, dim, "the region still holds its own level alone");
@@ -147,7 +149,11 @@ fn an_arrival_stuck_past_its_time_lands_in_its_region_with_no_landing() {
             a.send_mob_to_exit(101, horizon_core::position::BlockPos::new(8, 70, 8));
             assert_eq!(a.mobs.len(), others, "on its way");
             a.land_portal_arrivals();
-            assert_eq!(a.arrivals_waiting_here(), 1, "its exit search waits for ground");
+            assert_eq!(
+                a.arrivals_waiting_here(),
+                1,
+                "its exit search waits for ground"
+            );
             a.regions.crossing.arrivals_stuck = super::region_entities::ARRIVAL_STUCK_TICKS + 1;
             assert!(!wants_land(a), "the region does not come home for it");
             a.land_portal_arrivals();
@@ -159,7 +165,11 @@ fn an_arrival_stuck_past_its_time_lands_in_its_region_with_no_landing() {
                 .iter()
                 .find(|m| m.health == health)
                 .expect("the cow, with its health");
-            assert_eq!((cow.position.x, cow.position.z), (31.5, 8.5), "at the portal found");
+            assert_eq!(
+                (cow.position.x, cow.position.z),
+                (31.5, 8.5),
+                "at the portal found"
+            );
             assert_eq!(guest_conns(a), [12, 13]);
         });
     });
@@ -176,11 +186,13 @@ fn an_end_gateway_jump_out_of_a_regions_ground_hands_the_player_off_with_no_land
             a.build_registries();
             a.world.block_entities.insert(
                 (3, 64, 5),
-                crate::game::BlockEntity::EndGateway(horizon_client::chunk::block_entity::EndGateway {
-                    age: 0,
-                    exit_portal: Some([-4000, 64, 0]),
-                    exact_teleport: false,
-                }),
+                crate::game::BlockEntity::EndGateway(
+                    horizon_client::chunk::block_entity::EndGateway {
+                        age: 0,
+                        exit_portal: Some([-4000, 64, 0]),
+                        exact_teleport: false,
+                    },
+                ),
             );
             let dim = a.dim;
             a.start_gateway_trip(12, [3, 64, 5]);

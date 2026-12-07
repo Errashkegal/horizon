@@ -48,9 +48,7 @@ impl Game<'_> {
             at += 1;
             match entry {
                 SpawnerEntry::Builtin(
-                    SpawnerKind::WanderingTrader
-                    | SpawnerKind::Patrol
-                    | SpawnerKind::Cat,
+                    SpawnerKind::WanderingTrader | SpawnerKind::Patrol | SpawnerKind::Cat,
                 ) if region => {}
                 SpawnerEntry::Builtin(SpawnerKind::WanderingTrader) => self.tick_wandering_trader(),
                 SpawnerEntry::Builtin(SpawnerKind::Patrol) => self.tick_patrol_spawner(),

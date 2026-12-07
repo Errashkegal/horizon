@@ -111,13 +111,9 @@ impl Game<'_> {
         } else {
             saves.asked > 0 && saves.flush == saves.asked
         };
-        let written = self.save_entities(false).and_then(|()| {
-            if flush {
-                self.save.flush()
-            } else {
-                Ok(())
-            }
-        });
+        let written = self
+            .save_entities(false)
+            .and_then(|()| if flush { self.save.flush() } else { Ok(()) });
         if let Err(e) = written {
             log::warn!(
                 "regions: the entities {} took in during a save were not written: {e}",
@@ -145,12 +141,18 @@ impl Game<'_> {
             for conn in conns {
                 h.hub.kick(
                     conn,
-                    horizon_protocol::text::translatable("multiplayer.disconnect.server_shutdown", &[]),
+                    horizon_protocol::text::translatable(
+                        "multiplayer.disconnect.server_shutdown",
+                        &[],
+                    ),
                 );
             }
         }
         if let Err(e) = self.save_level_pass(true, true) {
-            log::error!("a region of {} did not save at the stop: {e}", self.dim.id());
+            log::error!(
+                "a region of {} did not save at the stop: {e}",
+                self.dim.id()
+            );
         }
         self.save_region_level_data();
     }

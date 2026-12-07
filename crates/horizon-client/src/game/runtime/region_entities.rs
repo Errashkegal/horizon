@@ -22,10 +22,10 @@
 use super::region_map::RegionId;
 use super::regions::Route;
 use super::{Dim, Game, Mob};
+use horizon_client::fast_hash::{FxHashMap, FxHashSet};
 use horizon_client::join_seq::{JoinList, Joined, ResidentList};
 use horizon_client::mobs::Who;
 use horizon_client::mobs::leash::{Holder, Pending};
-use horizon_client::fast_hash::{FxHashMap, FxHashSet};
 use std::cell::RefCell;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -237,13 +237,15 @@ fn take_from<T: Joined, const DIRECT: bool>(
 ) -> Vec<(usize, T)> {
     let mut places = Vec::new();
     let taken: Vec<T> = list
-        .extract_if(|item| match at(item).and_then(|(x, z)| route.of_block(x, z)) {
-            Some(r) => {
-                places.push(r);
-                true
-            }
-            None => false,
-        })
+        .extract_if(
+            |item| match at(item).and_then(|(x, z)| route.of_block(x, z)) {
+                Some(r) => {
+                    places.push(r);
+                    true
+                }
+                None => false,
+            },
+        )
         .collect();
     places.into_iter().zip(taken).collect()
 }
@@ -255,13 +257,15 @@ fn take_resident<T: Joined>(
 ) -> Vec<(usize, T)> {
     let mut places = Vec::new();
     let taken: Vec<T> = list
-        .extract_if(|item| match at(item).and_then(|(x, z)| route.of_block(x, z)) {
-            Some(r) => {
-                places.push(r);
-                true
-            }
-            None => false,
-        })
+        .extract_if(
+            |item| match at(item).and_then(|(x, z)| route.of_block(x, z)) {
+                Some(r) => {
+                    places.push(r);
+                    true
+                }
+                None => false,
+            },
+        )
         .collect();
     places.into_iter().zip(taken).collect()
 }
@@ -967,7 +971,10 @@ impl Game<'_> {
 
     /// The UUID of the player who threw pearl `p` when another region's game holds them and the pearl has no
     /// connection to go by (it joined this game from a chunk or a file, with its thrower elsewhere).
-    pub(super) fn far_pearl_owner_by_uuid(&self, p: &horizon_client::projectiles::Projectile) -> Option<u128> {
+    pub(super) fn far_pearl_owner_by_uuid(
+        &self,
+        p: &horizon_client::projectiles::Projectile,
+    ) -> Option<u128> {
         let owner = p.owner_uuid?;
         self.lan
             .as_ref()?

@@ -51,7 +51,11 @@ impl Game<'_> {
         if !matches!(verb, "player-export" | "player-release") {
             return false;
         }
-        let Some(uuid) = args.split_whitespace().next().and_then(arrivals::parse_uuid) else {
+        let Some(uuid) = args
+            .split_whitespace()
+            .next()
+            .and_then(arrivals::parse_uuid)
+        else {
             return false;
         };
         if !self.away_player(uuid) {
