@@ -674,10 +674,12 @@ mod tests {
     /// the second kick, as when both happen on the server's thread.
     #[test]
     fn a_regions_anticheat_counts_the_servers_kicks() {
-        let mut server = Anticheat::new(Config {
+        let mut config = Config {
             strikes: String::new(),
             ..Config::default()
-        });
+        };
+        config.ground.ban_after = 2;
+        let mut server = Anticheat::new(config);
         let mut region = server.for_region();
         assert_eq!(server.strike(7, Check::Ground), (1, false));
         assert_eq!(region.strike(7, Check::Ground), (2, true));
