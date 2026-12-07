@@ -384,7 +384,7 @@ fn a_stack_is_taken_from_one_player_and_given_to_another_and_a_far_player_is_els
     }
     with_guests(|game| {
         let diamonds = stack(game, r#"{id:"minecraft:diamond",count:5}"#);
-        let [a, b] = [12u32, 13].map(|conn| u128::from(conn));
+        let [a, b] = [12u32, 13].map(u128::from);
         game.lan
             .as_mut()
             .unwrap()

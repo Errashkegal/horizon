@@ -3942,7 +3942,7 @@ pub(super) mod tests {
             );
             assert_eq!(cut.count, 2);
             let shared = Arc::new(SetShared::default());
-            let spares = Arc::new(Spares::default());
+            let spares = Arc::<Spares>::default();
             let mut area = cut.area_of(0);
             area.extend(cut.area_of(1));
             for (&section, &kind) in &area {
