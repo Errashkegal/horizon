@@ -940,9 +940,8 @@ reproducible by anyone, and show the same gameplay on both sides.
   order every second round. `--behaviour roam` walks the bots on foot in survival; a dead bot respawns
   (`--no-respawn` of `horizon-bots` keeps one dead). `tools/regions_world_check.py` is the scripted real-world check
   (dead players, teleports typed by players, a long run, a save and a restart).
-- **Published four-way results.** The comparison against vanilla, Paper and Fabric + Lithium is
-  [performance/server-vs-vanilla.md](performance/server-vs-vanilla.md); the newer Horizon-versus-Pumpkin run is in
-  [performance/server-vs-pumpkin.md](performance/server-vs-pumpkin.md). `tools/server_bench.py` reruns both.
+- **Published results.** The comparison against vanilla, Paper, Fabric + Lithium and Pumpkin is
+  [performance/server-benchmarks.md](performance/server-benchmarks.md). `tools/server_bench.py` reruns it.
 - **First run (MR 5,** on a busy shared Mac mini, so the numbers are noisy). With 1 bot Horizon ticks in
   3.5 ms against vanilla's 11.2 ms and uses 1.6 GB against 3.6 GB. At 10 and 25 `mixed` bots Horizon falls
   to about 10 TPS where vanilla keeps 20, and at 50 both land at about 15 TPS. The work isn't equal yet:
