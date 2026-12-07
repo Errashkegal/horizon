@@ -96,6 +96,9 @@ pub(super) struct Trip {
     /// The teleport cause the producer names (`end_portal`, `nether_portal`, `end_gateway`), or
     /// none for a respawn, a command teleport and the credits, which are not these.
     cause: Option<&'static str>,
+    /// A spectator taken along by the entity it watched (`Entity.teleportSpectators`):
+    /// it lands where that traveller lands.
+    with: Option<spectators::With>,
 }
 
 /// A vehicle a player rides: an animal, a boat or a minecart. It travels
@@ -308,6 +311,7 @@ impl Game<'_> {
             left: None,
             origin: self.guest_position_or(conn, [target.x, target.y, target.z]),
             cause: None,
+            with: None,
         });
     }
     /// A command hold follows the player where a mod sent them (`native_player_teleport` may
@@ -724,9 +728,11 @@ impl Game<'_> {
                 let Some(host) = self.lan.as_mut() else {
                     return;
                 };
+                // The new `ServerPlayer` keeps no item cooldown (`restoreFrom` copies none).
                 if let Some(play) = host.play.get_mut(&conn) {
                     play.respawn_requested = false;
                     play.won_game = false;
+                    play.forget_item_cooldowns();
                 }
                 // PlayerList.respawn(keepAllPlayerData = true), CHANGED_DIMENSION:
                 // PlayerEvent.Clone with `wasDeath` false.
@@ -753,13 +759,10 @@ impl Game<'_> {
         } else {
             Vec3::new(first_good[0], first_good[1], first_good[2])
         };
-        let (end_portal, gateway) = horizon_client::end_gateway::end_portals_inside(
-            from,
-            at,
-            WIDTH,
-            HEIGHT,
-            |p| self.block_name([p.x, p.y, p.z]),
-        );
+        let (end_portal, gateway) =
+            horizon_client::end_gateway::end_portals_inside(from, at, WIDTH, HEIGHT, |p| {
+                self.block_name([p.x, p.y, p.z])
+            });
         let gateway = gateway.map(|p| [p.x, p.y, p.z]);
         if end_portal && !riding {
             // EndPortalBlock.entityInside: the first exit from the End shows the credits.
@@ -1006,6 +1009,7 @@ impl Game<'_> {
         let g = &host.hub.guests[i];
         let from = Vec3::new(g.position[0], g.position[1], g.position[2]);
         let yaw = g.yaw;
+        let entity_id = g.entity_id;
         // The vehicle the player rides travels with it: the player is its
         // passenger, and the vehicle is recreated in the other dimension,
         // where they ride it again (`Entity.teleportCrossDimension`). It
@@ -1105,9 +1109,34 @@ impl Game<'_> {
             } else {
                 Some("nether_portal")
             },
+            with: None,
         });
         if let Err(e) = self.enter_level(source) {
             log::error!("could not reopen {}: {e}", source.id());
+            return;
+        }
+        // ServerPlayer.teleport: the spectators watching through the player, or through the
+        // vehicle it carries along or that vehicle's passengers, go through the same portal
+        // and land where it lands. The credits are no teleport (`PlayerList.respawn` makes a
+        // new player).
+        if !credits_respawn {
+            let along = Along {
+                to: target,
+                at: Some(at),
+                rotation: None,
+                portal: Some(spectators::Portal {
+                    leader: spectators::With::Player(conn),
+                    end,
+                    plan,
+                }),
+            };
+            self.teleport_spectators(entity_id, &along);
+            // The vehicle and every passenger it carries along (`arrive_vehicle` moves the
+            // whole tree), each with its own spectators.
+            if let Some(vehicle) = vehicle {
+                let tree = self.passenger_tree(vehicle);
+                self.teleport_spectators_of(&tree, &along);
+            }
         }
     }
 
@@ -1134,6 +1163,7 @@ impl Game<'_> {
             left: None,
             origin: self.guest_position_or(conn, [x as f64 + 0.5, y as f64, z as f64 + 0.5]),
             cause: None,
+            with: None,
         });
     }
 
@@ -1208,6 +1238,7 @@ impl Game<'_> {
             left: None,
             origin: self.guest_position_or(conn, [x as f64 + 0.5, y as f64, z as f64 + 0.5]),
             cause: None,
+            with: None,
         });
     }
 
@@ -1314,6 +1345,7 @@ impl Game<'_> {
             left: None,
             origin,
             cause: Some("end_gateway"),
+            with: None,
         });
     }
 
@@ -1368,6 +1400,7 @@ impl Game<'_> {
                 left: None,
                 origin: note.origin,
                 cause: Some("end_gateway"),
+                with: None,
             });
         }
     }
@@ -1405,6 +1438,7 @@ impl Game<'_> {
                     .gateway
                     .and_then(GatewayJob::source_chunk)
                     .is_some_and(|c| !self.world.chunks.contains_key(&c))
+                || self.spectator_waits(trip)
             {
                 k += 1;
                 continue;
@@ -1421,7 +1455,15 @@ impl Game<'_> {
                 return;
             };
             let yaw = host.hub.guests[i].yaw;
-            let (position, yaw) = if let Some(config) = trip.respawn {
+            let (position, yaw) = if let Some(with) = trip.with {
+                let (at, yaw, pitch) = self.spectator_landing(with, trip.target, yaw);
+                if let Some(pitch) = pitch
+                    && let Some(host) = self.lan.as_mut()
+                {
+                    host.hub.guests.update(i, |guest| guest.pitch = pitch);
+                }
+                (at, yaw)
+            } else if let Some(config) = trip.respawn {
                 let (conn, consume) = (trip.conn, trip.consume);
                 let found = self.as_guest(conn, |g| g.resolve_server_respawn(config, consume));
                 match found {
@@ -1582,7 +1624,8 @@ impl Game<'_> {
             let Some(host) = self.lan.as_mut() else {
                 return;
             };
-            if !trip.hold {
+            // A spectator taken along used no portal itself.
+            if !trip.hold && trip.with.is_none() {
                 host.play.entry(trip.conn).or_default().portal.cooldown = 10;
             }
             let (uuid, name) = {
@@ -1853,9 +1896,27 @@ impl Game<'_> {
                 left: Some(source),
                 origin,
                 cause: None,
+                with: None,
             });
             if let Err(e) = self.enter_level(source) {
                 log::error!("could not reopen {}: {e}", source.id());
+                continue;
+            }
+            // ServerPlayer.teleport: the spectators watching through the player come along, to
+            // the same point with the rotation the command sets.
+            let own = self
+                .lan
+                .as_ref()
+                .and_then(|host| host.hub.guests.iter().find(|g| g.conn == t.conn))
+                .map(|g| g.entity_id);
+            if let Some(own) = own {
+                let along = Along {
+                    to: t.dim,
+                    at: Some(t.at),
+                    rotation: t.rotation,
+                    portal: None,
+                };
+                self.teleport_spectators(own, &along);
             }
         }
     }
@@ -2628,12 +2689,17 @@ pub(super) mod credits_respawn_tests {
         let play = host.play.entry(2).or_default();
         play.won_game = true;
         play.respawn_requested = true;
+        play.cooldowns.add("minecraft:ender_pearl".into(), 20);
         assert!(host.hub.guests[0].client_loaded());
 
         game.lan = Some(host);
         game.handle_server_portal(2);
         let host = game.lan.take().unwrap();
         assert!(!host.play[&2].won_game, "the credits are over");
+        assert!(
+            host.play[&2].cooldowns.is_empty(),
+            "PlayerList.respawn's new player keeps no item cooldown"
+        );
         let guest = &host.hub.guests[0];
         assert_eq!(guest.load_timeout, 60);
         assert!(guest.loading);
@@ -2827,6 +2893,14 @@ pub(super) mod credits_respawn_tests {
         std::fs::remove_dir_all(scratch).unwrap();
     }
 }
+
+#[path = "server_travel/spectators.rs"]
+mod spectators;
+pub(super) use spectators::{Along, CameraTravel};
+
+#[cfg(test)]
+#[path = "server_travel/spectator_tests.rs"]
+mod spectator_tests;
 
 #[cfg(test)]
 #[path = "server_travel/hold_tests.rs"]

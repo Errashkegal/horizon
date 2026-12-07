@@ -269,7 +269,7 @@ def check(args):
         names = [f'Bot{i}' for i in range(args.bots)]
         watch = minutes * 60
         crowd, crowd_lines = start_bots(args, port, 'Bot', args.bots, 'roam', watch + 900, out / 'crowd.json',
-                                        ['--chat-every', 1200])
+                                        ['--say-every', 1200])
         started = time.time()
         try:
             report['load_seconds'] = sb.wait_ready(crowd_lines, args.bots, args.ready_timeout, crowd)

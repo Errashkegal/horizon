@@ -338,7 +338,8 @@ impl Game<'_> {
             _ => None,
         };
         let mut replacement = None;
-        if !renderer.suspended && mod_api::__private::listened(mod_api::HookId::ClosingSaveScreenDraw)
+        if !renderer.suspended
+            && mod_api::__private::listened(mod_api::HookId::ClosingSaveScreenDraw)
         {
             let operation = if !save.close {
                 ClosingSaveOperation::ExplicitSave
@@ -371,7 +372,10 @@ impl Game<'_> {
                 progress.unwrap_or(0.0),
             );
         }
-        self.renderer.as_mut().unwrap().render(&loading_frame(&hud))?;
+        self.renderer
+            .as_mut()
+            .unwrap()
+            .render(&loading_frame(&hud))?;
         Ok(())
     }
 

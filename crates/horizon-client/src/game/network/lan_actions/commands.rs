@@ -58,19 +58,13 @@ impl Game<'_> {
         // The chat filter's mute commands (game/interface/chat_filter.rs), on servers that filter.
         if crate::game::chat_filter::MUTE_COMMANDS.contains(&words[0]) && host.hub.chat_filter_on()
         {
-            if let Some(mut host) = self.lan.take() {
-                self.guest_mute_command(&mut host, conn, &words);
-                self.lan = Some(host);
-            }
+            self.with_lan_lifted(|game, host| game.guest_mute_command(host, conn, &words));
             return;
         }
         // Horizon's `/tempban` (game/administration/tempban.rs), on dedicated servers.
         if crate::game::tempban::TEMPBAN_COMMANDS.contains(&words[0]) && self.server_lists.is_some()
         {
-            if let Some(mut host) = self.lan.take() {
-                self.guest_tempban_command(&mut host, conn, &words);
-                self.lan = Some(host);
-            }
+            self.with_lan_lifted(|game, host| game.guest_tempban_command(host, conn, &words));
             return;
         }
         // A native mod's command, for every player its level allows,
@@ -163,25 +157,27 @@ impl Game<'_> {
         c: GuestCommand,
     ) -> Option<(bool, Vec<horizon_client::text::Text>)> {
         let swap = self.enter_guest(c.conn)?;
-        self.chat_capture = Some(Vec::new());
-        self.regions.routed_away = false;
-        let level = std::mem::replace(&mut self.ui.registries.permission, c.permission);
-        self.regions.deferrable =
-            !c.quiet && crate::game::region_tasks::is_teleport_command(&c.command);
-        let mut ok = if self.perform_native_command(c.conn, c.permission, &c.command) {
-            true
-        } else if c.quiet {
-            self.run_command_quietly(&c.command)
-        } else {
-            self.run_command(&c.command)
-        };
-        self.ui.registries.permission = level;
-        self.regions.deferrable = false;
-        let mut lines = self.chat_capture.take().unwrap_or_default();
-        // What the command sent to other regions (region_scatter.rs): their answers come in a tick or two.
-        let scattered = self.take_scattered();
-        let routed = std::mem::take(&mut self.regions.routed_away);
-        self.leave_guest(swap);
+        let (mut ok, mut lines, scattered, routed) = self.in_entered_turn(swap, |game| {
+            game.chat_capture = Some(Vec::new());
+            game.regions.routed_away = false;
+            let level = std::mem::replace(&mut game.ui.registries.permission, c.permission);
+            game.regions.deferrable =
+                !c.quiet && crate::game::region_tasks::is_teleport_command(&c.command);
+            let ok = if game.perform_native_command(c.conn, c.permission, &c.command) {
+                true
+            } else if c.quiet {
+                game.run_command_quietly(&c.command)
+            } else {
+                game.run_command(&c.command)
+            };
+            game.ui.registries.permission = level;
+            game.regions.deferrable = false;
+            let lines = game.chat_capture.take().unwrap_or_default();
+            // What the command sent to other regions (region_scatter.rs): their answers come in a tick or two.
+            let scattered = game.take_scattered();
+            let routed = std::mem::take(&mut game.regions.routed_away);
+            (ok, lines, scattered, routed)
+        });
         // The command asked another region something: it is held, and run again from the start once the answer
         // is in. What its failed run said is not told.
         if std::mem::take(&mut self.regions.command_deferred) {
@@ -382,7 +378,16 @@ impl Game<'_> {
         // Commands.sendCommands prunes the tree a player's client completes from; the answer the
         // server sends follows the same test, so a child literal of a path the sender may not run
         // is not offered either (Bukkit hides it; brigadier alone lists every child).
-        let ((start, end), mut suggestions) = self.guest_command_suggestions(conn, &d, command);
+        let (range, mut suggestions) = self.guest_command_suggestions(conn, &d, command);
+        // An empty Brigadier result has no replacement range. Mods adding the first
+        // completion still need the range of the token being typed.
+        let (start, end) = if suggestions.is_empty() {
+            let parse = d.parse(command, &self.ui.registries);
+            let (_, start, _) = parse.context.suggestion_context(command.len());
+            (start.min(command.len()), command.len())
+        } else {
+            range
+        };
         self.native_tab_complete(
             player_uuid,
             &player_name,
@@ -390,6 +395,10 @@ impl Game<'_> {
             [start, end],
             &mut suggestions,
         );
+        // The packet carries one range: a mod's suggestion for a narrower range (the last word of a
+        // greedy argument) is widened to it as brigadier's Suggestions.create does, or the client
+        // replaced the words in front of it.
+        let (start, end) = merge_suggestion_ranges(command, (start, end), &mut suggestions);
         let reg = self.suggestion_registries();
         reg.permission = level;
         reg.sender = own_sender;
@@ -404,8 +413,13 @@ impl Game<'_> {
         let utf16 = |byte: usize| command[..byte.min(command.len())].encode_utf16().count() as i32;
         let mut w = horizon_protocol::buf::Writer::new();
         w.varint(id);
-        w.varint(utf16(start) + skip as i32);
-        w.varint(utf16(end) - utf16(start));
+        let (start, length) = if suggestions.is_empty() {
+            (0, 0)
+        } else {
+            (utf16(start) + skip as i32, utf16(end) - utf16(start))
+        };
+        w.varint(start);
+        w.varint(length);
         w.varint(suggestions.len() as i32);
         for s in &suggestions {
             w.string(&s.text);
@@ -424,5 +438,69 @@ impl Game<'_> {
                 w.data,
             ),
         );
+    }
+}
+
+/// Brigadier's `Suggestions.create`: one range for all suggestions (the smallest start, the largest
+/// end); each suggestion's text is widened with the typed text between that range and its own.
+fn merge_suggestion_ranges(
+    command: &str,
+    range: (usize, usize),
+    suggestions: &mut [horizon_client_core::suggestion::Suggestion],
+) -> (usize, usize) {
+    let clamp = |i: usize| i.min(command.len());
+    let start = suggestions
+        .iter()
+        .map(|s| clamp(s.range.0))
+        .min()
+        .unwrap_or(range.0);
+    let end = suggestions
+        .iter()
+        .map(|s| clamp(s.range.1))
+        .max()
+        .unwrap_or(range.1);
+    for s in suggestions.iter_mut() {
+        let (s0, s1) = (clamp(s.range.0), clamp(s.range.1));
+        if (s0, s1) != (start, end) && command.is_char_boundary(s0) && command.is_char_boundary(s1)
+        {
+            s.text = format!("{}{}{}", &command[start..s0], s.text, &command[s1..end]);
+            s.range = (start, end);
+        }
+    }
+    (start, end)
+}
+
+#[cfg(test)]
+mod merge_tests {
+    use super::merge_suggestion_ranges;
+    use horizon_client_core::suggestion::Suggestion;
+
+    fn sug(range: (usize, usize), text: &str) -> Suggestion {
+        Suggestion {
+            range,
+            text: text.into(),
+            tooltip: None,
+            int_value: None,
+        }
+    }
+
+    #[test]
+    fn a_last_word_suggestion_keeps_the_words_in_front_of_it() {
+        // `mod kit give ` with the greedy argument starting at 8 ("give"); the mod answers for the last word only.
+        let command = "mod kit give ";
+        let mut list = vec![sug((13, 13), "ranger")];
+        let range = merge_suggestion_ranges(command, (8, 13), &mut list);
+        assert_eq!(range, (13, 13));
+        assert_eq!(list[0].apply(command), "mod kit give ranger");
+    }
+
+    #[test]
+    fn mixed_ranges_widen_to_one() {
+        let command = "mod kit give ra";
+        let mut list = vec![sug((8, 15), "give"), sug((13, 15), "ranger")];
+        let range = merge_suggestion_ranges(command, (8, 15), &mut list);
+        assert_eq!(range, (8, 15));
+        assert_eq!(list[1].text, "give ranger");
+        assert_eq!(list[1].apply(command), "mod kit give ranger");
     }
 }

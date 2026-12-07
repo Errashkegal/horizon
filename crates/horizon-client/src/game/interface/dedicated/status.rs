@@ -42,6 +42,30 @@ impl ServerState {
 }
 
 impl Game<'_> {
+    /// A `console` control request (`horizon-server cmd`): the line runs as the server console, whose feedback is
+    /// logged as system chat; the reply carries the text alone. It runs through `console_line`, so the console takes
+    /// success feedback as in vanilla (`CommandSource.acceptsSuccess` is true for the server console). Run bare, it
+    /// fell back to the `send_command_feedback` game rule: with that rule off the request answered failures only.
+    /// A line that also ran in other regions has its reply held for them (`hold_console_scatter`): None.
+    pub(super) fn control_console(
+        &mut self,
+        state: &mut ServerState,
+        line: &str,
+        reply: &std::sync::mpsc::Sender<String>,
+    ) -> Option<Value> {
+        let output: Vec<String> = capture_log(|| self.console_line(state, line))
+            .into_iter()
+            .map(|l| {
+                l.strip_prefix("System chat: ")
+                    .map_or(l.clone(), str::to_owned)
+            })
+            .collect();
+        if self.hold_console_scatter(output.clone(), Some(reply.clone())) {
+            return None;
+        }
+        Some(json!({ "output": output }))
+    }
+
     /// Answers the requests waiting on the control endpoint.
     pub(super) fn poll_server_control(&mut self, state: &mut ServerState) {
         while let Some(request) = self.control.as_ref().and_then(|c| c.try_recv()) {
@@ -70,19 +94,11 @@ impl Game<'_> {
                     self.player_request(verb, rest)
                 }
                 Some(("console", line)) => {
-                    // Command feedback is logged as system chat; the reply carries the text alone.
-                    let output: Vec<String> = capture_log(|| self.console_command(state, line))
-                        .into_iter()
-                        .map(|l| {
-                            l.strip_prefix("System chat: ")
-                                .map_or(l.clone(), str::to_owned)
-                        })
-                        .collect();
                     // Also run in other regions: the reply waits for them.
-                    if self.hold_console_scatter(output.clone(), Some(request.reply.clone())) {
-                        continue;
+                    match self.control_console(state, line, &request.reply) {
+                        Some(reply) => reply,
+                        None => continue,
                     }
-                    json!({ "output": output })
                 }
                 // An RCON command: run as the console, with the `Rcon` source, whose feedback the
                 // operators are told of when `broadcast-rcon-to-ops` is on.
@@ -236,6 +252,85 @@ fn player_status(
 mod tests {
     use super::{player_status, server_mods};
     use serde_json::json;
+
+    /// A server state with nothing in it, for a control request: lists in a folder of its own, no console input.
+    fn bare_state() -> super::super::ServerState {
+        use super::super::{BanList, IpBanList, Lists, OpList, SLOW_TICK_MS, WhiteList};
+        use std::sync::{Arc, Mutex, mpsc};
+        let dir =
+            std::env::temp_dir().join(format!("horizon-control-console-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let lists = Lists {
+            ops: OpList::new(dir.join("ops.json")),
+            white: WhiteList::new(dir.join("whitelist.json")),
+            bans: BanList::new(dir.join("banned-players.json")),
+            ip_bans: IpBanList::new(dir.join("banned-ips.json")),
+            use_whitelist: false,
+            enforce_whitelist: false,
+            op_level: 4,
+            player_idle_timeout: 0,
+            stop: false,
+            autosave: true,
+            whitelist_bypass: Vec::new(),
+        };
+        super::super::ServerState {
+            lists: Arc::new(Mutex::new(lists)),
+            console: mpsc::channel().1,
+            empty_ticks: 0,
+            empty_since: None,
+            given_back: 0,
+            released_at: std::time::Instant::now(),
+            pause_when_empty_seconds: 0,
+            ticks: Default::default(),
+            paused: false,
+            broadcast_console: false,
+            broadcast_rcon: false,
+            op_level: 4,
+            report: None,
+            memory_due: None,
+            perf: horizon_client::server_perf::ServerPerf::new(0.0, SLOW_TICK_MS),
+            perf_epoch: std::time::Instant::now(),
+            horizon: horizon_client::server_perf::horizon_options(0, 0, false),
+            view: (2, 2),
+            max_players: 20,
+            compression: 256,
+            game_mode: 0,
+            force_game_mode: false,
+        }
+    }
+
+    /// `horizon-server cmd` on a server whose `send_command_feedback` rule is off: the server console takes success
+    /// feedback whatever the rule says (vanilla's console `acceptsSuccess` is always true), so a command that works
+    /// answers, and one that fails still does.
+    #[test]
+    #[ignore = "daily"]
+    fn a_control_console_request_gets_success_feedback_with_the_rule_off() {
+        crate::game::native_guest_turn_tests::with_guests(|game| {
+            use horizon_client::gamerules::vanilla::SEND_COMMAND_FEEDBACK;
+            assert!(game.native_run_command("gamerule send_command_feedback false"));
+            assert!(
+                !game.ui.rules.bool_at(SEND_COMMAND_FEEDBACK),
+                "the rule is off"
+            );
+            let mut state = bare_state();
+            let (tx, _rx) = std::sync::mpsc::channel();
+            let reply = game
+                .control_console(&mut state, "time query gametime", &tx)
+                .unwrap();
+            let text = reply["output"].to_string();
+            assert!(
+                text.contains("The game time is"),
+                "a success answers: {reply}"
+            );
+            let reply = game
+                .control_console(&mut state, "gamerule nosuchrule", &tx)
+                .unwrap();
+            assert!(
+                !reply["output"].as_array().unwrap().is_empty(),
+                "a failure answers: {reply}"
+            );
+        });
+    }
 
     #[test]
     fn server_mods_uses_canonical_inventory_order() {
