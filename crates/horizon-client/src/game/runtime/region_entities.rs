@@ -965,6 +965,19 @@ impl Game<'_> {
             .map(|e| e.uuid)
     }
 
+    /// The UUID of the player who threw pearl `p` when another region's game holds them and the pearl has no
+    /// connection to go by (it joined this game from a chunk or a file, with its thrower elsewhere).
+    pub(super) fn far_pearl_owner_by_uuid(&self, p: &horizon_client::projectiles::Projectile) -> Option<u128> {
+        let owner = p.owner_uuid?;
+        self.lan
+            .as_ref()?
+            .hub
+            .roster_others_list()
+            .into_iter()
+            .find(|e| horizon_client::lan::playerdata::uuid_ints(e.uuid) == owner)
+            .map(|e| e.uuid)
+    }
+
     /// `ThrownEnderpearl.onHit` for a thrower another game holds: their game takes them to `to` in this level.
     pub(super) fn send_far_pearl(&mut self, uuid: u128, to: horizon_core::geometry::Vec3) {
         let dim = self.dim;

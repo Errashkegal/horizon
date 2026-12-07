@@ -257,6 +257,7 @@ impl LanHost {
         self.broken.append(&mut r.broken);
         self.commands.append(&mut r.commands);
         self.quiet.extend(r.quiet.drain(..));
+        self.ender_pearls.append(&mut r.ender_pearls);
     }
 
     /// Region host `r`'s players back, with what their region's tick left for the server's host.
@@ -275,6 +276,7 @@ impl LanHost {
         self.broken.append(&mut r.broken);
         self.commands.append(&mut r.commands);
         self.quiet.extend(r.quiet.drain(..));
+        self.ender_pearls.append(&mut r.ender_pearls);
     }
 }
 
@@ -2653,6 +2655,10 @@ impl Game<'_> {
                     self.take_ender_pearls(&mut guest);
                     self.take_parent_vehicle(&mut guest);
                     self.save_guest(&mut guest);
+                    // What other games hold of their pearls goes into the file just written.
+                    if guest.placed && guest.participates_in_player_simulation() {
+                        self.ask_other_games_for_pearls(guest.uuid);
+                    }
                     drop(logout);
                     let host = self.lan.as_mut()?;
                     host.play.remove(&guest.conn);

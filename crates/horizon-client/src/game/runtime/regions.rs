@@ -2584,6 +2584,8 @@ impl Game<'_> {
         let original_item_moves = self.tick_items();
         self.hoppers_catch_items(&original_item_moves);
         self.touch_arrows();
+        // The players' ender pearls whose chunks have loaded here, after the chunks' own entities.
+        self.land_waiting_ender_pearls();
         self.tick_mobs()?;
         self.recheck_golem_openers();
         self.run_ordered_ticks(horizon_client::join_seq::JoinSeq::MAX, false)?;
