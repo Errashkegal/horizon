@@ -305,7 +305,7 @@ fn duplicate_handler_ids_and_the_reserved_default_id_are_refused() {
 }
 
 #[test]
-fn a_configured_handler_answers_and_an_unknown_one_selects_the_default() {
+fn a_configured_handler_answers_and_an_unknown_one_answers_nothing() {
     let calls = Arc::new(AtomicU32::new(0));
     let mut configured = PermissionService::new();
     configured
@@ -338,7 +338,7 @@ fn a_configured_handler_answers_and_an_unknown_one_selects_the_default() {
     unknown.finish_gathering(Some("missing"));
     assert_eq!(
         unknown.query_bool(&boolean("a.flag"), None, CAROL),
-        Ok(true)
+        Err(PermissionError::NotInitialized)
     );
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 }
