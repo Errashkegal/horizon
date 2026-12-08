@@ -78,7 +78,10 @@ fn the_world_owner_has_a_level_and_an_offline_world_op_is_granted_by_it() {
         let levels = game.permission_query_state.level_source(|_| None);
         game.permission_service.set_level_source(levels);
         game.permission_service
-            .register_node(node.clone(), NodeDefault::Level(PermissionLevel::Gamemasters))
+            .register_node(
+                node.clone(),
+                NodeDefault::Level(PermissionLevel::Gamemasters),
+            )
             .unwrap();
         game.permission_service.finish_gathering();
         game.lan.as_mut().unwrap().hub.ops.insert(0xb0b, 3);
