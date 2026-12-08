@@ -9,13 +9,13 @@
 //! server thread's), never on a client's.
 #[path = "native_server/argument_kinds.rs"]
 mod argument_kinds;
+#[path = "native_server/command_reply.rs"]
+mod command_reply;
 #[path = "native_server/permission_gate.rs"]
 mod permission_gate;
 #[cfg(test)]
 #[path = "native_server/permission_gate_tests.rs"]
 mod permission_gate_tests;
-#[path = "native_server/command_reply.rs"]
-mod command_reply;
 #[path = "native_server/registered_commands.rs"]
 mod registered_commands;
 #[cfg(test)]
