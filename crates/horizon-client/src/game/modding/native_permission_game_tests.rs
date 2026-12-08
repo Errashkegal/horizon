@@ -13,10 +13,12 @@ fn set_level(game: &mut super::Game<'_>, conn: u32, level: u8) {
         .unwrap();
 }
 
-/// A dedicated server's operator list, in a scratch folder, naming `uuid` at `level`.
-fn ops_listing(uuid: u128, level: i32) -> Arc<Mutex<crate::game::dedicated::Lists>> {
-    let dir = std::env::temp_dir().join(format!("horizon-operator-level-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+/// A dedicated server's operator list, in the scratch folder `dir`, naming `uuid` at `level`.
+fn ops_listing(
+    dir: &std::path::Path,
+    uuid: u128,
+    level: i32,
+) -> Arc<Mutex<crate::game::dedicated::Lists>> {
     let mut ops = OpList::new(dir.join("ops.json"));
     ops.add(OpEntry {
         user: NameAndId {
@@ -51,9 +53,48 @@ fn operator_level_reads_online_players_live_and_offline_ones_from_the_operator_l
         game.lan.as_mut().unwrap().hub.ops.insert(0xb0b, 3);
         assert_eq!(game.operator_level(0xb0b), Some(3));
         // ...and a dedicated server's ops.json.
-        game.server_lists = Some(ops_listing(0xd0d, 4));
+        let scratch = tempfile::tempdir().unwrap();
+        game.server_lists = Some(ops_listing(scratch.path(), 0xd0d, 4));
         assert_eq!(game.operator_level(0xd0d), Some(4));
         // A UUID no list names is level 0.
         assert_eq!(game.operator_level(0xca401), Some(0));
+    });
+}
+
+#[test]
+#[ignore = "daily"]
+fn the_world_owner_has_a_level_and_an_offline_world_op_is_granted_by_it() {
+    use mod_api::{NodeDefault, PermissionLevel, PermissionNode, PermissionValueType};
+    with_guests(|game| {
+        let owner = 0x0dd_u128;
+        game.level.player_uuid = Some(horizon_client::lan::playerdata::uuid_ints(owner));
+        game.set_allow_commands(true);
+        assert_eq!(game.operator_level(owner), Some(4));
+        game.set_allow_commands(false);
+        assert_eq!(game.operator_level(owner), Some(0));
+
+        // The built-in handler answers an offline LAN op at level 3 a level-2 node.
+        let node = PermissionNode::new("a.staff", PermissionValueType::Boolean);
+        let levels = game.permission_query_state.level_source(|_| None);
+        game.permission_service.set_level_source(levels);
+        game.permission_service
+            .register_node(node.clone(), NodeDefault::Level(PermissionLevel::Gamemasters))
+            .unwrap();
+        game.permission_service.finish_gathering();
+        game.lan.as_mut().unwrap().hub.ops.insert(0xb0b, 3);
+        assert_eq!(
+            game.permission_query(&node, 0xb0b, &[]),
+            Ok(mod_api::PermissionValue::Boolean(true))
+        );
+        assert_eq!(
+            game.permission_query(&node, 0xca401, &[]),
+            Ok(mod_api::PermissionValue::Boolean(false))
+        );
+        // The owner with commands allowed is granted it too.
+        game.set_allow_commands(true);
+        assert_eq!(
+            game.permission_query(&node, owner, &[]),
+            Ok(mod_api::PermissionValue::Boolean(true))
+        );
     });
 }

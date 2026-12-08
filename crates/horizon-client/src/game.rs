@@ -2073,7 +2073,8 @@ struct Game<'a> {
     server_lists: Option<std::sync::Arc<std::sync::Mutex<dedicated::Lists>>>,
     /// The permission nodes and handler of the open server: gathered when it starts, dropped when it stops.
     permission_service: permission_service::PermissionService,
-    /// Whether a permission query is being answered, so one asked again is refused as recursive.
+    /// The live and world operator levels the built-in permission handler reads for the player a
+    /// query asks about. This layer does not guard against nested queries.
     permission_query_state: native_permissions::QueryState,
     /// State of `/spectate`, `/posteffect`, `/debug`, `/waypoint` and friends.
     cmds: commands::extra::CommandExtras,
