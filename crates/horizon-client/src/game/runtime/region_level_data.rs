@@ -124,7 +124,8 @@ impl Game<'_> {
 
     /// Lends region game `w` what of the level this game holds on ground `owns` gives it: the raids centred
     /// there and the End's fight if the island is. A region game of the End that is not given the fight holds one
-    /// marked as elsewhere.
+    /// marked as elsewhere: `w` is a spare, or came home and gave back what it held, so the fight it has is none of
+    /// the level's.
     pub(super) fn lend_level_owned(&mut self, w: &mut Game<'_>, owns: &dyn Fn((i32, i32)) -> bool) {
         // The level's raids read from its file first: a region never writes `raids.dat` without the raids in it,
         // nor numbers a raid from an id the file already has.
@@ -144,7 +145,9 @@ impl Game<'_> {
                 self.load_fight();
                 let moving = self.take_fight_out();
                 w.put_fight_in(moving);
-            } else if !w.holds_fight() {
+            } else {
+                // A game as made holds a blank fight, which would pass for the level's: the real one offered to
+                // it was sent back, and the blank one made a new dragon.
                 w.fight = super::dragon::Fight::elsewhere();
             }
         }
@@ -264,9 +267,8 @@ impl Game<'_> {
         self.post_raids_copy();
     }
 
-    /// The server's turn with the regions of the level in place: it takes in what they gave up, then sends each raid
-    /// and the fight it holds on ground a region owns to that region, as a task its next tick runs.
-    pub(super) fn offer_level_owned(&mut self, shared: &super::regions::SetShared) {
+    /// What regions of the level in place gave up to the server's game, taken in.
+    pub(super) fn take_in_level_owned(&mut self) {
         let global = std::sync::Arc::clone(&self.regions.global);
         let back = lock(&global.data.home).remove(&self.dim);
         if let Some(back) = back {
@@ -278,6 +280,12 @@ impl Game<'_> {
             }
             self.post_raids_copy();
         }
+    }
+
+    /// The server's turn with the regions of the level in place: it takes in what they gave up, then sends each raid
+    /// and the fight it holds on ground a region owns to that region, as a task its next tick runs.
+    pub(super) fn offer_level_owned(&mut self, shared: &super::regions::SetShared) {
+        self.take_in_level_owned();
         let owner = |c: (i32, i32)| shared.map.owner_of_chunk(c).map(|o| o.id);
         if self.raiding.raids_in(self.dim) && !self.raiding.raids.map.is_empty() {
             let mut by_region: FxHashMap<RegionId, Vec<i32>> = FxHashMap::default();
@@ -301,11 +309,14 @@ impl Game<'_> {
         {
             self.load_fight();
             let moving = self.take_fight_out();
+            let dim = self.dim;
             self.regions.tasks.region(region, move |g| {
-                if g.holds_fight() {
+                // A region that ended before it ran this leaves it to the server's game, which may have another
+                // level in place then.
+                if g.dim != dim || g.holds_fight() {
                     // Two fights would be one too many: the one it has is kept, and this one goes back.
                     let global = std::sync::Arc::clone(&g.regions.global);
-                    lock(&global.data.home).entry(g.dim).or_default().fight = Some(moving);
+                    lock(&global.data.home).entry(dim).or_default().fight = Some(moving);
                 } else {
                     g.put_fight_in(moving);
                 }

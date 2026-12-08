@@ -1402,6 +1402,8 @@ impl Game<'_> {
         if self.regions.worker {
             return Ok(());
         }
+        // The raids and the fight its regions gave up, with or without a region left to ask for them.
+        self.take_in_level_owned();
         // Entities regions handed to this level while another was in place, and its mobs' far references.
         self.adopt_waiting_parcels();
         self.resolve_far_refs();
@@ -2050,7 +2052,11 @@ impl Game<'_> {
             host.hub.release_away_conns(&slot.conns);
             take_sleep(&mut host.hub.away_sleep, std::mem::take(&mut slot.sleep));
         }
-        if let Some(w) = game {
+        if let Some(mut w) = game {
+            // The raids and the End's fight it still holds (its players left, and its ground unloaded) are the
+            // server's game's again: a spare keeps nothing of the level.
+            self.take_raids_back(&mut w);
+            self.take_level_owned_back(&mut w);
             self.regions.spares.give(w);
         }
         self.regions.prof.ended_empty();
@@ -2229,6 +2235,7 @@ impl Game<'_> {
             }
         }
         set.take_in_born();
+        self.take_in_level_owned();
         let mut host = self.lan.take();
         let mut back = Vec::with_capacity(set.games.len());
         // Whose packets were held for this set's regions: only theirs are released below. Another level's resident
@@ -2586,6 +2593,9 @@ impl Game<'_> {
         let original_item_moves = self.tick_items();
         self.hoppers_catch_items(&original_item_moves);
         self.touch_arrows();
+        // The saved and generated entities of the chunks its streamer loaded join the level, as in the server's
+        // tick (`tick_world`): without it they waited in the world until the region split or came home.
+        self.spawn_loaded_entities();
         // The players' ender pearls whose chunks have loaded here, after the chunks' own entities.
         self.land_waiting_ender_pearls();
         self.tick_mobs()?;

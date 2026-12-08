@@ -2724,8 +2724,80 @@ fn crystals_on_disk(game: &mut Game<'_>) -> usize {
     n
 }
 
+/// The dragon (its UUID and health) and the count of end crystals in the region that holds the player `name`.
+fn island_of(game: &mut Game<'_>, name: &str) -> Option<(Option<([i32; 4], f32)>, usize)> {
+    in_region(game, name, |w| {
+        let dragon = w.dragon.as_ref().map(|d| (d.id, d.health));
+        (dragon.map(|(id, health)| (w.uuid_for(id), health)), w.crystals.len())
+    })
+}
+
+/// Hurts the dragon of the region that holds the player `name` down to 100 of its 200 health, once its ten
+/// pillar crystals are there too; its UUID.
+fn hurt_the_dragon(game: &mut Game<'_>, name: &str) -> [i32; 4] {
+    // `EndSpikeFeature`: ten spikes, a crystal on each.
+    until(game, "the dragon and the ten crystals in the island's region", 300, |g| {
+        island_of(g, name).is_some_and(|(dragon, crystals)| dragon.is_some() && crystals == 10)
+    });
+    in_region(game, name, |w| w.dragon.as_mut().unwrap().health = 100.0).unwrap();
+    island_of(game, name).unwrap().0.unwrap().0
+}
+
+/// The player `name`, come to the island's region, finds the dragon `uuid` that was saved hurt (its crystals have
+/// healed it a little since, never to a new dragon's full health) and the ten crystals.
+fn the_saved_dragon_is_back(game: &mut Game<'_>, name: &str, uuid: [i32; 4]) {
+    until(game, "a dragon and the ten crystals back", 300, |g| {
+        island_of(g, name).is_some_and(|(dragon, crystals)| dragon.is_some() && crystals == 10)
+    });
+    ticks(game, "the fight's own ticks", 100);
+    let (dragon, crystals) = island_of(game, name).unwrap();
+    let (back, health) = dragon.expect("a dragon");
+    assert_eq!(back, uuid, "the saved dragon, not a new one (health {health})");
+    assert!((100.0..200.0).contains(&health), "the saved health, healing: {health}");
+    assert_eq!(crystals, 10, "the pillars' crystals");
+}
+
+/// A region that holds the End's island ends because its player left the End: its ground unloads and the fight goes
+/// back to the server's game. A player who comes to the island afterwards finds the saved dragon and the crystals,
+/// in a region of their own.
+#[test]
+#[ignore = "daily"]
+fn the_dragon_and_crystals_come_back_after_the_islands_region_ended() {
+    on_server_stack(|| {
+        let mut resources = None;
+        let (mut game, port) = serve_by_regions(&mut resources, "region-dragon-return", 4);
+        let bots: Vec<Bot> = ["Bravo", "Charlie"]
+            .into_iter()
+            .map(|n| join_bot(&mut game, port, n))
+            .collect();
+        until(&mut game, "the bots in the world", 120, |g| {
+            bots.iter().all(|b| find(g, b.name).is_some() && b.position().is_some())
+        });
+        let hub = &mut game.lan.as_mut().unwrap().hub;
+        for b in &bots {
+            hub.ops.insert(offline_uuid(b.name), 4);
+        }
+        hub.refresh_permissions();
+        // Bravo by the island, Charlie far out in the End, which keeps the End ticked by regions throughout.
+        bots[0].command("execute in minecraft:the_end run tp @s 0.5 80 40.5");
+        bots[1].command("execute in minecraft:the_end run tp @s 4800.5 70 4800.5");
+        let uuid = hurt_the_dragon(&mut game, "Bravo");
+        bots[0].command("execute in minecraft:overworld run tp @s 0.5 80 0.5");
+        until(&mut game, "the island's region ended", 300, |g| {
+            find(g, "Bravo").is_some_and(|h| h.dimension == Dim::Overworld.id())
+                && regions_of(g, Dim::End) == 1
+        });
+        bots[0].command("execute in minecraft:the_end run tp @s 0.5 80 40.5");
+        until(&mut game, "Bravo by the island again", 300, |g| {
+            find(g, "Bravo").is_some_and(|h| h.dimension == Dim::End.id() && h.region.is_some())
+        });
+        the_saved_dragon_is_back(&mut game, "Bravo", uuid);
+    });
+}
+
 /// The End's fight is held by a region that panics: the server's game takes the fight back as it was last saved
-/// (its flag as saved, not as the region left it, not won) and the crystals saved stay in the End's files.
+/// (its flag as saved, not as the region left it, not won) and the crystals saved stay in the End's files. A player
+/// who comes to the island afterwards finds the saved dragon and the crystals.
 #[test]
 #[ignore = "daily"]
 fn the_dragon_fight_goes_on_from_its_last_save_when_the_watchdog_lets_go_of_its_region() {
@@ -2753,9 +2825,7 @@ fn the_dragon_fight_goes_on_from_its_last_save_when_the_watchdog_lets_go_of_its_
                 b.dimension == end && c.dimension == end && b.region.is_some() && b.region != c.region
             })
         });
-        until(&mut game, "the dragon in Bravo's region", 300, |g| {
-            in_region(g, "Bravo", |w| w.holds_fight() && w.dragon.as_ref().is_some()) == Some(true)
-        });
+        let uuid = hurt_the_dragon(&mut game, "Bravo");
         // What the save will hold: a flag the fight starts without.
         in_region(&mut game, "Bravo", |w| {
             w.fight.previously_killed = true;
@@ -2797,6 +2867,11 @@ fn the_dragon_fight_goes_on_from_its_last_save_when_the_watchdog_lets_go_of_its_
         assert!(previously_killed, "the fight's flag is as it was saved");
         assert!(!killed, "the fight is not won");
         assert_eq!(crystals_on_disk(&mut game), on_disk, "the crystals saved are still in the End's files");
+        bots[0].command("execute in minecraft:the_end run tp @s 0.5 80 40.5");
+        until(&mut game, "Alpha by the island", 300, |g| {
+            find(g, "Alpha").is_some_and(|h| h.dimension == Dim::End.id() && h.region.is_some())
+        });
+        the_saved_dragon_is_back(&mut game, "Alpha", uuid);
     });
 }
 
