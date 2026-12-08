@@ -437,6 +437,8 @@ pub struct Guest {
     pub carried_ticks: Option<i32>,
     /// The vehicle the player's file names (`saveParentVehicle`'s "RootVehicle"), for the next login.
     pub saved_vehicle: Option<[i32; 4]>,
+    /// Server ticks `saved_vehicle` has waited, the guest ready to ride, for its vehicle to be in the world.
+    pub saved_vehicle_waited: u32,
     /// The hurt and attack logs of the body it had before it respawned,
     /// until the new body takes them over (the control socket's `hurtlog`
     /// reads across a death).
@@ -914,6 +916,7 @@ impl Guest {
             carried_hit: None,
             carried_ticks: None,
             saved_vehicle: None,
+            saved_vehicle_waited: 0,
             logs_kept: None,
             inventory: vec![None; 36],
             armor: [None, None, None, None],

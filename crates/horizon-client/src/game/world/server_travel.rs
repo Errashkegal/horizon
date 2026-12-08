@@ -965,6 +965,7 @@ impl Game<'_> {
                     g.vehicle = None;
                     g.vehicle_good = None;
                     g.saved_vehicle = Some(mount);
+                    g.saved_vehicle_waited = 0;
                 });
             }
             self.start_server_trip(conn, target, rider_plan, false);

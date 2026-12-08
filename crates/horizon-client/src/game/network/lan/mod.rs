@@ -1855,9 +1855,25 @@ impl Game<'_> {
     }
     /// `ServerPlayer.loadAndSpawnParentVehicle`: a guest whose file names the
     /// vehicle it rode rides it again, once the vehicle is in the world.
+    ///
+    /// A vehicle that has not come by `ARRIVAL_STUCK_TICKS` of the rider's waiting for it is not coming
+    /// (destroyed, unloaded or lost on the way): the guest forgets it, and its file with it, so that a relog
+    /// does not seat the rider on a vehicle that is gone.
     fn restore_guest_vehicles(&mut self) {
         let Some(host) = self.lan.as_ref() else {
             return;
+        };
+        let ready = |g: &horizon_client::lan::guest::Guest| {
+            let chunk = (
+                (g.position[0].floor() as i32).div_euclid(16),
+                (g.position[2].floor() as i32).div_euclid(16),
+            );
+            g.placed
+                && g.vehicle.is_none()
+                && g.dimension == self.dim.id()
+                && g.sent_chunks.contains(&chunk)
+                // A rider whose trip through a portal is still finding its exit rides on arriving.
+                && !self.on_server_trip(g.conn)
         };
         let waiting: Vec<(usize, [i32; 4])> = host
             .hub
@@ -1865,19 +1881,7 @@ impl Game<'_> {
             .iter()
             .enumerate()
             .filter_map(|(i, g)| Some((i, g.saved_vehicle?)))
-            .filter(|(i, _)| {
-                let g = &host.hub.guests[*i];
-                let chunk = (
-                    (g.position[0].floor() as i32).div_euclid(16),
-                    (g.position[2].floor() as i32).div_euclid(16),
-                );
-                g.placed
-                    && g.vehicle.is_none()
-                    && g.dimension == self.dim.id()
-                    && g.sent_chunks.contains(&chunk)
-                    // A rider whose trip through a portal is still finding its exit rides on arriving.
-                    && !self.on_server_trip(g.conn)
-            })
+            .filter(|(i, _)| ready(&host.hub.guests[*i]))
             .collect();
         for (i, uuid) in waiting {
             let Some(host) = self.lan.as_ref() else {
@@ -1886,6 +1890,19 @@ impl Game<'_> {
             let raw = host.hub.guests[i].saved.clone();
             let entity = host.hub.guests[i].entity_id as u32;
             let Some(id) = self.restore_saved_vehicle(uuid, raw.as_ref()) else {
+                let Some(host) = self.lan.as_mut() else {
+                    return;
+                };
+                host.hub.guests.update(i, |g| {
+                    g.saved_vehicle_waited += 1;
+                    if g.saved_vehicle_waited > crate::game::region_entities::ARRIVAL_STUCK_TICKS {
+                        if let Some(horizon_core::nbt::Tag::Compound(p)) = &mut g.saved {
+                            p.remove(&"RootVehicle".into());
+                        }
+                        g.saved_vehicle = None;
+                        g.saved_vehicle_waited = 0;
+                    }
+                });
                 continue;
             };
             let order = self.boarding_order(id, entity, true);
@@ -1899,6 +1916,7 @@ impl Game<'_> {
                 g.vehicle = Some(id);
                 g.vehicle_order = order;
                 g.saved_vehicle = None;
+                g.saved_vehicle_waited = 0;
                 // Pair the stationary restored entities before their passenger packet.
                 g.moved = true;
             });

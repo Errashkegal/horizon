@@ -3219,6 +3219,69 @@ fn a_player_riding_a_vehicle_through_a_nether_portal_in_a_region_arrives_riding_
     });
 }
 
+/// A rider the hand-off through a portal left unseated, naming the mount it sat on (`saved_vehicle`, and the
+/// vehicle's `RootVehicle` in their file), whose vehicle is lost on the way and never arrives: once the arrival
+/// timeout (`ARRIVAL_STUCK_TICKS` of region ticks) has passed they keep no note of it and their file, as a save or
+/// a relog would write it, names no vehicle; they are not seated on a ghost.
+#[test]
+#[ignore = "daily"]
+fn a_rider_whose_vehicle_never_arrives_forgets_it_after_the_arrival_timeout() {
+    on_server_stack(|| {
+        let mut resources = None;
+        let (mut game, _bots) = alpha_in_a_region(&mut resources, "region-lost-vehicle", true);
+        let mount = [7, 8, 9, 10];
+        let (root, _) = horizon_core::nbt::parse_snbt(
+            "{Attach:[I;7,8,9,10],Entity:{id:\"minecraft:no_such_vehicle\",UUID:[I;7,8,9,10],Pos:[0.0d,64.0d,0.0d]}}",
+        )
+        .unwrap();
+        let noted = in_region(&mut game, "Alpha", |w| {
+            let host = w.lan.as_mut()?;
+            let i = host.hub.guests.iter().position(|g| g.name == "Alpha")?;
+            host.hub.guests.update(i, |g| {
+                g.vehicle = None;
+                g.saved_vehicle = Some(mount);
+                if let horizon_core::nbt::Tag::Compound(p) = g.saved.get_or_insert_with(|| {
+                    horizon_core::nbt::Tag::Compound(Default::default())
+                }) {
+                    p.insert("RootVehicle".into(), root);
+                }
+            });
+            Some(())
+        });
+        assert_eq!(noted, Some(Some(())));
+        // What Alpha's file names: the vehicle UUID of the level data and `RootVehicle` of the player's data.
+        let file = |g: &mut Game<'_>| {
+            in_region(g, "Alpha", |w| {
+                let guest = w
+                    .lan
+                    .as_ref()?
+                    .hub
+                    .guests
+                    .iter()
+                    .find(|g| g.name == "Alpha")?;
+                let mut level = horizon_client::save::Level::default();
+                horizon_client::lan::playerdata::store(guest, &mut level, None);
+                let root = level.player_extra.as_ref().and_then(|p| p.get("RootVehicle"));
+                Some((guest.saved_vehicle, level.root_vehicle, root.is_some(), guest.vehicle))
+            })
+            .flatten()
+        };
+        assert_eq!(
+            file(&mut game),
+            Some((Some(mount), Some(mount), true, None)),
+            "the rider waits for the vehicle at first"
+        );
+        until(&mut game, "the note forgotten", 120, |g| {
+            file(g).is_some_and(|f| f.0.is_none())
+        });
+        assert_eq!(
+            file(&mut game),
+            Some((None, None, false, None)),
+            "no note, no vehicle in the file and no seat after the timeout"
+        );
+    });
+}
+
 /// A redstone line from x -10 to a lamp at x 5, over the section border at x 0 in Alpha's ticking ground
 /// (`regions`: Alpha in a region, Bravo far away; without, the level whole): the lamp's state once powered, then
 /// the line's states once the power went.
