@@ -38,6 +38,8 @@ pub(in crate::game) struct NativeCommandState {
     generation: u64,
     /// `command-override.<root>=<mod id>` from `server.properties`: who gets a root two mods claim.
     pub(in crate::game) overrides: HashMap<String, String>,
+    /// The command sources mods kept to answer later (`Commands::detach_reply`).
+    pub(super) replies: super::command_reply::ReplyBook,
 }
 
 impl NativeCommandState {
@@ -105,8 +107,9 @@ impl Game<'_> {
         );
         let arguments = command_arguments();
         let hub = self.lan.as_ref().map(|host| &host.hub);
-        let is_vanilla =
-            |name: &str| hub.is_some_and(|hub| hub.vanilla_command(name)) || vanilla.find(name).is_some();
+        let is_vanilla = |name: &str| {
+            hub.is_some_and(|hub| hub.vanilla_command(name)) || vanilla.find(name).is_some()
+        };
         let (taken, conflicts) =
             resolve_claims(&claims, &self.native_commands.overrides, is_vanilla);
         for conflict in &conflicts {
@@ -249,7 +252,7 @@ fn resolve_claims(
 }
 
 /// The usages left once each taken root keeps only its owner's: `owners` names the mod of each
-/// usage by index (a usage it doesn't name is kept).
+/// usage by index (a usage of a taken root it doesn't name is dropped).
 fn owned_usages(
     usages: Vec<mod_api::Command>,
     owners: &[&'static str],
@@ -259,10 +262,10 @@ fn owned_usages(
         .into_iter()
         .enumerate()
         .filter(|(index, usage)| {
-            let root = usage.usage.split(' ').next().unwrap_or_default();
-            match (taken.get(root), owners.get(*index)) {
-                (Some(owner), Some(by)) => owner == by,
-                _ => true,
+            let root = usage.usage.split_whitespace().next().unwrap_or_default();
+            match taken.get(root) {
+                Some(owner) => owners.get(*index) == Some(owner),
+                None => true,
             }
         })
         .map(|(_, usage)| usage)
@@ -271,7 +274,10 @@ fn owned_usages(
 
 /// Takes vanilla's root literals named in `taken` out of `dispatcher`, with the root aliases that
 /// redirect to them, so the mods' commands of those names are the only ones.
-fn remove_roots(dispatcher: &mut horizon_client::command::Dispatcher, taken: &HashMap<String, &'static str>) {
+fn remove_roots(
+    dispatcher: &mut horizon_client::command::Dispatcher,
+    taken: &HashMap<String, &'static str>,
+) {
     if taken.is_empty() {
         return;
     }

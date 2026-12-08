@@ -123,6 +123,22 @@ pub trait PlayersServerHost {
         data: Compound,
     ) -> Result<(), OfflinePlayerDataRefusal>;
     /// Side: server.
+    /// Side: server.
+    /// Writes a fresh saved player file for a UUID that never joined (`players/data/<uuid>.dat`):
+    /// empty inventory and ender chest, full health and food, the world's default game mode, the
+    /// Overworld at the world spawn, and `bukkit.lastKnownName` set to `name`, so
+    /// `set_offline_player_data` and the offline slot writes have a file to edit. When that
+    /// player later joins, the engine loads the file as it does any returning player's. Refuses
+    /// with nothing written: `Exists` when a file (or its backup) is there already, `Online`
+    /// while the player is connected, `NoServer` on a client or a remote world, and `Write`
+    /// when the file cannot be written. Call it outside a transaction.
+    #[access(WorldOnly)]
+    fn create_offline_player_data(
+        &mut self,
+        uuid: u128,
+        name: &str,
+    ) -> Result<(), OfflinePlayerDataRefusal>;
+    /// Side: server.
     /// The profile of the player with this name, any case, as
     /// `profile_by_uuid` knows it: an online player's, else an unexpired
     /// user cache entry. Never asked of Mojang, and an unknown name is not
@@ -151,7 +167,8 @@ pub trait PlayersServerHost {
     ) -> Result<BanEntry, BanRefusal>;
     /// Side: server.
     /// Takes the player with this UUID off `banned-players.json`, as `/pardon` does: whether
-    /// they were on it. False anywhere but a dedicated server.
+    /// they had a ban that hadn't ended (an ended one is dropped, and answers false). False
+    /// anywhere but a dedicated server.
     #[access(WorldOnly)]
     fn unban_player(&mut self, uuid: u128) -> bool;
     /// Side: server.
@@ -171,7 +188,8 @@ pub trait PlayersServerHost {
         until: Option<i64>,
     ) -> Result<Vec<u128>, BanRefusal>;
     /// Side: server.
-    /// Takes an address off `banned-ips.json`, as `/pardon-ip` does: whether it was on it. False
+    /// Takes an address off `banned-ips.json`, as `/pardon-ip` does, whichever way the file spells
+    /// it (`::1` finds `0:0:0:0:0:0:0:1`), every row of it: whether it was on it. False
     /// anywhere but a dedicated server and for text that isn't an IP address.
     #[access(WorldOnly)]
     fn unban_ip(&mut self, address: &str) -> bool;

@@ -30,12 +30,7 @@ impl Game<'_> {
     }
 
     /// A temporary ban in `banned-players.json`, as `/tempban`'s, and the kick.
-    pub(super) fn player_ban_until(
-        &mut self,
-        player: PlayerRef,
-        until: i64,
-        reason: &str,
-    ) -> bool {
+    pub(super) fn player_ban_until(&mut self, player: PlayerRef, until: i64, reason: &str) -> bool {
         let now = now_millis();
         let millis = until.saturating_sub(now);
         if !(1..=MAX_DURATION).contains(&millis) {
@@ -145,6 +140,12 @@ fn has_ban<E: user_lists::Entry>(list: &mut user_lists::UserList<E>, user: &E::U
     list.get(user).is_some()
 }
 
+/// The key of `banned-ips.json` that bans `ip`, in whatever spelling the file has it.
+fn listed_ip_key(list: &user_lists::IpBanList, ip: std::net::IpAddr) -> Option<String> {
+    let entries = list.entries();
+    dedicated::ip_ban_key(entries.iter().map(|e| e.user.as_str()), ip).map(str::to_owned)
+}
+
 impl Game<'_> {
     /// `BanPlayerCommands.banPlayers` for one player, by a mod: the entry, then the kick.
     pub(super) fn ban_player(
@@ -191,7 +192,8 @@ impl Game<'_> {
             id: uuid,
             name: String::new(),
         };
-        lists.bans.remove(&user)
+        // An ended ban is no ban: dropped like `ban_entry` does, and not reported as removed.
+        has_ban(&mut lists.bans, &user) && lists.bans.remove(&user)
     }
 
     /// `BanIpCommands.banIp`, by a mod: the entry, then every player on that address is kicked.
@@ -203,16 +205,19 @@ impl Game<'_> {
         until: Option<i64>,
     ) -> Result<Vec<u128>, BanRefusal> {
         let lists = self.server_lists.clone().ok_or(BanRefusal::NotDedicated)?;
-        if address.parse::<std::net::IpAddr>().is_err() {
+        let Ok(ip) = address.parse::<std::net::IpAddr>() else {
             return Err(BanRefusal::InvalidAddress);
-        }
+        };
         if until.is_some_and(|until| until <= now_millis()) {
             return Err(BanRefusal::Expired);
         }
         let address = address.to_owned();
         {
             let mut lists = lists.lock().unwrap();
-            if has_ban(&mut lists.ip_bans, &address) {
+            // Another spelling of the address (`::1` for `0:0:0:0:0:0:0:1`) is the same ban.
+            if let Some(key) = listed_ip_key(&lists.ip_bans, ip)
+                && has_ban(&mut lists.ip_bans, &key)
+            {
                 return Err(BanRefusal::AlreadyBanned);
             }
             lists.ip_bans.add(user_lists::BanEntry::new(
@@ -234,8 +239,19 @@ impl Game<'_> {
         let Some(lists) = &self.server_lists else {
             return false;
         };
-        address.parse::<std::net::IpAddr>().is_ok()
-            && lists.lock().unwrap().ip_bans.remove(&address.to_owned())
+        let Ok(ip) = address.parse::<std::net::IpAddr>() else {
+            return false;
+        };
+        let mut lists = lists.lock().unwrap();
+        // Every row of the address, whichever way each is spelled.
+        let mut removed = false;
+        while let Some(key) = listed_ip_key(&lists.ip_bans, ip) {
+            if !lists.ip_bans.remove(&key) {
+                break;
+            }
+            removed = true;
+        }
+        removed
     }
 
     /// The player bans that haven't ended.
@@ -286,8 +302,7 @@ impl Game<'_> {
         let ip = address.parse::<std::net::IpAddr>().ok()?;
         let lists = self.server_lists.as_ref()?;
         let mut lists = lists.lock().unwrap();
-        let keys = lists.ip_bans.entries();
-        let key = dedicated::ip_ban_key(keys.iter().map(|e| e.user.as_str()), ip)?.to_owned();
+        let key = listed_ip_key(&lists.ip_bans, ip)?;
         lists.ip_bans.get(&key).map(api_ip_ban)
     }
 }

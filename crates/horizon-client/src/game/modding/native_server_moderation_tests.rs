@@ -181,10 +181,13 @@ fn a_mod_bans_and_unbans_players_and_addresses_in_vanillas_files() {
             .unwrap();
 
         // An offline player, for good, and an online one, who is kicked.
-        let offline = game.ban_player(99, "Gone", Some("alts"), "Staff", None).unwrap();
+        let offline = game
+            .ban_player(99, "Gone", Some("alts"), "Staff", None)
+            .unwrap();
         assert_eq!((offline.source.as_str(), offline.expires), ("Staff", None));
         let until = now_millis() + 3_600_000;
-        game.ban_player(12, "guest12", None, "", Some(until)).unwrap();
+        game.ban_player(12, "guest12", None, "", Some(until))
+            .unwrap();
         assert!(pending(game, 12));
         assert_eq!(
             game.ban_player(12, "guest12", None, "", None),
@@ -208,7 +211,10 @@ fn a_mod_bans_and_unbans_players_and_addresses_in_vanillas_files() {
             game.ban_ip("not an address", None, "", None),
             Err(BanRefusal::InvalidAddress)
         );
-        assert_eq!(game.ban_ip("192.0.2.13", Some("vpn"), "", None), Ok(vec![13]));
+        assert_eq!(
+            game.ban_ip("192.0.2.13", Some("vpn"), "", None),
+            Ok(vec![13])
+        );
         assert!(pending(game, 13));
         assert_eq!(
             game.ip_ban_entry("::ffff:192.0.2.13").map(|ban| ban.reason),
@@ -225,6 +231,34 @@ fn a_mod_bans_and_unbans_players_and_addresses_in_vanillas_files() {
             name: "Gone".into(),
         };
         assert!(lists.lock().unwrap().bans.contains(&user));
+        std::fs::remove_dir_all(dir).unwrap();
+    });
+}
+
+/// `banned-ips.json` as vanilla writes it spells `::1` as `0:0:0:0:0:0:0:1`: the mod's calls find it.
+#[test]
+#[ignore = "daily"]
+fn an_address_ban_is_found_by_any_spelling_of_the_address() {
+    with_guests(|game| {
+        let dir = scratch("mod-ban-spelling");
+        let lists = lists(&dir);
+        lists
+            .lock()
+            .unwrap()
+            .ip_bans
+            .load_str(
+                r#"[{"ip":"0:0:0:0:0:0:0:1","created":"2026-01-01 00:00:00 +0000","source":"Console","expires":"forever","reason":"x"}]"#,
+            )
+            .unwrap();
+        game.server_lists = Some(lists);
+        assert_eq!(
+            game.ban_ip("::1", None, "", None),
+            Err(BanRefusal::AlreadyBanned)
+        );
+        assert_eq!(game.ip_bans().len(), 1);
+        assert!(game.unban_ip("::1"));
+        assert!(game.ip_bans().is_empty());
+        assert!(!game.unban_ip("::1"));
         std::fs::remove_dir_all(dir).unwrap();
     });
 }
@@ -284,7 +318,13 @@ fn a_mod_writes_the_ban_screen_of_a_refused_login() {
                         None,
                     ));
                     [player, address].map(|ban| {
-                        BAN_SCREEN.text(&steve, ip, ban, vanilla.clone(), std::time::Duration::from_secs(5))
+                        BAN_SCREEN.text(
+                            &steve,
+                            ip,
+                            ban,
+                            vanilla.clone(),
+                            std::time::Duration::from_secs(5),
+                        )
                     })
                 }
             });
