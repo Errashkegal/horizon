@@ -164,10 +164,19 @@ mod tests {
     fn vanilla_without_a_listener_or_an_answer() {
         let gate = Gate::new();
         let ip: IpAddr = "203.0.113.9".parse().unwrap();
-        assert_eq!(gate.text(&steve(), ip, ban(), nbt("vanilla"), WAIT), nbt("vanilla"));
+        assert_eq!(
+            gate.text(&steve(), ip, ban(), nbt("vanilla"), WAIT),
+            nbt("vanilla")
+        );
         assert!(gate.take().is_empty());
         gate.set_listened(true);
-        let late = gate.text(&steve(), ip, ban(), nbt("vanilla"), Duration::from_millis(20));
+        let late = gate.text(
+            &steve(),
+            ip,
+            ban(),
+            nbt("vanilla"),
+            Duration::from_millis(20),
+        );
         assert_eq!(late, nbt("vanilla"));
         assert!(gate.take().is_empty());
     }

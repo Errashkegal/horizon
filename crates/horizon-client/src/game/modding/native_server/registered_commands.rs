@@ -107,8 +107,9 @@ impl Game<'_> {
         );
         let arguments = command_arguments();
         let hub = self.lan.as_ref().map(|host| &host.hub);
-        let is_vanilla =
-            |name: &str| hub.is_some_and(|hub| hub.vanilla_command(name)) || vanilla.find(name).is_some();
+        let is_vanilla = |name: &str| {
+            hub.is_some_and(|hub| hub.vanilla_command(name)) || vanilla.find(name).is_some()
+        };
         let (taken, conflicts) =
             resolve_claims(&claims, &self.native_commands.overrides, is_vanilla);
         for conflict in &conflicts {
@@ -273,7 +274,10 @@ fn owned_usages(
 
 /// Takes vanilla's root literals named in `taken` out of `dispatcher`, with the root aliases that
 /// redirect to them, so the mods' commands of those names are the only ones.
-fn remove_roots(dispatcher: &mut horizon_client::command::Dispatcher, taken: &HashMap<String, &'static str>) {
+fn remove_roots(
+    dispatcher: &mut horizon_client::command::Dispatcher,
+    taken: &HashMap<String, &'static str>,
+) {
     if taken.is_empty() {
         return;
     }

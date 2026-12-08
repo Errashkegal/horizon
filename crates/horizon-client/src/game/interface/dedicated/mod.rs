@@ -1300,8 +1300,7 @@ impl Game<'_> {
             .and_then(|m| m.lock().unwrap().take())
             .ok_or("dedicated server not prepared")?;
         // Who gets a vanilla root two mods take over, before the world's commands are built.
-        self.native_commands.overrides =
-            crate::game::native_server::command_overrides(&props.raw);
+        self.native_commands.overrides = crate::game::native_server::command_overrides(&props.raw);
         // Main's WorldLoader: a new world's dimensions come from
         // server.properties before the server starts.
         let world_dir = std::env::current_dir()?.join(&universe).join(&level_name);
@@ -1522,13 +1521,9 @@ impl Game<'_> {
             let (text, ban) = refusal?;
             // The lists are free again: a mod's `player_login_refused` may read them.
             Some(match ban {
-                Some(ban) => ban_screen::BAN_SCREEN.text(
-                    &user,
-                    address.ip(),
-                    ban,
-                    text,
-                    ban_screen::WAIT,
-                ),
+                Some(ban) => {
+                    ban_screen::BAN_SCREEN.text(&user, address.ip(), ban, text, ban_screen::WAIT)
+                }
                 None => text,
             })
         });
