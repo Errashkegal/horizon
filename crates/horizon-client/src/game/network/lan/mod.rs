@@ -5011,15 +5011,21 @@ mod tests {
                 self.0.lock().unwrap().push(event.raw_text.to_owned());
                 if event.raw_text == "slur" {
                     let player = host.player(event.player).unwrap();
-                    assert_eq!(player.disconnect(host, mod_api::Text::literal("slurs")), Ok(true));
+                    assert_eq!(
+                        player.disconnect(host, mod_api::Text::literal("slurs")),
+                        Ok(true)
+                    );
                     return Flow::Cancel;
                 }
                 Flow::Continue
             }
         }
         let heard = Arc::new(Mutex::new(Vec::new()));
-        let mods: mod_api::Mods =
-            vec![mod_api::ModEntry::new("kicker", Box::new(Kicker(heard.clone())))].into();
+        let mods: mod_api::Mods = vec![mod_api::ModEntry::new(
+            "kicker",
+            Box::new(Kicker(heard.clone())),
+        )]
+        .into();
         mod_platform::testing::with_mods(mods, || {
             super::super::native_guest_turn_tests::with_guests(|game| {
                 let said = |content: &str| HostEvent::ChatSubmitted {

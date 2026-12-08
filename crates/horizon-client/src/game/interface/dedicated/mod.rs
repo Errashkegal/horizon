@@ -3410,7 +3410,10 @@ mod tests {
         ban(2, "Alex", Some(now - 1));
         ban(3, "chat-guard", Some(now + 60_000));
         let installed = |id: &str| id == "chat-guard";
-        assert_eq!(removed_moderation_warning(&mutes, &bans, now, installed), None);
+        assert_eq!(
+            removed_moderation_warning(&mutes, &bans, now, installed),
+            None
+        );
 
         fs::write(&mutes, r#"{"mutes":[]}"#).unwrap();
         let warning = removed_moderation_warning(&mutes, &bans, now, installed).unwrap();
@@ -3430,7 +3433,10 @@ mod tests {
         let warning = removed_moderation_warning(&mutes, &bans, now, installed).unwrap();
         assert!(warning.contains("1 temporary ban(s)"), "{warning}");
         let installed = |id: &str| id == "punishments";
-        assert_eq!(removed_moderation_warning(&mutes, &bans, now, installed), None);
+        assert_eq!(
+            removed_moderation_warning(&mutes, &bans, now, installed),
+            None
+        );
         // The data stays for the mod to import.
         assert!(mutes.exists());
         fs::remove_dir_all(dir).unwrap();
