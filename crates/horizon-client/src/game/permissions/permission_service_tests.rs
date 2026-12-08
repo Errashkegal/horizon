@@ -2,16 +2,15 @@
 //! contexts, online and offline UUIDs, initialization, handler selection and failures.
 
 use super::permission_service::{
-    HandlerFactory, LevelSource, ModAnswers, NodePolicy, PermissionHandler,
-    PermissionService,
+    HandlerFactory, LevelSource, ModAnswers, NodePolicy, PermissionHandler, PermissionService,
 };
 use mod_api::{
     NodeDefault, PermissionContext, PermissionError, PermissionLevel, PermissionNode,
-    PermissionValue, PermissionValueType, Text,
+    PermissionNodes, PermissionValue, PermissionValueType, Text,
 };
 use std::sync::{
     Arc,
-    atomic::{AtomicU32, Ordering},
+    atomic::{AtomicU32, AtomicUsize, Ordering},
 };
 
 const ALICE: u128 = 0x1111; // online, an administrator
@@ -306,7 +305,7 @@ fn duplicate_handler_ids_and_the_reserved_default_id_are_refused() {
 }
 
 #[test]
-fn a_configured_handler_answers_and_an_unknown_one_selects_the_default() {
+fn a_configured_handler_answers_and_an_unknown_one_answers_nothing() {
     let calls = Arc::new(AtomicU32::new(0));
     let mut configured = PermissionService::new();
     configured
@@ -325,6 +324,25 @@ fn a_configured_handler_answers_and_an_unknown_one_selects_the_default() {
     );
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 
+    let mut unknown = PermissionService::new();
+    unknown.set_level_source(levels());
+    unknown
+        .register_node(boolean("a.flag"), NodeDefault::Level(PermissionLevel::All))
+        .unwrap();
+    unknown
+        .register_handler_factory(
+            "policy",
+            fixed(Ok(PermissionValue::Boolean(false)), calls.clone()),
+        )
+        .unwrap();
+    unknown.finish_gathering(Some("missing"));
+    assert_eq!(
+        unknown.query_bool(&boolean("a.flag"), None, CAROL),
+        Err(PermissionError::NotInitialized)
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(unknown.node_policy(), NodePolicy::Refused);
+
     let mut selected = PermissionService::new();
     selected
         .register_handler_factory(
@@ -340,6 +358,253 @@ fn a_configured_handler_answers_and_an_unknown_one_selects_the_default() {
 }
 
 #[test]
+fn a_failing_handler_denies_explicitly_and_never_falls_back_to_the_default() {
+    let calls = Arc::new(AtomicU32::new(0));
+    let mut service = PermissionService::new();
+    service.set_level_source(levels());
+    service
+        .register_node(boolean("a.flag"), NodeDefault::Level(PermissionLevel::All))
+        .unwrap();
+    service
+        .register_handler_factory("policy", fixed(Err(PermissionError::HandlerFailed), calls))
+        .unwrap();
+    service.finish_gathering(Some("policy"));
+    // The default would grant this node to everyone.
+    assert_eq!(
+        service.query_bool(&boolean("a.flag"), None, CAROL),
+        Err(PermissionError::HandlerFailed)
+    );
+    assert_eq!(
+        service.query(&boolean("a.flag"), None, CAROL, &[]),
+        Err(PermissionError::HandlerFailed)
+    );
+}
+
+#[test]
+fn a_handler_answer_of_another_type_is_wrong_type() {
+    let calls = Arc::new(AtomicU32::new(0));
+    let mut service = PermissionService::new();
+    service
+        .register_node(boolean("a.flag"), NodeDefault::Level(PermissionLevel::All))
+        .unwrap();
+    service
+        .register_handler_factory(
+            "policy",
+            fixed(Ok(PermissionValue::Integer(1)), calls.clone()),
+        )
+        .unwrap();
+    service.finish_gathering(Some("policy"));
+    assert_eq!(
+        service.query_bool(&boolean("a.flag"), None, CAROL),
+        Err(PermissionError::WrongType)
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_panicking_handler_is_a_handler_failure_and_the_service_stays_usable() {
+    struct Once {
+        calls: Arc<AtomicU32>,
+    }
+    impl PermissionHandler for Once {
+        fn id(&self) -> &str {
+            "once"
+        }
+        fn query(
+            &mut self,
+            _node: &PermissionNode,
+            _default: &NodeDefault,
+            _online: Option<u128>,
+            _uuid: u128,
+            _contexts: &[PermissionContext],
+            _answers: &mut dyn ModAnswers,
+        ) -> Result<PermissionValue, PermissionError> {
+            if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                panic!("first answer traps");
+            }
+            Ok(PermissionValue::Boolean(true))
+        }
+    }
+    let calls = Arc::new(AtomicU32::new(0));
+    let mut service = PermissionService::new();
+    service
+        .register_node(boolean("a.flag"), NodeDefault::Level(PermissionLevel::All))
+        .unwrap();
+    let factory_calls = calls.clone();
+    service
+        .register_handler_factory(
+            "once",
+            Box::new(
+                move |_nodes: &[PermissionNode]| -> Box<dyn PermissionHandler> {
+                    Box::new(Once {
+                        calls: factory_calls,
+                    })
+                },
+            ),
+        )
+        .unwrap();
+    service.finish_gathering(Some("once"));
+    assert_eq!(
+        service.query_bool(&boolean("a.flag"), None, CAROL),
+        Err(PermissionError::HandlerFailed)
+    );
+    assert_eq!(
+        service.query_bool(&boolean("a.flag"), None, CAROL),
+        Ok(true)
+    );
+}
+
+#[test]
+fn closing_and_reopening_gathers_afresh() {
+    let first = ready(vec![(
+        boolean("a.flag"),
+        NodeDefault::Level(PermissionLevel::All),
+    )]);
+    drop(first);
+    let mut reopened = PermissionService::new();
+    assert_eq!(
+        reopened.query_bool(&boolean("a.flag"), None, CAROL),
+        Err(PermissionError::NotInitialized)
+    );
+    reopened.finish_gathering(None);
+    assert_eq!(
+        reopened.query_bool(&boolean("a.flag"), None, CAROL),
+        Err(PermissionError::Unregistered)
+    );
+}
+
+#[test]
+fn bad_names_and_mismatched_defaults_are_refused_and_keep_nothing() {
+    let mut service = PermissionService::new();
+    for name in ["", "a..b", "a b", ".a", "a.", &"x".repeat(257)] {
+        assert_eq!(
+            service.register_node(boolean(name), NodeDefault::Level(PermissionLevel::All)),
+            Err(PermissionError::InvalidInput),
+            "name {name:?}"
+        );
+    }
+    assert_eq!(
+        service.register_node(
+            boolean("a.flag"),
+            NodeDefault::Value(PermissionValue::Boolean(true))
+        ),
+        Err(PermissionError::WrongType)
+    );
+    assert_eq!(
+        service.register_node(integer("a.count"), NodeDefault::Level(PermissionLevel::All)),
+        Err(PermissionError::WrongType)
+    );
+    assert_eq!(
+        service.register_node(
+            integer("a.count"),
+            NodeDefault::Value(PermissionValue::String("x".into()))
+        ),
+        Err(PermissionError::WrongType)
+    );
+    service.finish_gathering(None);
+    assert_eq!(
+        service.query_bool(&boolean("a.flag"), None, CAROL),
+        Err(PermissionError::Unregistered)
+    );
+}
+
+#[test]
+fn too_many_or_badly_keyed_contexts_are_refused_before_the_handler() {
+    let calls = Arc::new(AtomicU32::new(0));
+    let mut service = PermissionService::new();
+    service
+        .register_node(boolean("a.flag"), NodeDefault::Level(PermissionLevel::All))
+        .unwrap();
+    service
+        .register_handler_factory(
+            "policy",
+            fixed(Ok(PermissionValue::Boolean(true)), calls.clone()),
+        )
+        .unwrap();
+    service.finish_gathering(Some("policy"));
+    let context = |key: &str| PermissionContext {
+        key: key.into(),
+        value: PermissionValue::Integer(1),
+    };
+    let too_many: Vec<_> = (0..33).map(|i| context(&format!("k{i}"))).collect();
+    assert_eq!(
+        service.query(&boolean("a.flag"), None, CAROL, &too_many),
+        Err(PermissionError::InvalidInput)
+    );
+    assert_eq!(
+        service.query(&boolean("a.flag"), None, CAROL, &[context("")]),
+        Err(PermissionError::InvalidInput)
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn query_bool_refuses_a_non_boolean_node_before_the_handler() {
+    let mut service = PermissionService::new();
+    service
+        .register_node(
+            integer("a.count"),
+            NodeDefault::Value(PermissionValue::Integer(2)),
+        )
+        .unwrap();
+    service.finish_gathering(None);
+    assert_eq!(
+        service.query_bool(&integer("a.count"), None, CAROL),
+        Err(PermissionError::WrongType)
+    );
+}
+
+#[test]
+fn the_selected_factory_is_given_every_declared_node() {
+    let seen = Arc::new(AtomicUsize::new(0));
+    let mut service = PermissionService::new();
+    service
+        .register_node(boolean("a.flag"), NodeDefault::Level(PermissionLevel::All))
+        .unwrap();
+    service
+        .register_node(
+            integer("a.count"),
+            NodeDefault::Value(PermissionValue::Integer(2)),
+        )
+        .unwrap();
+    let seen_in_factory = seen.clone();
+    service
+        .register_handler_factory(
+            "counting",
+            Box::new(
+                move |nodes: &[PermissionNode]| -> Box<dyn PermissionHandler> {
+                    seen_in_factory.store(nodes.len(), Ordering::SeqCst);
+                    Box::new(Fixed {
+                        answer: Ok(PermissionValue::Boolean(true)),
+                        calls: Arc::new(AtomicU32::new(0)),
+                    })
+                },
+            ),
+        )
+        .unwrap();
+    service.finish_gathering(Some("counting"));
+    assert_eq!(seen.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn the_collector_declares_nodes_like_register_node() {
+    let mut service = PermissionService::new();
+    let nodes: &mut dyn PermissionNodes = &mut service;
+    nodes
+        .add(boolean("a.flag"), NodeDefault::Level(PermissionLevel::All))
+        .unwrap();
+    assert_eq!(
+        nodes.add(boolean("a.flag"), NodeDefault::Level(PermissionLevel::All)),
+        Err(PermissionError::DuplicateNode)
+    );
+    service.finish_gathering(None);
+    assert_eq!(
+        service.query_bool(&boolean("a.flag"), None, CAROL),
+        Ok(true)
+    );
+}
+
+#[test]
 fn a_second_gathering_changes_nothing() {
     let calls = Arc::new(AtomicU32::new(0));
     let mut service = ready(vec![(
@@ -348,7 +613,6 @@ fn a_second_gathering_changes_nothing() {
     )]);
     // A join or a resource reload must not select a handler or declare a node afterwards.
     service.finish_gathering(Some("policy"));
-    assert_eq!(service.node_policy(), NodePolicy::Levels);
     assert_eq!(
         service.register_handler_factory(
             "policy",
@@ -365,21 +629,6 @@ fn a_second_gathering_changes_nothing() {
         Ok(true)
     );
     assert_eq!(calls.load(Ordering::SeqCst), 0);
-}
-
-#[test]
-fn a_failed_setup_is_refused_and_a_service_not_yet_gathered_is_not() {
-    let pending = PermissionService::new();
-    assert_eq!(pending.node_policy(), NodePolicy::Levels);
-
-    let mut failed = PermissionService::failed();
-    assert_eq!(failed.node_policy(), NodePolicy::Refused);
-    // It stays uninitialized: every query is refused too.
-    assert!(!failed.is_initialized());
-    assert_eq!(
-        failed.query_bool(&boolean("a.flag"), None, CAROL),
-        Err(PermissionError::NotInitialized)
-    );
 }
 
 #[test]
@@ -410,5 +659,20 @@ fn nobody_is_only_a_default_for_boolean_nodes() {
     assert_eq!(
         service.register_node(boolean("a.exempt"), NodeDefault::Nobody),
         Ok(())
+    );
+}
+
+#[test]
+fn a_failed_setup_is_refused_and_a_service_not_yet_gathered_is_not() {
+    let pending = PermissionService::new();
+    assert_eq!(pending.node_policy(), NodePolicy::Levels);
+
+    let mut failed = PermissionService::failed();
+    assert_eq!(failed.node_policy(), NodePolicy::Refused);
+    // It stays uninitialized: every query is refused too.
+    assert!(!failed.is_initialized());
+    assert_eq!(
+        failed.query_bool(&boolean("a.flag"), None, CAROL),
+        Err(PermissionError::NotInitialized)
     );
 }

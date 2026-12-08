@@ -192,8 +192,8 @@ impl PermissionService {
 
     /// Ends gathering: selects the configured factory, or the built-in handler when none is
     /// configured, builds the handler from the declared nodes and starts answering. A configured
-    /// id no mod gathered selects the built-in handler here;
-    /// `gather_handlers` refuses that case first and marks the setup failed. A second call does nothing.
+    /// id no mod gathered answers nothing and marks the setup failed, so node usages are refused
+    /// (`gather_handlers` refuses that case first). A second call does nothing.
     pub(crate) fn finish_gathering(&mut self, configured_handler: Option<&str>) {
         if self.is_initialized() {
             return;
@@ -201,7 +201,15 @@ impl PermissionService {
         let nodes: Vec<PermissionNode> = self.nodes.values().map(|(n, _)| n.clone()).collect();
         let selected = match configured_handler {
             None | Some(DEFAULT_HANDLER_ID) => None,
-            Some(id) => self.factories.remove(id),
+            Some(id) => match self.factories.remove(id) {
+                Some(factory) => Some(factory),
+                None => {
+                    log::error!("permission handler {id:?} was not gathered; answering nothing");
+                    self.factories.clear();
+                    self.mark_setup_failed();
+                    return;
+                }
+            },
         };
         self.factories.clear();
         let selected_custom = selected.is_some();
