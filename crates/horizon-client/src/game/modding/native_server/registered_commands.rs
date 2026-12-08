@@ -38,6 +38,8 @@ pub(in crate::game) struct NativeCommandState {
     generation: u64,
     /// `command-override.<root>=<mod id>` from `server.properties`: who gets a root two mods claim.
     pub(in crate::game) overrides: HashMap<String, String>,
+    /// The command sources mods kept to answer later (`Commands::detach_reply`).
+    pub(super) replies: super::command_reply::ReplyBook,
 }
 
 impl NativeCommandState {

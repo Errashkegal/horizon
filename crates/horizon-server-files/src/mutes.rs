@@ -59,7 +59,21 @@ impl MuteList {
         self.mutes = saved
             .mutes
             .into_iter()
-            .filter_map(|m| Some((u128::from_str_radix(&m.uuid.replace('-', ""), 16).ok()?, m)))
+            .filter_map(|m| {
+                match u128::from_str_radix(&m.uuid.replace('-', ""), 16) {
+                    Ok(uuid) => Some((uuid, m)),
+                    Err(_) => {
+                        // The next save writes the file without it.
+                        log::warn!(
+                            "Dropping the mute of {} from {}: {:?} is not a uuid",
+                            m.name,
+                            self.file.display(),
+                            m.uuid
+                        );
+                        None
+                    }
+                }
+            })
             .collect();
         Ok(())
     }
