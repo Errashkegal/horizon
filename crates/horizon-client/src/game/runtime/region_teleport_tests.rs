@@ -2305,6 +2305,108 @@ fn a_region_that_panics_or_hangs_is_let_go_alone_and_its_chunks_are_read_again_f
     });
 }
 
+/// Ends a test's blocked region tick and the test's watchdog limit, whichever way the test ends.
+struct HangGuard(Arc<std::sync::atomic::AtomicBool>);
+impl Drop for HangGuard {
+    fn drop(&mut self) {
+        self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+        super::region_cell::HANG_LIMIT.with(|l| l.set(None));
+    }
+}
+
+/// A region whose tick never returns (blocked, not just slow) is let go once it has run past the watchdog's limit:
+/// its player is disconnected, the other region ticks on throughout (a sand block there falls before the region is
+/// let go and after), and the chunks it held are read again from disk when its thread is released and finishes:
+/// the block saved before the hang is there, the one placed after the save is not.
+#[test]
+#[ignore = "daily"]
+fn a_region_whose_tick_never_returns_is_let_go_after_the_limit_and_its_chunks_come_from_disk() {
+    on_server_stack(|| {
+        let mut resources = None;
+        let (mut game, bots, y) = regions_apart(&mut resources, "region-hang", &["Alpha", "Bravo"]);
+        let (bx, bz) = (4800 + 20, 5);
+        let (cx, cz) = (bx >> 4, bz >> 4);
+        let yi = y.floor() as i32;
+        until(&mut game, "the chunk loaded in Bravo's region", 120, |g| {
+            in_region(g, "Bravo", |w| w.world.chunks.contains_key(&(cx, cz))) == Some(true)
+        });
+        let set = |game: &mut Game<'_>, name: &str, line: String| {
+            in_region(game, name, |w| w.native_run_command_with_output(&line).success)
+        };
+        assert_eq!(
+            set(&mut game, "Bravo", format!("setblock {bx} {yi} {bz} minecraft:gold_block")),
+            Some(true)
+        );
+        game.save_game().expect("save-all");
+        until(&mut game, "Bravo's region's save", 60, |g| {
+            in_region(g, "Bravo", |w| {
+                w.regions.saves.due.is_none() && w.regions.saves.saved >= 1
+            })
+            .unwrap_or(false)
+        });
+        game.save.flush().unwrap();
+        let saved = game.save.raw_chunk(cx, cz).expect("the region's chunk is saved");
+        assert!(readable(&format!("{saved:?}")).contains("minecraft:gold_block"));
+        assert_eq!(
+            set(&mut game, "Bravo", format!("setblock {} {yi} {bz} minecraft:diamond_block", bx + 1)),
+            Some(true)
+        );
+
+        let alpha = cell_of(&mut game, "Alpha");
+        let bravo = cell_of(&mut game, "Bravo");
+        let release = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let _guard = HangGuard(Arc::clone(&release));
+        super::region_cell::HANG_LIMIT.with(|l| l.set(Some(Duration::from_secs(6))));
+        bravo.lock().fault = Some(super::region_cell::Fault::Block(Arc::clone(&release)));
+        // Alpha's sand, ten blocks up: it falls (leaves the air block it was set in) while Bravo's tick is stuck.
+        let (ax, az) = (3, 5);
+        let sand_at = yi + 10;
+        let falls = |game: &mut Game<'_>, x: i32| {
+            assert_eq!(
+                set(game, "Alpha", format!("setblock {x} {sand_at} {az} minecraft:sand")),
+                Some(true)
+            );
+            until(game, "the sand to fall", 60, |g| {
+                in_region(g, "Alpha", |w| {
+                    w.native_run_command_with_output(&format!(
+                        "execute if block {x} {sand_at} {az} minecraft:air"
+                    ))
+                    .success
+                }) == Some(true)
+            });
+        };
+        falls(&mut game, ax);
+        assert!(bots[1].seen.lock().unwrap().left.is_none(), "the limit has not passed yet");
+        until(&mut game, "the hung region let go", 60, |g| {
+            regions_of(g, Dim::Overworld) == 1 && bots[1].seen.lock().unwrap().left.is_some()
+        });
+        assert!(bots[0].seen.lock().unwrap().left.is_none(), "Alpha was kicked");
+        falls(&mut game, ax + 1);
+        // Released: the stuck tick ends, finds itself let go and changes nothing.
+        release.store(true, std::sync::atomic::Ordering::Relaxed);
+        let after = ticks_over(&mut game, &[&alpha], 2.0)[0];
+        assert!(after >= 20, "Alpha's region ticked {after} times in two seconds");
+        // Alpha goes where Bravo was: the chunk comes from disk.
+        let moved = in_region(&mut game, "Alpha", |w| {
+            let conn = guest_conn(w, "Alpha");
+            w.teleport_to(Target::Guest(conn), [f64::from(bx) + 0.5, y, f64::from(bz) + 0.5], None, true);
+        });
+        assert!(moved.is_some(), "Alpha sent where Bravo was");
+        until(&mut game, "Alpha by the chunk", 120, |g| {
+            in_region(g, "Alpha", |w| w.world.chunks.get(&(cx, cz)).is_some_and(|c| c.lit)) == Some(true)
+        });
+        let blocks = in_region(&mut game, "Alpha", |w| {
+            [
+                format!("execute if block {bx} {yi} {bz} minecraft:gold_block"),
+                format!("execute if block {} {yi} {bz} minecraft:diamond_block", bx + 1),
+            ]
+            .map(|line| w.native_run_command_with_output(&line).success)
+        })
+        .expect("Alpha's region");
+        assert_eq!(blocks, [true, false], "the saved block is there and the unsaved one is not");
+    });
+}
+
 /// [`regions_apart`] with a view distance of `view`: the players 4800 blocks apart along x, each in a region.
 fn regions_apart_seeing<'a>(
     resources: &'a mut Option<Arc<Resources>>,
@@ -2596,6 +2698,105 @@ fn a_raid_goes_on_when_the_watchdog_lets_go_of_the_region_that_held_it() {
         let before = alpha.lock().ticks;
         ticks_over(&mut game, &[&alpha], 1.0);
         assert!(alpha.lock().ticks > before, "Alpha's region ticks on");
+    });
+}
+
+
+/// How many end crystals the End's entity files hold around the island.
+fn crystals_on_disk(game: &mut Game<'_>) -> usize {
+    let back = game.dim;
+    game.enter_level(Dim::End).unwrap();
+    let mut n = 0;
+    for x in -5..=5 {
+        for z in -5..=5 {
+            n += game
+                .save
+                .load_entities(x, z)
+                .iter()
+                .filter(|t| {
+                    matches!(t.get("id"), Some(horizon_core::nbt::Tag::String(s))
+                        if s.to_string().is_ok_and(|s| s == "minecraft:end_crystal"))
+                })
+                .count();
+        }
+    }
+    game.enter_level(back).unwrap();
+    n
+}
+
+/// The End's fight is held by a region that panics: the server's game takes the fight back as it was last saved
+/// (its flag as saved, not as the region left it, not won) and the crystals saved stay in the End's files.
+#[test]
+#[ignore = "daily"]
+fn the_dragon_fight_goes_on_from_its_last_save_when_the_watchdog_lets_go_of_its_region() {
+    on_server_stack(|| {
+        let mut resources = None;
+        let (mut game, port) = serve_by_regions(&mut resources, "region-dragon-let-go", 4);
+        let bots: Vec<Bot> = ["Alpha", "Bravo", "Charlie"]
+            .into_iter()
+            .map(|n| join_bot(&mut game, port, n))
+            .collect();
+        until(&mut game, "the bots in the world", 120, |g| {
+            bots.iter().all(|b| find(g, b.name).is_some() && b.position().is_some())
+        });
+        let hub = &mut game.lan.as_mut().unwrap().hub;
+        for b in &bots {
+            hub.ops.insert(offline_uuid(b.name), 4);
+        }
+        hub.refresh_permissions();
+        bots[1].command("execute in minecraft:the_end run tp @s 0.5 80 40.5");
+        bots[2].command("execute in minecraft:the_end run tp @s 4800.5 70 4800.5");
+        until(&mut game, "two regions of the End", 300, |g| {
+            let end = Dim::End.id();
+            let (b, c) = (find(g, "Bravo"), find(g, "Charlie"));
+            b.zip(c).is_some_and(|(b, c)| {
+                b.dimension == end && c.dimension == end && b.region.is_some() && b.region != c.region
+            })
+        });
+        until(&mut game, "the dragon in Bravo's region", 300, |g| {
+            in_region(g, "Bravo", |w| w.holds_fight() && w.dragon.as_ref().is_some()) == Some(true)
+        });
+        // What the save will hold: a flag the fight starts without.
+        in_region(&mut game, "Bravo", |w| {
+            w.fight.previously_killed = true;
+            w.fight.dirty = true;
+        })
+        .unwrap();
+        game.save_game().expect("save-all");
+        let path = horizon_client::save::dimension_dir(&game.world_root, "minecraft:the_end");
+        let fight_file = path.join("data/minecraft/ender_dragon_fight.dat");
+        until(&mut game, "the fight saved with its flag", 60, |_| {
+            horizon_client::save::read_dat(&fight_file)
+                .and_then(|t| t.get("data").and_then(|d| d.get("previously_killed")).cloned())
+                .is_some_and(|k| matches!(k, horizon_core::nbt::Tag::Byte(1)))
+        });
+        until(&mut game, "Bravo's region's save", 60, |g| {
+            in_region(g, "Bravo", |w| w.regions.saves.due.is_none() && w.regions.saves.saved >= 1)
+                .unwrap_or(false)
+        });
+        game.save.flush().unwrap();
+        let on_disk = crystals_on_disk(&mut game);
+        assert!(on_disk > 0, "the End's files hold the pillars' crystals");
+        // What the region does after the save, which the watchdog must not keep: the flag away.
+        in_region(&mut game, "Bravo", |w| w.fight.previously_killed = false)
+        .unwrap();
+        let bravo = cell_of(&mut game, "Bravo");
+        ticks_over(&mut game, &[&bravo], 0.5);
+        bravo.lock().fault = Some(super::region_cell::Fault::Panic);
+        until(&mut game, "Bravo's region let go", 60, |g| {
+            regions_of(g, Dim::End) == 1 && bots[1].seen.lock().unwrap().left.is_some()
+        });
+        assert!(bots[2].seen.lock().unwrap().left.is_none(), "Charlie was kicked");
+        // The fight is the server's game's, as saved: not elsewhere, its flag set, not won.
+        let back = game.dim;
+        game.enter_level(Dim::End).unwrap();
+        let (holds, previously_killed, killed) =
+            (game.holds_fight(), game.fight.previously_killed, game.fight.killed);
+        game.enter_level(back).unwrap();
+        assert!(holds, "the server's game holds the End's fight again");
+        assert!(previously_killed, "the fight's flag is as it was saved");
+        assert!(!killed, "the fight is not won");
+        assert_eq!(crystals_on_disk(&mut game), on_disk, "the crystals saved are still in the End's files");
     });
 }
 

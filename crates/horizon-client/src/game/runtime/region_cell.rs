@@ -56,7 +56,7 @@ thread_local! {
 
 /// A fault a test puts in a region's next ticks.
 #[cfg(test)]
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(super) enum Fault {
     /// Each tick takes this much longer.
     Slow(Duration),
@@ -64,6 +64,8 @@ pub(super) enum Fault {
     Panic,
     /// The next tick sleeps this long.
     Hang(Duration),
+    /// The next tick blocks until the flag is set (a hang the test ends itself, so no thread outlives it).
+    Block(Arc<AtomicBool>),
 }
 
 /// A resident region's game, between its own thread and the server's.
@@ -300,7 +302,14 @@ impl RegionCell {
                 (game, std::mem::take(&mut st.inbox))
             };
             #[cfg(test)]
-            let fault = self.lock().fault;
+            // A one-shot fault is taken when the tick starts: one set while a tick runs hits the next, not none.
+            let fault = {
+                let mut st = self.lock();
+                match st.fault {
+                    Some(Fault::Slow(_)) | None => st.fault.clone(),
+                    Some(_) => st.fault.take(),
+                }
+            };
             let began = Instant::now();
             let mut report = Report::default();
             // The passes its tick takes are its own: its save waits for them, not for another region's.
@@ -313,6 +322,11 @@ impl RegionCell {
                 match fault {
                     Some(Fault::Slow(d)) => std::thread::sleep(d),
                     Some(Fault::Hang(d)) => std::thread::sleep(d),
+                    Some(Fault::Block(release)) => {
+                        while !release.load(Ordering::Relaxed) {
+                            std::thread::sleep(Duration::from_millis(10));
+                        }
+                    }
                     Some(Fault::Panic) => panic!("a region tick panicked (test)"),
                     None => {}
                 }
@@ -337,10 +351,6 @@ impl RegionCell {
             super::region_profile::record_region_tick(took);
             let interval = w.region_tick_interval();
             let mut st = self.lock();
-            #[cfg(test)]
-            if matches!(st.fault, Some(Fault::Panic | Fault::Hang(_))) {
-                st.fault = None;
-            }
             let now = Instant::now();
             st.ticking = None;
             st.ticks += 1;

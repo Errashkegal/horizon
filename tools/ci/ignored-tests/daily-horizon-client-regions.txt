@@ -32,6 +32,7 @@ horizon-client game::region_teleport_tests::two_players_walk_together_until_thei
 # Each region on its own schedule: a slow region falls behind alone; one that panics or hangs is let go alone.
 horizon-client game::region_teleport_tests::a_slow_region_falls_behind_alone_and_the_others_tick_twenty_times_a_second lib daily resources
 horizon-client game::region_teleport_tests::a_region_that_panics_or_hangs_is_let_go_alone_and_its_chunks_are_read_again_from_disk lib daily resources
+horizon-client game::region_teleport_tests::a_region_whose_tick_never_returns_is_let_go_after_the_limit_and_its_chunks_come_from_disk lib daily resources
 # Entities at borders: handed to the region they enter, 1,000 crossings with nothing lost or doubled; far targets and leads by UUID; a pearl takes its thrower to another region.
 horizon-client game::region_entities_tests::entities_crossing_between_regions_a_thousand_times_are_neither_lost_nor_doubled lib daily resources
 horizon-client game::region_entities_tests::a_mob_handed_away_from_its_target_and_lead_holder_asks_for_them_and_lets_go_out_of_reach lib daily resources
@@ -51,6 +52,7 @@ horizon-client game::region_teleport_tests::region_players_tests::the_lists_logi
 # Raids, the dragon fight, the level-wide spawners and the level's shared data run in the regions that own them, with no landing.
 horizon-client game::region_teleport_tests::a_raid_runs_its_waves_and_its_bar_in_the_region_of_its_village_with_no_landing lib daily resources
 horizon-client game::region_teleport_tests::a_raid_goes_on_when_the_watchdog_lets_go_of_the_region_that_held_it lib daily resources
+horizon-client game::region_teleport_tests::the_dragon_fight_goes_on_from_its_last_save_when_the_watchdog_lets_go_of_its_region lib daily resources
 horizon-client game::region_teleport_tests::the_dragon_fight_runs_in_the_region_that_holds_the_island_with_no_landing lib daily resources
 horizon-client game::region_teleport_tests::four_regions_make_the_level_wide_spawners_attempts_no_more_often_than_one_level lib daily resources
 horizon-client game::region_teleport_tests::a_map_and_locate_used_from_two_regions_at_once_lose_nothing_and_land_nothing lib daily resources
