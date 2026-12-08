@@ -68,6 +68,29 @@ focused): the grab is then asked for again when the window gets the focus back. 
 grab; Escape or `mod_screen_close` back to the world grabs the pointer for the world as before, and a screen
 that replaces the mod's gets a free pointer.
 
+## Moving the pointer
+
+A screen that puts the pointer on what it edits, as Create's value settings board does
+(`ValueSettingsScreen.setCursor`, which calls `GLFW.glfwSetCursorPos`), moves it with
+`ClientHost::set_pointer(at)`, in GUI pixels, from any hook while a screen is open:
+
+```rust,ignore
+// screen_init_post or screen_mouse_scrolled_pre: the pointer onto the row being edited.
+host.set_pointer([row_x + 8.0, row_y + 4.0]);
+```
+
+- `cursor()` reads the new position at once. The move itself follows the hook, before the next
+  input event or frame, as GLFW's cursor callback follows the call: the next screen mouse events,
+  a drag if a button is held, and `screen_render_post`'s `screen.mouse` are at `at`.
+- The window's pointer goes to `at` times the GUI scale (`Window.getGuiScale`), in window pixels,
+  where Create's `setCursor` puts it. As with GLFW, it moves only while the window has the focus. An
+  agent's run (`--offscreen`, or a window no one has clicked) moves the game's pointer and leaves the
+  person's where it is. `horizon-ctl input-log --origin game` lists each move with the window pixel it
+  went to.
+- It returns `false` and moves nothing when no screen is open, when the world or a mod's screen
+  holds the pointer (`mod_screen_grab_pointer`), for a splitscreen player without the mouse, and for
+  a coordinate that is not finite. A screen that closes before the move cancels it.
+
 ## Book and sign overlay hooks
 
 The active editor has a stable `event.screen.id` in the screen render and input hooks:

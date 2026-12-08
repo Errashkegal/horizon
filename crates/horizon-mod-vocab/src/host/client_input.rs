@@ -17,6 +17,20 @@ pub trait ClientInputClientHost {
     #[access(ClientSetup)]
     fn cursor(&self) -> [f32; 2];
     /// Side: client.
+    /// `GLFW.glfwSetCursorPos` from a screen (Create's `ValueSettingsScreen.setCursor`): moves the
+    /// pointer to `at`, in GUI pixels as `cursor` reads them, while a screen is open and the
+    /// pointer is free. `cursor` reads `at` at once. The move itself comes after the running
+    /// hook, before the next input or frame, as the cursor-position callback vanilla's
+    /// `MouseHandler` then gets: the next screen mouse events (a drag, if a button is held) and
+    /// `screen_render_post`'s `screen.mouse` are at `at`. The window's pointer goes to `at` times
+    /// the GUI scale in window pixels, while the window has the focus (as GLFW's), and not in an
+    /// agent's run (`--offscreen`, a window no one has clicked), which moves the game's pointer
+    /// only. False, with nothing moved, when no screen is open, while a mod screen grabs the
+    /// pointer (`mod_screen_grab_pointer`), for a splitscreen player without the mouse, and for a
+    /// coordinate that is not finite. A screen that closes before the move cancels it.
+    #[access(ClientSetup)]
+    fn set_pointer(&self, at: [f32; 2]) -> bool;
+    /// Side: client.
     /// The saved key and modifiers for an owner-bound registration, or its declared default.
     #[access(ClientSetup)]
     fn mod_key(&self, mod_id: &str, name: &str) -> Option<(String, ClientModifiers)>;

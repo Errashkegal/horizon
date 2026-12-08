@@ -1904,6 +1904,8 @@ struct Game<'a> {
     saved_for_exit: bool,
     /// A mod's read-only screen hook can queue the primary client's quit.
     client_quit: std::cell::Cell<ClientQuit>,
+    /// Where a mod's screen hook moves the pointer next (`set_pointer`), in GUI pixels.
+    pointer_request: std::cell::Cell<Option<(f32, f32)>>,
     pending_save: Option<saving::ClosingSave>,
     /// Scheduled end of the server tick (`MinecraftServer.haveTime`).
     server_tick_deadline: Option<Instant>,
@@ -11765,6 +11767,7 @@ impl<'a> Game<'a> {
             text_selection: Default::default(),
             saved_for_exit: false,
             client_quit: std::cell::Cell::new(ClientQuit::Running),
+            pointer_request: std::cell::Cell::new(None),
             pending_save: None,
             server_tick_deadline: None,
             frame_drawn: true,
