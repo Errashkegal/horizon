@@ -331,25 +331,24 @@ if __name__ == "__main__":
 
 
 class ServerBenchWorldTests(unittest.TestCase):
-    def test_region_landings_sum_the_profile_windows(self):
-        from tools.server_bench import region_landings
-        line = ('[20:37:12] [Server thread/INFO]: regions: wait 1.0 ms, global 2.0 ms, landing 30.0 ms (avg), landing ticks {n} '
-                '(avg 91.0 ms, 1154.7 ms max); tick avg 91.0 p50 60.0 p95 245.5 p99 1142.8 max 1154.7 ms; per tick: split 25.5, '
-                'other 1.0; 150 landings, 4 splits, landed for: {why}')
-        lines = [line.format(n=199, why='region age 625, chat 7'), 'unrelated', line.format(n=1, why='chat 3, region wants 9'),
+    def test_region_windows_sum_the_profile_windows(self):
+        from tools.server_bench import region_windows
+        line = ('[20:37:12] [Server thread/INFO]: regions: region ticks 0 (avg 0.0 p95 0.0 p99 0.0 max 0.0 ms), global 2.0 ms, '
+                'regions 30.0 ms (avg), split ticks {n} (avg 91.0 ms, 1154.7 ms max); tick avg 91.0 p50 60.0 p95 245.5 '
+                'p99 1142.8 max 1154.7 ms; per tick: split 25.5, other 1.0; landed for: {why}')
+        lines = [line.format(n=199, why='no host 7'), 'unrelated', line.format(n=1, why='no host 3'),
                  line.format(n=0, why='')]
-        got = region_landings(lines)
-        self.assertEqual((got['windows'], got['ticks'], got['landing_ticks'], got['landing_share']), (3, 600, 200, 0.333))
-        self.assertEqual(got['reasons'], {'region age': 625, 'chat': 10, 'region wants': 9})
-        self.assertEqual((got['landings'], got['splits']), (450, 12))
-        self.assertIsNone(region_landings(['no profile here']))
+        got = region_windows(lines)
+        self.assertEqual((got['windows'], got['ticks'], got['split_ticks'], got['split_share']), (3, 600, 200, 0.333))
+        self.assertEqual(got['reasons'], {'no host': 10})
+        self.assertIsNone(region_windows(['no profile here']))
 
-    def test_region_landings_read_the_regions_own_ticks(self):
-        from tools.server_bench import region_landings
-        line = ('regions: region ticks {n} (avg {avg} p95 40.0 p99 {p99} max 90.0 ms), global 2.0 ms, landing 0.0 ms (avg), '
-                'landing ticks 0 (avg 0.0 ms, 0.0 ms max); tick avg 3.0 p50 2.0 p95 5.0 p99 9.0 max 12.0 ms; per tick: '
-                'split 0.0, other 1.0; 0 landings, 0 splits, landed for: ')
-        got = region_landings([line.format(n=300, avg='10.0', p99='60.0'), line.format(n=100, avg='30.0', p99='45.0')])
+    def test_region_windows_read_the_regions_own_ticks(self):
+        from tools.server_bench import region_windows
+        line = ('regions: region ticks {n} (avg {avg} p95 40.0 p99 {p99} max 90.0 ms), global 2.0 ms, regions 0.0 ms (avg), '
+                'split ticks 0 (avg 0.0 ms, 0.0 ms max); tick avg 3.0 p50 2.0 p95 5.0 p99 9.0 max 12.0 ms; per tick: '
+                'split 0.0, other 1.0; landed for: ')
+        got = region_windows([line.format(n=300, avg='10.0', p99='60.0'), line.format(n=100, avg='30.0', p99='45.0')])
         self.assertEqual(got['region_ticks'], {'ticks': 400, 'average': 15.0, 'p95': 40.0, 'p99': 60.0, 'max': 90.0})
         self.assertEqual(got['windows'], 2)
 

@@ -86,7 +86,7 @@ pub(super) struct CellState {
     /// The server's thread waits for the game: the region parks after its tick and starts no other until given it
     /// back.
     pub(super) wanted: bool,
-    /// The server's thread let the region go for good (landed, merged, let go): its thread ends.
+    /// The server's thread let the region go for good (landed, merged, ended, let go): its thread ends.
     retired: bool,
     /// Its thread runs.
     thread: bool,
@@ -370,7 +370,7 @@ impl RegionCell {
             } else {
                 due
             });
-            let parks = report.wants.is_some() || report.wants_land;
+            let parks = report.wants.is_some();
             st.report.absorb(report);
             if self.abandoned.load(Ordering::Relaxed) {
                 // Let go while it ticked: nothing of what it holds is saved or kept, and a section it claimed after
@@ -385,7 +385,7 @@ impl RegionCell {
             if let Err(e) = result {
                 st.failed = Some(e);
             }
-            // A region that needs the server's thread (to land, or let go with no player left) waits for it.
+            // A region with no player left waits for the server's thread, which may end it.
             if parks {
                 st.wanted = true;
             }

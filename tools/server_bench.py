@@ -46,8 +46,8 @@ webhook or other secret (only the world folder is copied, never the server's set
 stand where those players stood. The bots are held to `--ready-timeout`: the measure window starts, after
 `--warmup`, only once every bot holds the chunks round it (`ready` in horizon-bots' line), and the run reports
 how long that took (`load_seconds`). `--regions alternate` with `--repeat N` runs regions off and on, one after
-the other and in the opposite order every second round; the report gives each regions-on run's landing ticks and
-the reasons regions came home (`landings`).
+the other and in the opposite order every second round; the report gives each regions-on run's split ticks and
+the reasons regions came home (`region_windows`).
 
 `--profile[=ARGS]` has Horizon record its measure window with `horizon-report ARGS` and attaches the run's record with `horizon-perf attach` (docs/hosting.md).
 
@@ -366,7 +366,7 @@ def tick_query(server):
 
 
 # The server's own profile of region ticking (one line every 200 ticks), and what a problem looks like in its log.
-REGION_WINDOW = re.compile(r'regions: (?:wait|region ticks) .*?landing ticks (\d+) \(.*?; (\d+) landings, (\d+) splits, landed for: ?(.*)$')
+REGION_WINDOW = re.compile(r'regions: region ticks .*?split ticks (\d+) \(.*?; landed for: ?(.*)$')
 # The regions' own ticks in a window, on their threads (each region on its own schedule).
 REGION_OWN_TICKS = re.compile(r'regions: region ticks (\d+) \(avg ([\d.]+) p95 ([\d.]+) p99 ([\d.]+) max ([\d.]+) ms\)')
 REGION_REASON = re.compile(r'\s*(.+?) (\d+)\s*(?:,|$)')
@@ -381,12 +381,12 @@ PROBLEMS = {
 }
 
 
-def region_landings(lines):
-    """What the server's region profile lines (`regions: ...`, one every 200 ticks) say about landings: the
-    ticks they cover, the ticks that landed or split a region, the landings and splits, and why regions came home;
+def region_windows(lines):
+    """What the server's region profile lines (`regions: ...`, one every 200 ticks) say: the ticks they cover, the
+    ticks that split or merged regions, and why regions came home;
     with the regions' own ticks (how many, their average, and the worst window's P99 and max, in ms) when the lines
     have them. None when there is no such line (regions off, or a window too short to log one)."""
-    windows = ticks = landing_ticks = lands = splits = 0
+    windows = ticks = split_ticks = 0
     reasons = {}
     own = {'ticks': 0, 'sum': 0.0, 'p95': 0.0, 'p99': 0.0, 'max': 0.0}
     for line in lines:
@@ -397,10 +397,8 @@ def region_landings(lines):
             continue
         windows += 1
         ticks += REGION_TICKS_PER_WINDOW
-        landing_ticks += int(m.group(1))
-        lands += int(m.group(2))
-        splits += int(m.group(3))
-        for why, n in REGION_REASON.findall(m.group(4)):
+        split_ticks += int(m.group(1))
+        for why, n in REGION_REASON.findall(m.group(2)):
             reasons[why] = reasons.get(why, 0) + int(n)
         o = REGION_OWN_TICKS.search(line)
         if o:
@@ -411,8 +409,8 @@ def region_landings(lines):
                 own[k] = max(own[k], float(o.group(g)))
     if not windows:
         return None
-    out = {'windows': windows, 'ticks': ticks, 'landing_ticks': landing_ticks,
-           'landing_share': round(landing_ticks / ticks, 3), 'landings': lands, 'splits': splits,
+    out = {'windows': windows, 'ticks': ticks, 'split_ticks': split_ticks,
+           'split_share': round(split_ticks / ticks, 3),
            'reasons': dict(sorted(reasons.items(), key=lambda kv: -kv[1]))}
     if own['ticks']:
         out['region_ticks'] = {'ticks': own['ticks'], 'average': round(own['sum'] / own['ticks'], 2),
@@ -878,13 +876,13 @@ def run_once(kind, bots, behaviour, args, out, regions=None):
             'join_ms': summary.get('join_time'),
             'bots_failed': [b for b in summary.get('per_bot', []) if b.get('error')],
             'tick_queries': len(ticks),
-            # With --regions: the server's own profile of its region ticking, one line a 200 ticks (landing
+            # With --regions: the server's own profile of its region ticking, one line a 200 ticks (split
             # ticks, why regions came home, where the tick time goes).
             **({'regions_profile': [l for l in server.since(0) if REGION_WINDOW.search(l)][-6:]} if args.regions_on else {}),
         })
         if args.regions_on:
-            # Landing ticks and the reasons, over the measure window only.
-            result['landings'] = region_landings(server.since(measure_lines))
+            # Split ticks and the reasons, over the measure window only.
+            result['region_windows'] = region_windows(server.since(measure_lines))
         result['regions'] = args.regions_on
         if found := problems(server.since(0)):
             result['problems'] = found
@@ -944,20 +942,20 @@ def sides(kind, regions, round_):
 
 
 def regions_summary(runs):
-    """One line per run that loaded a world or ticked by regions: copy and load time, landing ticks and why."""
+    """One line per run that loaded a world or ticked by regions: copy and load time, split ticks and landings."""
     lines = []
     for r in runs:
-        if 'error' in r or not (r.get('load_seconds') is not None or r.get('landings') or r.get('problems')):
+        if 'error' in r or not (r.get('load_seconds') is not None or r.get('region_windows') or r.get('problems')):
             continue
         parts = [f'{r["server"]} {r["behaviour"]} {r["bots"]} round {r.get("round", 0)}:']
         if r.get('load_seconds') is not None:
             parts.append(f'copy {r.get("world_copy_seconds")} s, bots held their chunks after {r["load_seconds"]} s')
-        landings = r.get('landings')
-        if landings:
-            why = ', '.join(f'{k} {v}' for k, v in landings['reasons'].items()) or 'none'
-            parts.append(f'landing ticks {landings["landing_ticks"]}/{landings["ticks"]} ({landings["landing_share"]:.0%}), '
-                         f'{landings["landings"]} landings, {landings["splits"]} splits; reasons: {why}')
-            own = landings.get('region_ticks')
+        windows = r.get('region_windows')
+        if windows:
+            why = ', '.join(f'{k} {v}' for k, v in windows['reasons'].items()) or 'none'
+            parts.append(f'split ticks {windows["split_ticks"]}/{windows["ticks"]} ({windows["split_share"]:.0%}); '
+                         f'landed for: {why}')
+            own = windows.get('region_ticks')
             if own:
                 parts.append(f'region ticks {own["ticks"]}: avg {own["average"]} p95 {own["p95"]} p99 {own["p99"]} '
                              f'max {own["max"]} ms (worst window)')
@@ -1094,7 +1092,7 @@ def main():
               f'{r["bots_joined"]!s:>6} {(r.get("join_ms") or {}).get("p50_ms")!s:>7}')
     summary = regions_summary(runs)
     if summary:
-        print(f'\nLoading and landings (landing ticks: ticks that landed or split a region, of the ticks logged):')
+        print('\nLoading and regions (split ticks: ticks that split or merged regions, of the ticks logged):')
         print('\n'.join(summary))
     built = [r for r in runs if 'block_changes' in r]
     if built:

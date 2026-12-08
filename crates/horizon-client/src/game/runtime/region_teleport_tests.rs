@@ -409,7 +409,7 @@ fn until(game: &mut Game<'_>, what: &str, secs: u64, mut done: impl FnMut(&mut G
                         d.id(),
                         s.games
                             .iter()
-                            .map(|x| (x.uid, x.conns.clone(), x.landed, x.game.is_none()))
+                            .map(|x| (x.uid, x.conns.clone(), x.game.is_none()))
                             .collect::<Vec<_>>(),
                     )
                 })
@@ -1012,14 +1012,6 @@ fn bots_exploring_in_separate_regions_load_their_terrain_without_landing() {
         // They did walk: the server holds each where the walk ended, hundreds of blocks on.
         assert!(find(&mut game, "Alpha").unwrap().position[0] > 500.0);
         assert!(find(&mut game, "Bravo").unwrap().position[2] > 500.0);
-        for why in ["terrain", "area"] {
-            assert_eq!(
-                game.regions.prof.landed_for(why),
-                0,
-                "no landing for {why}: {:?}",
-                game.regions.prof.landed_for("region wants")
-            );
-        }
         // Every chunk in a bot's view is in its region's world and lit.
         for b in &bots {
             let h = find(&mut game, b.name).unwrap();
@@ -1225,26 +1217,6 @@ fn a_big_fill_in_a_whole_level_converges_to_the_light_of_its_blocks() {
     });
 }
 
-/// How often regions came home for the reasons that stood for a player's connection, a join, a leave, a death, a
-/// respawn or a line of chat.
-fn connection_landings(game: &Game<'_>) -> Vec<(&'static str, u32)> {
-    [
-        "packet",
-        "chat",
-        "guest here",
-        "region wants",
-        "command",
-        "payload",
-        "native mod",
-        "level-wide",
-        "duplicate login",
-        "teleport",
-    ]
-    .iter()
-    .map(|why| (*why, game.regions.prof.landed_for(why)))
-    .collect()
-}
-
 /// Runs `f` on the game of the region that holds the player `name`, while it is at rest between two ticks.
 fn in_region<R>(game: &mut Game<'_>, name: &str, f: impl FnOnce(&mut Game<'_>) -> R) -> Option<R> {
     for set in game.regions.resident.values_mut() {
@@ -1333,8 +1305,6 @@ fn players_join_leave_die_respawn_chat_and_change_the_tab_list_across_regions_wi
             region_of(&mut game, "Bravo"),
             region_of(&mut game, "Charlie")
         );
-        // Whatever landed to set this up is not what is measured.
-        let base = connection_landings(&game);
 
         // A join: Echo logs in while the regions are out, at the spawn where Alpha's region holds the ground.
         let echo = join_bot(&mut game, port, "Echo");
@@ -1520,12 +1490,6 @@ fn players_join_leave_die_respawn_chat_and_change_the_tab_list_across_regions_wi
                 .unwrap_or(false)
         });
 
-        // None of it brought a region home.
-        let end = connection_landings(&game);
-        assert_eq!(
-            base, end,
-            "no landing for a join, chat, the list, a leave, a death or a respawn"
-        );
         for b in [&alpha, &bravo, &delta, &echo] {
             assert!(
                 b.seen.lock().unwrap().left.is_none(),
@@ -1675,8 +1639,6 @@ fn commands_reach_players_in_other_regions_and_levels_and_the_teleport_table_pas
                     && echo.dimension() == end
             },
         );
-        // Whatever landed to set this up is not what is measured.
-        let base = connection_landings(&game);
 
         let at =
             |g: &mut Game<'_>, n: &str| find(g, n).map(|h| (h.position, h.dimension, h.region));
@@ -1826,12 +1788,6 @@ fn commands_reach_players_in_other_regions_and_levels_and_the_teleport_table_pas
             charlie.seen.lock().unwrap().deaths > deaths
                 && told(alpha, "commands.kill.success") >= 1
         });
-        // Nothing waited for a region to come home.
-        assert_eq!(
-            connection_landings(&game),
-            base,
-            "no landing for the teleports or the commands"
-        );
         for b in &bots {
             assert!(
                 b.seen.lock().unwrap().left.is_none(),
@@ -2039,10 +1995,6 @@ fn two_players_walk_together_until_their_regions_merge_and_apart_until_they_spli
             game.regions.ids.load(std::sync::atomic::Ordering::Relaxed) > regions_made,
             "the split made a new region"
         );
-        // None of it came home: the merge and the split were the regions' own.
-        for why in ["region wants", "no host"] {
-            assert_eq!(game.regions.prof.landed_for(why), 0, "landed for {why}");
-        }
         let alpha_at = find(&mut game, "Alpha").unwrap().position;
         let bravo_at = find(&mut game, "Bravo").unwrap().position;
         assert!(bravo_at[0] > 400.0, "Bravo walked back east: {bravo_at:?}");
@@ -2482,7 +2434,6 @@ fn a_raid_runs_its_waves_and_its_bar_in_the_region_of_its_village_with_no_landin
                 g.ui.difficulty = 1;
                 g.world.health_rules.difficulty = horizon_world::food::Difficulty::Easy;
             });
-        let base = connection_landings(&game);
         let (bx, bz) = (4800, 5);
         // The ground around the village loaded in Bravo's region: a wave is spawned within a few blocks of it, on
         // loaded and entity-ticking chunks (`findRandomSpawnPos`), and the countdown is cut short below.
@@ -2601,7 +2552,6 @@ fn a_raid_runs_its_waves_and_its_bar_in_the_region_of_its_village_with_no_landin
             "{bars:?}"
         );
         assert!(raid_bars(&bots[0]).is_empty(), "Alpha saw no raid bar");
-        assert_eq!(connection_landings(&game), base, "no region landed");
     });
 }
 
@@ -2915,7 +2865,6 @@ fn the_dragon_fight_runs_in_the_region_that_holds_the_island_with_no_landing() {
                 w.holds_fight() && w.dragon.as_ref().is_some()
             }) == Some(true)
         });
-        let base = connection_landings(&game);
         let elsewhere = in_region(&mut game, "Charlie", |w| {
             w.fight.is_elsewhere() && w.dragon.as_ref().is_none()
         });
@@ -2977,7 +2926,6 @@ fn the_dragon_fight_runs_in_the_region_that_holds_the_island_with_no_landing() {
                         .is_some_and(|k| matches!(k, horizon_core::nbt::Tag::Byte(1)))
                 })
         });
-        assert_eq!(connection_landings(&game), base, "no region landed");
     });
 }
 
@@ -3036,7 +2984,6 @@ fn a_map_and_locate_used_from_two_regions_at_once_lose_nothing_and_land_nothing(
         let mut resources = None;
         let (mut game, bots, _) =
             regions_apart_seeing(&mut resources, "region-map", &["Alpha", "Bravo"], 2, |_| {});
-        let base = connection_landings(&game);
         game.maps.data.insert(
             7,
             crate::game::maps::MapData::fresh(0.0, 0.0, 0, "minecraft:overworld"),
@@ -3093,7 +3040,6 @@ fn a_map_and_locate_used_from_two_regions_at_once_lose_nothing_and_land_nothing(
             })
         });
         assert_eq!(regions_of(&game, Dim::Overworld), 2);
-        assert_eq!(connection_landings(&game), base, "no region landed");
     });
 }
 
@@ -3250,8 +3196,6 @@ fn a_portal_walk(regions: bool) -> [usize; 4] {
         y + 2
     ));
     ticks(&mut game, "the portal built", 20);
-    let landed = connection_landings(&game);
-    let wanted = game.regions.prof.landed_for("region wants");
     let (cx, cz) = (f64::from(x) + 0.5, f64::from(z) + 0.5);
     bots[0].command(&format!("summon minecraft:cow {cx} {y} {cz}"));
     bots[0].command(&format!(
@@ -3287,14 +3231,6 @@ fn a_portal_walk(regions: bool) -> [usize; 4] {
     until(&mut game, "Alpha's client in the Nether", 120, |_| {
         bots[0].dimension() == "minecraft:the_nether"
     });
-    if regions {
-        assert_eq!(
-            game.regions.prof.landed_for("region wants"),
-            wanted,
-            "the trips are the server thread's without the region coming home"
-        );
-        assert_eq!(connection_landings(&game), landed);
-    }
     // Nothing went through twice.
     assert_eq!(nether_census(&mut game), census);
     census
@@ -3487,8 +3423,6 @@ fn a_ridden_portal_walk(ride: Ride) -> [usize; 2] {
         }
     }
     ticks(&mut game, "the portal built", 20);
-    let landed = connection_landings(&game);
-    let wanted = game.regions.prof.landed_for("region wants");
     // The vehicle (and the pig on it) beside Alpha, outside the portal (in the pool, when there is one): Alpha
     // sits on it, and it is moved into the portal with them.
     let (cx, cz) = (f64::from(x) + 0.5, f64::from(z) + 0.5);
@@ -3532,12 +3466,6 @@ fn a_ridden_portal_walk(ride: Ride) -> [usize; 2] {
     });
     // Let anything that would follow, or come back, show.
     ticks(&mut game, "the others' time to follow", 100);
-    assert_eq!(
-        game.regions.prof.landed_for("region wants"),
-        wanted,
-        "the ridden vehicle's trip needs no region home"
-    );
-    assert_eq!(connection_landings(&game), landed);
     let riding = at_alphas_game(&mut game, |w, v| {
         let v = v?;
         let pig_mounted = w
@@ -4094,7 +4022,6 @@ fn a_native_mod_reaches_players_in_every_region_and_its_tasks_run_where_their_pl
                         .iter()
                         .all(|n| find(g, n).is_some_and(|h| h.region.is_some()))
             });
-            let base = connection_landings(&game);
             // Delta's client loaded (their far terrain may still be on its way: before it, a player's moves and input
             // count for nothing, as in vanilla), and they step on in their own region: the global tick reads where they
             // are now, not where they were handed over.
@@ -4190,8 +4117,6 @@ fn a_native_mod_reaches_players_in_every_region_and_its_tasks_run_where_their_pl
                 heard.lock().unwrap().region_posts > 0,
                 "level_tick_post ran in the regions"
             );
-            let end = connection_landings(&game);
-            assert_eq!(base, end, "a native mod brought no region home");
             for b in [&alpha, &bravo, &delta] {
                 let seen = b.seen.lock().unwrap();
                 assert!(seen.left.is_none(), "{} was kicked", b.name);

@@ -9,36 +9,34 @@ recently active players (tools/world_players.py), starts Horizon's server on the
 (127.0.0.1 only, backups and the Discord webhook off: the copy's settings are server_bench's, never the original's)
 and checks, in order:
 
-1. **Dead players.** Two bots that never respawn (`horizon-bots --no-respawn`) are killed; for 90 s nobody types a
-   console command, and the regions must not land for `region wants` more than a handful of ticks.
-2. **The teleports of the review's table**, typed by two operator bots as a player types them (never on the
-   console, since a console command lands regions and would hide the path): overworld to another overworld region,
+1. **The teleports of the review's table**, typed by two operator bots as a player types them (never on the
+   console, whose commands take another path): overworld to another overworld region,
    overworld to a player in the End, End to another End region, End to a player in the overworld (the row that
    failed: "No entity was found"), End to a player in the overworld again from the End by `execute in`, with
    at least 40 s between a console command (the check that the player arrived, read after each teleport) and the
    next teleport.
-3. **No `entity ids exhausted`, no panic, no failed region** for the whole run (`--minutes`, 30 by default), with
+2. **No `entity ids exhausted`, no panic, no failed region** for the whole run (`--minutes`, 30 by default), with
    the crowd walking on foot (`roam`) and saying a line a minute.
-4. **A save and a restart.** `save-all flush` and `stop`; the log must not say `regions: save lost entities` or an
+3. **A save and a restart.** `save-all flush` and `stop`; the log must not say `regions: save lost entities` or an
    error; the server starts again on the same folder, the bots stand where they were saved, and every player's
    dimension, position and inventory must be the same after a second save as before the stop.
 
 With `--more`, a third operator bot (Tester2, on a cloned overworld player's place) also types, in its own region,
 and the server checks what came of it, before the stop and again after the restart (where it must have been kept):
 
-5. **Border terrain.** A 129-block line of glass laid across two 64-block region sections, read back at every
+4. **Border terrain.** A 129-block line of glass laid across two 64-block region sections, read back at every
    16 blocks.
-6. **A chest** set with five diamonds in its first slot.
-7. **A furnace** set with three raw iron and a coal, ticked by the region until it holds three iron ingots.
-8. **A villager's trade.** A farmer summoned with one offer (an emerald for six bread), kept with its offer. The bots
+5. **A chest** set with five diamonds in its first slot.
+6. **A furnace** set with three raw iron and a coal, ticked by the region until it holds three iron ingots.
+7. **A villager's trade.** A farmer summoned with one offer (an emerald for six bread), kept with its offer. The bots
    cannot open a merchant's window, so no trade is made: what is checked is that the villager and its offer are kept.
-9. **A nether portal**, built of obsidian and lit with fire by the tester, who then stands in it and must be taken to
+8. **A nether portal**, built of obsidian and lit with fire by the tester, who then stands in it and must be taken to
    the Nether; a typed `execute in` brings them back.
 
 The `smp` native mod is not covered here: it needs an engine exported for it (docs/native-mods.md).
 
 The report (`report.json` in --out) has every check's outcome and numbers: the time the bots took to hold their
-chunks, MSPT, the landing ticks and their reasons, the problems the log showed. The exit code is 1 when a check
+chunks, MSPT, the split ticks and any landings, the problems the log showed. The exit code is 1 when a check
 failed. A check that could not run (the world has no player in the End, say) fails, it is not skipped.
 
 `make-world` builds a stand-in world for a machine without the real one: a server on a fresh world, N bots (Seed0..,
@@ -76,8 +74,6 @@ OVERWORLD, NETHER, END = 'minecraft:overworld', 'minecraft:the_nether', 'minecra
 STEP, READ_AFTER, READ_FOR = 120, 30, 45
 # How near the target a teleported player must be: the bots walk (roam) a few dozen blocks.
 NEAR = 90.0
-# Ticks a dead player's region may land for `region wants` in the quiet window (all windows summed).
-DEAD_LANDINGS_ALLOWED = 5
 POS = re.compile(r'has the following entity data: \[(-?[0-9.eE+-]+)d, (-?[0-9.eE+-]+)d, (-?[0-9.eE+-]+)d\]')
 DIM = re.compile(r'has the following entity data: "([a-z_:]+)"')
 COUNT = re.compile(r'#n has (\d+) \[chk\]')
@@ -279,23 +275,7 @@ def check(args):
         checks.add('every bot holds its chunks', True, f'{report["load_seconds"]} s after the first joined')
         run_start = time.time()
 
-        # 1. A dead player's region does not land for it tick after tick.
-        dead, dead_lines = start_bots(args, port, 'Dead', 2, 'stand', 400, out / 'dead.json', ['--no-respawn'], join_every=1)
-        time.sleep(20)
-        for n in ('Dead0', 'Dead1'):
-            server.console(f'kill {n}')
-        time.sleep(15)
-        mark = server.count()
-        time.sleep(90)
-        landings = sb.region_landings(server.since(mark))
-        report['dead_landings'] = landings
-        if args.regions == 'on':
-            wants = (landings or {}).get('reasons', {}).get('region wants', 0)
-            checks.add('dead players do not land their region every tick', landings is not None and wants <= DEAD_LANDINGS_ALLOWED,
-                       f'region wants {wants} in {(landings or {}).get("ticks")} ticks')
-        stop_bots(dead)
-
-        # 2. The teleport table, typed by the testers themselves.
+        # 1. The teleport table, typed by the testers themselves.
         if plan:
             quiet_from = time.time()
             testers = {}
@@ -329,12 +309,12 @@ def check(args):
             for who in testers:
                 stop_bots(testers[who][0])
 
-        # 5-9. What a player builds and uses in their own region (--more).
+        # 4-8. What a player builds and uses in their own region (--more).
         site = None
         if args.more:
             site = more_steps(args, port, server, checks, report, out, cloned['Tester2']['pos'])
 
-        # 3. The run: no id exhaustion, panic or failed region.
+        # 2. The run: no id exhaustion, panic or failed region.
         while time.time() - run_start < watch:
             time.sleep(30)
             if server.process.poll() is not None:
@@ -343,13 +323,13 @@ def check(args):
                 break
         report['problems'] = sb.problems(server.since(0))
         report['mspt'] = sb.tick_query(server)
-        report['landings'] = sb.region_landings(server.since(0))
+        report['region_windows'] = sb.region_windows(server.since(0))
         checks.add(f'{minutes} minutes with no `entity ids exhausted`', not report['problems'].get('entity_ids_exhausted'),
                    f'{round((time.time() - run_start) / 60, 1)} minutes')
         bad = {k: v for k, v in report['problems'].items() if k != 'entity_ids_exhausted'}
         checks.add('no entity pass left lifted, panic, failed region or lost entities on a save', not bad, json.dumps(bad))
 
-        # 4. Save, stop, start again, save again: nothing lost.
+        # 3. Save, stop, start again, save again: nothing lost.
         before_count = entity_count(server)
         server.console('save-all flush')
         time.sleep(15)

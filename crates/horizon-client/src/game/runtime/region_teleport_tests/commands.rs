@@ -147,7 +147,6 @@ fn commands_on_blocks_scores_and_functions_run_where_they_belong_with_no_landing
                     && block_near(g, "Charlie", [-4801, yi, 4800]).is_some()
             },
         );
-        let base = connection_landings(&game);
 
         // A block on Bravo's ground, typed by Alpha at the spawn: Bravo's region places it.
         alpha.command(&format!("setblock 4801 {yi} 5 minecraft:gold_block"));
@@ -304,12 +303,6 @@ fn commands_on_blocks_scores_and_functions_run_where_they_belong_with_no_landing
         until(&mut game, "Charlie kicked", 180, |_| {
             charlie.seen.lock().unwrap().left.is_some()
         });
-
-        assert_eq!(
-            connection_landings(&game),
-            base,
-            "no landing for the commands on blocks, scores, storage, the function or the kick"
-        );
     });
 }
 
@@ -376,7 +369,6 @@ fn selectors_that_pick_a_few_or_filter_find_entities_and_players_in_every_region
         until(&mut game, "Bravo's ground in their region", 180, |g| {
             block_near(g, "Bravo", [4803, yi, 5]).is_some()
         });
-        let base = connection_landings(&game);
 
         game.console_run_line("scoreboard objectives add pts dummy");
         game.console_run_line(&format!(
@@ -459,8 +451,6 @@ fn selectors_that_pick_a_few_or_filter_find_entities_and_players_in_every_region
             Some(1),
             "the test read Bravo's score"
         );
-
-        assert_eq!(connection_landings(&game), base, "no landing for the picks");
     });
 }
 

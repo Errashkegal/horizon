@@ -49,12 +49,10 @@ pub(super) enum Step {
     Pre,
     /// The network: the hub's packets read at the start of the world tick.
     Net,
-    /// Working out the regions, and splitting the level into them (the tick after a landing).
+    /// Working out the regions, splitting the level into them and merging them.
     Split,
     /// The regions' turn: what they reported read, settings and work for their next ticks given to them.
     Copy,
-    /// The regions coming home: the level and the players put back.
-    Land,
     /// What no region owns, ticked serially: with no regions, the whole level.
     Leftover,
     /// The server hub's own tick: its players' updates and packets out.
@@ -62,7 +60,7 @@ pub(super) enum Step {
     /// The world tick's later phases: sculk, sleep, the End, particles, bossbars.
     Late,
 }
-const STEPS: usize = 12;
+const STEPS: usize = 11;
 const NAMES: [&str; STEPS] = [
     "prelude",
     "stream",
@@ -72,7 +70,6 @@ const NAMES: [&str; STEPS] = [
     "net",
     "split",
     "copy",
-    "land",
     "leftover",
     "lan",
     "late",
@@ -85,17 +82,12 @@ pub(super) struct TickProfile {
     cur: [f32; STEPS],
     ticks: u32,
     sum: [f32; STEPS],
-    /// Every tick's total (ms) and whether it landed or split regions.
+    /// Every tick's total (ms) and whether it split or merged regions.
     totals: Vec<(f32, bool)>,
     /// Whether regions were resident at any point of the window.
     resident: bool,
     /// Why regions came home, by reason, this window.
     reasons: Vec<(&'static str, u32)>,
-    /// The same since the server started: what a test reads.
-    reasons_total: Vec<(&'static str, u32)>,
-    /// Ticks this window that landed regions, and ticks that split the level.
-    lands: u32,
-    splits: u32,
     started: Option<Instant>,
     /// Regions that ended with nothing left in them, since the server started.
     ended: u32,
@@ -117,11 +109,9 @@ impl TickProfile {
 
     /// Notes why regions come home this tick.
     pub fn landed_because(&mut self, why: &'static str) {
-        for list in [&mut self.reasons, &mut self.reasons_total] {
-            match list.iter_mut().find(|r| r.0 == why) {
-                Some(r) => r.1 += 1,
-                None => list.push((why, 1)),
-            }
+        match self.reasons.iter_mut().find(|r| r.0 == why) {
+            Some(r) => r.1 += 1,
+            None => self.reasons.push((why, 1)),
         }
     }
 
@@ -147,15 +137,6 @@ impl TickProfile {
         self.ended
     }
 
-    /// How many times regions came home for `why` since the server started.
-    #[cfg(test)]
-    pub fn landed_for(&self, why: &str) -> u32 {
-        self.reasons_total
-            .iter()
-            .find(|r| r.0 == why)
-            .map_or(0, |r| r.1)
-    }
-
     /// Notes that regions are resident this tick.
     pub fn note_resident(&mut self) {
         self.resident = true;
@@ -167,16 +148,12 @@ impl TickProfile {
             return;
         };
         let total = started.elapsed().as_secs_f32() * 1000.0;
-        let lands = self.cur[Step::Land as usize] > 0.0;
-        let splits = self.cur[Step::Split as usize] > 0.0;
-        self.lands += u32::from(lands);
-        self.splits += u32::from(splits);
-        let landing = lands || splits;
+        let split = self.cur[Step::Split as usize] > 0.0;
         for (s, c) in self.sum.iter_mut().zip(self.cur.iter_mut()) {
             *s += *c;
             *c = 0.0;
         }
-        self.totals.push((total, landing));
+        self.totals.push((total, split));
         self.ticks += 1;
         if self.ticks >= WINDOW {
             self.report();
@@ -189,8 +166,6 @@ impl TickProfile {
         let resident = std::mem::take(&mut self.resident);
         let sum = std::mem::take(&mut self.sum);
         let reasons = std::mem::take(&mut self.reasons);
-        let (lands, splits) = (self.lands, self.splits);
-        (self.lands, self.splits) = (0, 0);
         self.ticks = 0;
         let (rn, ravg, rp95, rp99, rmax) = region_tick_stats();
         if !resident {
@@ -200,9 +175,9 @@ impl TickProfile {
         sorted.sort_by(f32::total_cmp);
         let at = |p: f32| sorted[((sorted.len() as f32 * p) as usize).min(sorted.len() - 1)];
         let tick_total: f32 = totals.iter().map(|t| t.0).sum();
-        let landing: Vec<f32> = totals.iter().filter(|t| t.1).map(|t| t.0).collect();
-        let landing_max = landing.iter().copied().fold(0.0, f32::max);
-        let landing_avg = landing.iter().sum::<f32>() / landing.len().max(1) as f32;
+        let split: Vec<f32> = totals.iter().filter(|t| t.1).map(|t| t.0).collect();
+        let split_max = split.iter().copied().fold(0.0, f32::max);
+        let split_avg = split.iter().sum::<f32>() / split.len().max(1) as f32;
         let steps: Vec<String> = NAMES
             .iter()
             .zip(sum)
@@ -215,10 +190,10 @@ impl TickProfile {
         let global =
             (sum[Step::Leftover as usize] + sum[Step::Lan as usize] + sum[Step::Late as usize]) / n;
         log::info!(
-            "regions: region ticks {rn} (avg {ravg:.1} p95 {rp95:.1} p99 {rp99:.1} max {rmax:.1} ms), global {global:.1} ms, landing {:.1} ms (avg), landing ticks {} (avg {landing_avg:.1} ms, {landing_max:.1} ms max); \
-             tick avg {:.1} p50 {:.1} p95 {:.1} p99 {:.1} max {:.1} ms; per tick: {}, other {:.1}; {lands} landings, {splits} splits, landed for: {}",
-            (sum[Step::Land as usize] + sum[Step::Split as usize] + sum[Step::Copy as usize]) / n,
-            landing.len(),
+            "regions: region ticks {rn} (avg {ravg:.1} p95 {rp95:.1} p99 {rp99:.1} max {rmax:.1} ms), global {global:.1} ms, regions {:.1} ms (avg), split ticks {} (avg {split_avg:.1} ms, {split_max:.1} ms max); \
+             tick avg {:.1} p50 {:.1} p95 {:.1} p99 {:.1} max {:.1} ms; per tick: {}, other {:.1}; landed for: {}",
+            (sum[Step::Split as usize] + sum[Step::Copy as usize]) / n,
+            split.len(),
             tick_total / n,
             at(0.5),
             at(0.95),
@@ -238,7 +213,7 @@ impl TickProfile {
 /// A server-thread split that takes longer than this (ms) is logged with where its time went.
 pub(super) const SLOW_SPLIT_MS: f32 = 50.0;
 
-/// The parts of one split, merge or relend on the server's thread, timed one after the other: `finish` logs a
+/// The parts of one split or merge on the server's thread, timed one after the other: `finish` logs a
 /// line naming each part when the whole took longer than [`SLOW_SPLIT_MS`], so the cost of a slow one is named.
 pub(super) struct SplitLaps {
     kind: &'static str,

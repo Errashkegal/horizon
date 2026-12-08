@@ -106,7 +106,7 @@ impl Game<'_> {
         let Some(owner) = set.shared.map.owner_of_chunk(chunk) else {
             return;
         };
-        if !set.games.iter().any(|s| s.uid == owner.id && !s.landed) {
+        if !set.games.iter().any(|s| s.uid == owner.id) {
             return;
         }
         let Some(host) = self.lan.as_mut() else {

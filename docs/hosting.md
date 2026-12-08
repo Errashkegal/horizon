@@ -962,16 +962,13 @@ waits for the global tick, and it waits for no region. Work for another region (
 entity crossing over, a mod's task) is sent there as a task and runs at that region's next tick, a tick or two later
 than without regions.
 
-**What still brings a region back to the server thread.** Nothing on a timer, no command, no chat line, no join,
-leave, death or respawn, no save and no native mod; a trip between levels (a portal, the End's exit), a vehicle with
-players on it going through a portal, and an End gateway's jump to ground outside the region are the hand-off of the
-players and the arrival of the vehicle to where they land, not a landing. These do bring a region back, and only the
-region concerned, for one tick:
-
-- an entity arriving through a portal whose exit search waits more than 10 seconds for ground the region does not
-  hold;
-- closing the world (a dedicated server's `stop` brings none back) and the save on exit: every region comes back and
-  the whole level is saved once the ticks have ended. These two are the only landings left in normal play.
+**What brings a region back to the server thread.** Nothing in play: no timer, command, chat line, join, leave,
+death, respawn, save or native mod. A trip between levels (a portal, the End's exit), a vehicle with players on it
+going through a portal, and an End gateway's jump to ground outside the region are the hand-off of the players and
+the arrival of the vehicle to where they land, not a landing. An entity arriving through a portal whose exit search
+waits more than 10 seconds for ground the region does not hold lands in the region's own ground. Only closing the
+world (a dedicated server's `stop` brings none back) and the save on exit land the regions: every region comes back
+and the whole level is saved once the ticks have ended.
 
 **Order and randomness.** Regions tick at the same time, so what happens in one region and in another in the same
 tick has no order between them. Each region has a random of its own (the level's, and the one block ticks use),

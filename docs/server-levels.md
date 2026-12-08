@@ -201,7 +201,7 @@ pick one player (the trader, the cats, the patrols) or each player (the phantoms
 region used to run its own copy, so 200 regions attempted 200 times as often. Now the global tick counts, rolls
 the chance, and sends the attempt to one region as a *grant*: the region is picked with odds in proportion to
 its living players, and the region picks one of its own players, so a player's odds are vanilla's. A grant is a
-ticket the region claims once; one that is not claimed in 40 ticks (its region merged or landed) is given to
+ticket the region claims once; one that is not claimed in 40 ticks (its region merged or ended) is given to
 another. The region does the rest of vanilla's function (the spawn position, the village and biome checks, the
 mobs) and tells the global tick whether it spawned, for the trader's chance. The village siege is decided on the
 global tick (one night in ten at midnight); the first region with a player standing in a village claims it and

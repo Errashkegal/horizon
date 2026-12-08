@@ -9,15 +9,6 @@ use horizon_client::server::user_lists::{
 };
 use horizon_core::nbt::{Compound, Tag};
 
-/// Every landing since the server started, whatever its reason.
-fn landings(game: &Game<'_>) -> Vec<(&'static str, u32)> {
-    let mut all = connection_landings(game);
-    for why in ["empty", "level-wide", "duplicate login", "terrain", "save"] {
-        all.push((why, game.regions.prof.landed_for(why)));
-    }
-    all
-}
-
 /// The reason a bot was disconnected with, spelled out, holds `key`.
 fn left_with(bot: &Bot, key: &str) -> bool {
     bot.seen
@@ -108,7 +99,6 @@ fn the_scoreboard_teams_storage_and_bars_are_the_global_ticks_and_every_region_c
             bot(&bots, "Bravo"),
             bot(&bots, "Charlie"),
         );
-        let base = landings(&game);
 
         // The global tick's board: an objective on the sidebar, a score, a team with Alpha on it; and a bar.
         game.load_scoreboard();
@@ -272,7 +262,6 @@ fn the_scoreboard_teams_storage_and_bars_are_the_global_ticks_and_every_region_c
             !charlie.seen.lock().unwrap().bars.iter().any(|x| x.0 == bar),
             "Charlie was not told of the bar"
         );
-        assert_eq!(base, landings(&game), "no region came home");
     });
 }
 
@@ -317,7 +306,6 @@ fn the_lists_logins_respawns_difficulty_and_spectators_cross_regions_and_levels_
         let [alpha, bravo, charlie, delta, echo, _foxtrot] = &bots[..] else {
             unreachable!()
         };
-        let base = landings(&game);
         let (joined, ended) = (game.regions.prof.joined(), game.regions.prof.ended());
 
         // An op made on the server's thread reaches Bravo in their region.
@@ -443,7 +431,6 @@ fn the_lists_logins_respawns_difficulty_and_spectators_cross_regions_and_levels_
                 && find(g, "Bravo").is_none()
         });
 
-        assert_eq!(base, landings(&game), "no region came home");
         for b in [alpha, charlie, &echo_again] {
             assert!(
                 b.seen.lock().unwrap().left.is_none(),

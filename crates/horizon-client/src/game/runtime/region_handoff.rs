@@ -18,7 +18,7 @@ use horizon_core::fast_hash::FxHashSet;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-/// Region `k`'s game is at rest between two ticks: held by the server's thread, not landed. One in its tick is asked
+/// Region `k`'s game is at rest between two ticks: held by the server's thread. One in its tick is asked
 /// to park after it.
 fn at_rest(slot: &mut Slot) -> bool {
     slot.at_rest()
@@ -100,8 +100,7 @@ impl Game<'_> {
             return;
         }
         self.arrive_player(super::commands::Target::Guest(conn), arrival);
-        // A trip into another level is made now, with the other level's regions still out: left queued, it
-        // would bring every region home when this tick came to look at what they have to say.
+        // A trip into another level is made now, with the other level's regions still out.
         if arrival.dim != from {
             self.run_level_teleports();
         }
@@ -138,12 +137,11 @@ impl Game<'_> {
     }
 
     /// Places each player the server's game holds in this level, in the region that owns the ground they stand
-    /// on: a player who arrived by a command, a portal, a respawn or a hand-off. Whether any is left that no
-    /// region could take now (its game still ticks, or no spare game is made yet): the level's regions come home
-    /// for it, as before.
-    pub(super) fn route_strays(&mut self, set: &mut ResidentSet) -> bool {
+    /// on: a player who arrived by a command, a portal, a respawn or a hand-off. One no region can take now (its
+    /// game still ticks, or no spare game is made yet) waits for a later turn.
+    pub(super) fn route_strays(&mut self, set: &mut ResidentSet) {
         let Some(host) = self.lan.as_ref() else {
-            return false;
+            return;
         };
         let strays: Vec<u32> = host
             .hub
@@ -152,42 +150,41 @@ impl Game<'_> {
             .filter(|g| host.hub.here(g) && !set.games.iter().any(|s| s.conns.contains(&g.conn)))
             .map(|g| g.conn)
             .collect();
-        let mut left = false;
         for conn in strays {
-            left |= !self.place_in_set(set, conn);
+            self.place_in_set(set, conn);
         }
-        left
     }
 
     /// The player on `conn`, held by the server's game, given to the region of `set` that owns their chunk, or
-    /// to a new one when none does. False when it could not be done this tick.
-    fn place_in_set(&mut self, set: &mut ResidentSet, conn: u32) -> bool {
+    /// to a new one when none does, if that can be done this tick.
+    fn place_in_set(&mut self, set: &mut ResidentSet, conn: u32) {
         let Some(chunk) = self
             .lan
             .as_ref()
             .and_then(|h| h.hub.guest(conn))
             .map(|g| g.chunk())
         else {
-            return false;
+            return;
         };
         let Some(owner) = set.shared.map.owner_of_chunk(chunk) else {
-            return self.new_region_for(set, conn);
+            self.new_region_for(set, conn);
+            return;
         };
         let Some(k) = set.games.iter().position(|s| s.uid == owner.id) else {
-            return false;
+            return;
         };
         if !at_rest(&mut set.games[k]) {
-            return false;
+            return;
         }
         let dim = self.dim;
         let Some(mut host) = self.lan.take() else {
-            return false;
+            return;
         };
         let guests = host.hub.lend_guest(conn);
         let slot = &mut set.games[k];
         let Some(w) = slot.game.as_deref_mut() else {
             self.lan = Some(host);
-            return false;
+            return;
         };
         let mut shell = w.lan.take().unwrap_or_else(|| host.region_shell());
         host.lend_region(&mut shell, &[conn], &[], dim, guests);
@@ -202,23 +199,22 @@ impl Game<'_> {
             "regions: player on connection {conn} handed to region {}",
             owner.id
         );
-        true
     }
 
     /// A region of its own, from a spare game, for the player on `conn` (and any other player of the server's
-    /// game whose ground it covers): the places no region owns. False while no spare game is ready: the server's
+    /// game whose ground it covers): the places no region owns. Nothing while no spare game is ready: the server's
     /// thread makes one meanwhile.
-    fn new_region_for(&mut self, set: &mut ResidentSet, conn: u32) -> bool {
+    fn new_region_for(&mut self, set: &mut ResidentSet, conn: u32) {
         let dim = self.dim;
         let Some(host) = self.lan.as_ref() else {
-            return false;
+            return;
         };
         let Some(chunk) = host.hub.guest(conn).map(|g| g.chunk()) else {
-            return false;
+            return;
         };
         let view = host.hub.config.view_distance.clamp(2, 32) + 1;
         let Some(mut w) = self.regions.spares.take() else {
-            return false;
+            return;
         };
         let levels = self.tickets.levels();
         let ticking = self
@@ -245,12 +241,12 @@ impl Game<'_> {
         }
         if area.is_empty() {
             self.regions.spares.give(w);
-            return false;
+            return;
         }
         let layout = Regions::for_area(&area, (id as usize) << 20);
         let Some(mut host) = self.lan.take() else {
             self.regions.spares.give(w);
-            return false;
+            return;
         };
         let conns: Vec<u32> = host
             .hub
@@ -317,7 +313,6 @@ impl Game<'_> {
         set.games.push(slot);
         self.streaming.lent = Some(Arc::clone(&set.lent));
         log::info!("regions: region {id} made for the player on connection {conn}");
-        true
     }
 }
 

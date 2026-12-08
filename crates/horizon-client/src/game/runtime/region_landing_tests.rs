@@ -1,8 +1,7 @@
-//! What a region used to come home for and now does itself (regions.rs, `wants_land`): each test checks that the
-//! region wants nothing of the server's thread, and that the players' state, passengers and places survive.
+//! What a region used to come home for and now does itself: each test runs it in a region and checks that the
+//! players' state, passengers and places survive.
 use super::Game;
 use super::regions::tests::{guest_conns, region_of_two_far_players};
-use super::regions::wants_land;
 
 /// Player `conn`'s experience level in `game`.
 fn level_of(game: &Game<'_>, conn: u32) -> i32 {
@@ -58,9 +57,8 @@ fn commands_and_quiet_lines_left_at_a_regions_tick_end_run_in_its_next_ticks_wit
                     integrated: true,
                     quiet: false,
                 });
-            assert!(!wants_land(a), "the rest is the region's next tick's");
+            // The rest is the region's next tick's.
             region_packet_step(a);
-            assert!(!wants_land(a));
             assert_eq!(level_of(a, 12), before + 105);
             assert!(a.lan.as_ref().unwrap().commands.is_empty());
             region_packet_step(a);
@@ -98,7 +96,6 @@ fn a_level_teleport_of_a_regions_player_hands_them_off_with_no_landing() {
                 vehicle: None,
             });
             a.run_level_teleports();
-            assert!(!wants_land(a));
             assert_eq!(a.dim, dim, "the region still holds its own level alone");
             assert_eq!(guest_conns(a), [13]);
             let handed = a.regions.tasks.take_handoffs(|_| true);
@@ -156,7 +153,6 @@ fn an_arrival_stuck_past_its_time_lands_in_its_region_with_no_landing() {
                 "its exit search waits for ground"
             );
             a.regions.crossing.arrivals_stuck = super::region_entities::ARRIVAL_STUCK_TICKS + 1;
-            assert!(!wants_land(a), "the region does not come home for it");
             a.land_portal_arrivals();
             a.spawn_loaded_entities();
             assert_eq!(a.arrivals_waiting_here(), 0);
@@ -197,7 +193,6 @@ fn an_end_gateway_jump_out_of_a_regions_ground_hands_the_player_off_with_no_land
             );
             let dim = a.dim;
             a.start_gateway_trip(12, [3, 64, 5]);
-            assert!(!wants_land(a));
             assert_eq!(guest_conns(a), [13], "the player left with their kit");
             let handed = a.regions.tasks.take_handoffs(|_| true);
             assert_eq!(handed.len(), 1);
@@ -211,7 +206,6 @@ fn an_end_gateway_jump_out_of_a_regions_ground_hands_the_player_off_with_no_land
             assert!(!a.on_server_trip(12));
             a.adopt_gateway_trips();
             assert!(a.on_server_trip(12), "the jump's trip waits for its exit");
-            assert!(!wants_land(a), "and the region stays out");
         });
     });
 }
@@ -276,10 +270,10 @@ fn a_player_keeps_their_motion_through_an_end_gateway_to_another_region() {
 }
 
 /// A region split off from a spare game, which had no host of its own, gets its host shell with its players before
-/// its first tick: no region game that ticks lacks one, so there is no landing for it (`wants_land` asserts it).
+/// its first tick: no region game that ticks lacks one.
 #[test]
 #[ignore = "daily"]
-fn a_region_born_of_a_spare_game_has_a_host_shell_and_wants_nothing() {
+fn a_region_born_of_a_spare_game_has_a_host_shell() {
     crate::game::region_teleport_tests::on_server_stack(|| {
         region_of_two_far_players(|a, spare, _shared, spares| {
             assert!(spare.lan.is_none(), "a spare game has no host yet");
@@ -287,8 +281,6 @@ fn a_region_born_of_a_spare_game_has_a_host_shell_and_wants_nothing() {
             let report = a.region_topology();
             let born = report.born.into_iter().next().expect("a new region");
             assert!(born.game.lan.is_some());
-            assert!(!wants_land(&born.game));
-            assert!(!wants_land(a));
         });
     });
 }
