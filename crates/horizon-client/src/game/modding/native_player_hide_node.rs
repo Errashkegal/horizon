@@ -32,8 +32,10 @@ impl Game<'_> {
                 self.node_hidden.insert(uuid, node.clone());
             }
             None => {
-                host.hub.hidden.remove(&uuid);
-                self.node_hidden.remove(&uuid);
+                // Only a node hide is cleared: a level a mod set with `player_hide` is its own.
+                if self.node_hidden.remove(&uuid).is_some() {
+                    host.hub.hidden.remove(&uuid);
+                }
             }
         }
         self.refresh_node_sight();

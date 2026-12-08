@@ -93,6 +93,19 @@ fn a_node_hidden_player_is_seen_by_whom_the_node_grants_until_a_resend_asks_agai
 
 #[test]
 #[ignore = "daily"]
+fn showing_a_node_hide_again_leaves_a_plain_level_hide_alone() {
+    with_guests(|game| {
+        let (hidden, viewer) = (game.player(12).unwrap(), game.player(13).unwrap());
+        set_level(game, 13, 0);
+        assert!(game.player_hide(hidden, Some(3)));
+        assert_eq!(game.player_sees(viewer, hidden), Ok(false));
+        assert!(game.player_hide_node(hidden, None));
+        assert_eq!(game.player_sees(viewer, hidden), Ok(false));
+    });
+}
+
+#[test]
+#[ignore = "daily"]
 fn the_world_owner_has_a_level_and_an_offline_world_op_is_granted_by_it() {
     with_guests(|game| {
         let owner = 0x0dd_u128;

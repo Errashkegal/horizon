@@ -897,7 +897,8 @@ pub trait PlayersBackendMut {
     /// Side: server.
     /// `player_hide` by a permission node: hides that player from every player the Boolean node
     /// `node` does not grant (through the selected permission handler), or shows them again
-    /// (None). Players the node grants see them in the Tab list and the world, as players of the
+    /// (None); showing them again clears only a node hide, a level set by `player_hide` stays.
+    /// Players the node grants see them in the Tab list and the world, as players of the
     /// level do for `player_hide`; a player the hidden player is not shown to does not read their
     /// joining or leaving. Answers are asked once per viewer and kept until that viewer's
     /// `player_resend_command_tree` (or an operator change), so call it for a viewer whose answer
