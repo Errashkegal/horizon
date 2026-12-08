@@ -18,13 +18,19 @@ use std::{
 /// an integrated or LAN server has none, and its players' levels exist only on the player.
 type LiveLevels = Arc<Mutex<HashMap<u128, u8>>>;
 
-/// Whether a query is being answered, so one asked again meanwhile is refused as recursive.
+/// The world's operator level (a LAN or single-player world's `ops`) of the player the game is
+/// asking about, by UUID. The built-in handler reads it after the dedicated operator list.
+type WorldLevels = Arc<Mutex<HashMap<u128, u8>>>;
+
+/// The state of the game's queries: the live and world operator levels the built-in handler reads,
+/// and whether a query is being answered, so one asked again meanwhile is refused as recursive.
 /// Side: server.
 #[derive(Default)]
 pub(crate) struct QueryState {
     active: bool,
     tripped: bool,
     live_levels: LiveLevels,
+    world_levels: WorldLevels,
 }
 
 impl QueryState {
@@ -49,13 +55,14 @@ impl QueryState {
     }
 
     /// The built-in handler's operator levels: an online player's live level first, then
-    /// `listed` (the dedicated server's operator list by UUID), else level 0. An integrated or LAN
-    /// server has no list, so its players' levels exist only as their live level.
+    /// `listed` (the dedicated server's operator list by UUID), then the world's operators of a
+    /// LAN or single-player server, else level 0.
     pub(crate) fn level_source(
         &self,
         listed: impl Fn(u128) -> Option<i32> + Send + Sync + 'static,
     ) -> LevelSource {
         let live = Arc::clone(&self.live_levels);
+        let world = Arc::clone(&self.world_levels);
         Arc::new(move |online, uuid| {
             let live_level = online
                 .and_then(|_| live.lock().ok())
@@ -63,12 +70,24 @@ impl QueryState {
                 .map(i32::from);
             live_level
                 .or_else(|| listed(uuid))
+                .or_else(|| {
+                    let levels = world.lock().ok()?;
+                    levels.get(&uuid).copied().map(i32::from)
+                })
                 .map_or(PermissionLevel::All, PermissionLevel::from_level)
         })
     }
 
     fn set_live_level(&self, uuid: u128, level: Option<u8>) {
-        if let Ok(mut levels) = self.live_levels.lock() {
+        Self::set(&self.live_levels, uuid, level);
+    }
+
+    fn set_world_level(&self, uuid: u128, level: Option<u8>) {
+        Self::set(&self.world_levels, uuid, level);
+    }
+
+    fn set(levels: &Mutex<HashMap<u128, u8>>, uuid: u128, level: Option<u8>) {
+        if let Ok(mut levels) = levels.lock() {
             match level {
                 Some(level) => levels.insert(uuid, level),
                 None => levels.remove(&uuid),
@@ -85,6 +104,12 @@ pub(crate) trait PermissionHost: ModAnswers {
 
     /// The live operator level of `uuid`, or `None` when the player is not on this server.
     fn online_level(&self, uuid: u128) -> Option<u8>;
+
+    /// The level the world's operators (a LAN or single-player server's `ops`) give `uuid`, when
+    /// they list it. A host with no such list gives none.
+    fn world_op_level(&self, _uuid: u128) -> Option<u8> {
+        None
+    }
 }
 
 /// Answers `node` for `uuid` through the server's selected handler. `online` is `uuid` when the
@@ -98,9 +123,11 @@ pub(crate) fn run_query<H: PermissionHost>(
     contexts: &[PermissionContext],
 ) -> Result<PermissionValue, PermissionError> {
     let level = host.online_level(uuid);
+    let world_level = host.world_op_level(uuid);
     let (service, state) = host.permission_parts();
     state.enter()?;
     state.set_live_level(uuid, level);
+    state.set_world_level(uuid, world_level);
     let mut taken = std::mem::take(service);
     let result = taken.query_with(node, level.map(|_| uuid), uuid, contexts, host);
     let (service, state) = host.permission_parts();
@@ -210,16 +237,31 @@ impl PermissionHost for Game<'_> {
         )
     }
 
-    /// A guest still joining counts: its first command tree is decided while it is not placed yet,
-    /// and must see the same online state as the command it runs right after.
+    /// A guest still joining counts: it is on the server from its login on, and its first command
+    /// tree is decided while it is not placed yet. The host of a single-player or LAN world has no
+    /// guest record: its level is the owner's, 4 with commands allowed (as
+    /// `player_permission_level` gives it).
     fn online_level(&self, uuid: u128) -> Option<u8> {
-        self.lan.as_ref().and_then(|host| {
+        let guest = self.lan.as_ref().and_then(|host| {
             host.hub
                 .guests
                 .iter()
                 .find(|guest| guest.uuid == uuid && guest.participates_online())
                 .map(|guest| guest.permission)
+        });
+        guest.or_else(|| {
+            let is_host = (self.serving.is_some() || self.lan.is_some())
+                && self
+                    .level
+                    .player_uuid
+                    .map(horizon_client::lan::playerdata::ints_uuid)
+                    == Some(uuid);
+            is_host.then(|| if self.allow_commands() { 4 } else { 0 })
         })
+    }
+
+    fn world_op_level(&self, uuid: u128) -> Option<u8> {
+        self.lan.as_ref()?.hub.ops.get(&uuid).copied()
     }
 }
 
@@ -227,8 +269,8 @@ impl Game<'_> {
     /// Gathers this server's permission nodes and handlers and selects the handler
     /// `configured_handler` names (`permission-handler`; empty selects the built-in one). Asked
     /// once per server start, after the operator list is read and before `server_starting`. The
-    /// built-in handler reads an online player's live operator level, else the operator list by
-    /// UUID. Side: server.
+    /// built-in handler reads an online player's live operator level, else the dedicated operator
+    /// list by UUID, else the world's operators. Side: server.
     pub(super) fn gather_permission_nodes(&mut self, configured_handler: &str) {
         let lists = self.server_lists.clone();
         let levels = self
@@ -256,11 +298,9 @@ impl Game<'_> {
             .iter()
             .map(|handler| (handler.answer.as_str(), handler.mod_id))
             .collect();
-        if let Err(error) = gather_handlers(&mut service, &gathered, configured_handler) {
-            log::error!(
-                "permission handlers were not gathered ({error}): no permission query is answered and command usages with a permission node are refused"
-            );
-        }
+        // `gather_handlers` logs a failure; the service then stays uninitialized and refuses every
+        // query.
+        let _ = gather_handlers(&mut service, &gathered, configured_handler);
         self.permission_service = service;
     }
 
@@ -294,12 +334,7 @@ impl Game<'_> {
             .online_level(uuid)
             .map(i32::from)
             .or_else(|| listed_level(self.server_lists.as_ref(), uuid))
-            .or_else(|| {
-                self.lan
-                    .as_ref()
-                    .and_then(|host| host.hub.ops.get(&uuid))
-                    .map(|&level| i32::from(level))
-            })
+            .or_else(|| self.world_op_level(uuid).map(i32::from))
             .unwrap_or(0);
         Some(level.clamp(0, 4) as u8)
     }

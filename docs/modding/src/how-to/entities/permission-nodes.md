@@ -38,9 +38,9 @@ an answer from another mod or an answer of the wrong type is an error. Duplicate
 registration errors, and the server then answers no permission query.
 
 The dedicated server's `permission-handler` setting names the handler to use. With no setting (or `default`) the
-default handler is used. An id no mod provided is logged by name and startup does not fail, but it is not the
-default handler: a handler was configured and none could be selected, so the default handler still answers
-`permission_query`, and command usages that ask a node are refused (see "Commands that use a node").
+default handler is used. An id no mod provided is logged by name as an error and fails closed like a duplicate id: a handler was
+configured and none could be selected, so the server answers no permission query (nothing is granted),
+not with the default handler. Command usages that ask a node are refused too (see "Commands that use a node").
 
 A handler can answer independently of operator levels. Its failures are never a grant: an error, a trap or a
 recursive query is an explicit `PermissionError`, and the protected action must treat it as a refusal. Integer,
