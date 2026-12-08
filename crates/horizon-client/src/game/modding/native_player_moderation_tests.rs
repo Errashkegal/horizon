@@ -44,7 +44,10 @@ fn a_mod_mute_refuses_chat_and_message_commands_and_never_shortens_a_longer_one(
         assert!(a.mute_until(game, now_millis() + 60_000, "shorter"));
         let mute = game.lan.as_ref().unwrap().hub.mutes.as_ref().unwrap();
         let mute = mute.get(a.uuid(), now_millis()).unwrap();
-        assert_eq!((mute.until, mute.reason.as_deref()), (Some(until), Some("spam")));
+        assert_eq!(
+            (mute.until, mute.reason.as_deref()),
+            (Some(until), Some("spam"))
+        );
         std::fs::remove_dir_all(dir).unwrap();
     });
 }
@@ -83,7 +86,16 @@ fn a_mod_ban_lasts_until_its_time_and_kicks_the_player() {
         assert_eq!(ban.reason.as_deref(), Some("slurs"));
         let guest = game.lan.as_ref().unwrap().hub.guest(12).unwrap();
         assert!(guest.disconnect_pending);
-        assert!(!game.lan.as_ref().unwrap().hub.guest(13).unwrap().disconnect_pending);
+        assert!(
+            !game
+                .lan
+                .as_ref()
+                .unwrap()
+                .hub
+                .guest(13)
+                .unwrap()
+                .disconnect_pending
+        );
         // The first ban stands.
         assert!(!a.ban_until(game, until + 3_600_000, "again"));
         std::fs::remove_dir_all(dir).unwrap();
@@ -102,10 +114,10 @@ impl Hooks for Reader {
         _: &mut dyn ServerHost,
         event: &mut PlayerEditBookTextEvent<'_>,
     ) -> Flow {
-        self.0.lock().unwrap().push((
-            event.page_texts.to_vec(),
-            event.title.map(str::to_owned),
-        ));
+        self.0
+            .lock()
+            .unwrap()
+            .push((event.page_texts.to_vec(), event.title.map(str::to_owned)));
         if event.title == Some("no") {
             Flow::Cancel
         } else {

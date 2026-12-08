@@ -5020,15 +5020,17 @@ mod tests {
             }
         }
         let heard = Arc::new(Mutex::new(Vec::new()));
-        let mods: mod_api::Mods =
-            vec![mod_api::ModEntry::new("muter", Box::new(Muter(heard.clone())))].into();
+        let mods: mod_api::Mods = vec![mod_api::ModEntry::new(
+            "muter",
+            Box::new(Muter(heard.clone())),
+        )]
+        .into();
         mod_platform::testing::with_mods(mods, || {
             super::super::native_guest_turn_tests::with_guests(|game| {
                 let dir = std::env::temp_dir()
                     .join(format!("horizon-queued-mute-{}", std::process::id()));
                 std::fs::create_dir_all(&dir).unwrap();
-                game.lan.as_mut().unwrap().hub.mutes =
-                    Some(MuteList::new(dir.join("mutes.json")));
+                game.lan.as_mut().unwrap().hub.mutes = Some(MuteList::new(dir.join("mutes.json")));
                 let said = |content: &str| HostEvent::ChatSubmitted {
                     message: Box::new(ChatMessage {
                         sender: 12,

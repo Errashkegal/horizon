@@ -442,7 +442,10 @@ fn load_mutes() -> horizon_server_files::mutes::MuteList {
         };
         log(
             "WARN",
-            &format!("Couldn't load {}: {e}{kept}", mutes.file.display()),
+            &format!(
+                "Couldn't load {}: {e}{kept}; running with no mutes",
+                mutes.file.display()
+            ),
         );
     }
     mutes

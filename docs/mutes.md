@@ -33,6 +33,11 @@ the built-in filter that first wrote it):
 `until` is in milliseconds since 1970, `null` for until `/unmute`. `by` is the operator's name, `Server` (the
 console) or a mod's id.
 
+If the file can't be read (not valid JSON, say), the server starts with no mutes: it logs a warning, renames the
+file to `chat-filter-mutes.json.broken` so the next mute doesn't write over it, and you can repair it and put it
+back. An entry whose `uuid` isn't a uuid is dropped at load with a warning, and the next save leaves it out of
+the file.
+
 ## Filtering chat
 
 Horizon has no word filter of its own. To refuse slurs and spam in chat, signs and books, install the
