@@ -3133,7 +3133,10 @@ mod tests {
         assert!(!c.trackers[1].is_tracking(9));
         hidden.refreshing = true;
         c.tick(&mut level, &[&hidden]);
-        assert!(!c.trackers[0].is_tracking(9), "removed for the profile update");
+        assert!(
+            !c.trackers[0].is_tracking(9),
+            "removed for the profile update"
+        );
         hidden.refreshing = false;
         c.tick(&mut level, &[&hidden]);
         assert!(c.trackers[0].is_tracking(9), "and respawned after");
