@@ -47,12 +47,7 @@ impl Game<'_> {
     }
 
     /// A temporary ban in `banned-players.json`, and the kick.
-    pub(super) fn player_ban_until(
-        &mut self,
-        player: PlayerRef,
-        until: i64,
-        reason: &str,
-    ) -> bool {
+    pub(super) fn player_ban_until(&mut self, player: PlayerRef, until: i64, reason: &str) -> bool {
         let now = now_millis();
         let millis = until.saturating_sub(now);
         if !(1..=MAX_DURATION).contains(&millis) {
