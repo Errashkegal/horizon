@@ -1433,6 +1433,7 @@ fn players_join_leave_die_respawn_chat_and_change_the_tab_list_across_regions_wi
                             dim: Dim::Overworld,
                             position: spawn_at,
                             rotation: None,
+                            keep_motion: false,
                         },
                     );
                 })

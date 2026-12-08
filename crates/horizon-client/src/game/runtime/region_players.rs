@@ -122,6 +122,7 @@ impl Game<'_> {
             dim,
             position,
             rotation: Some(rotation),
+            keep_motion: false,
         };
         self.regions
             .tasks
@@ -170,6 +171,7 @@ impl Game<'_> {
                 dim,
                 position: place.position,
                 rotation: Some(place.rotation),
+                keep_motion: false,
             },
         );
         true

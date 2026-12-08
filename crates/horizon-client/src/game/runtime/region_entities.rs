@@ -1044,6 +1044,7 @@ impl Game<'_> {
                 dim,
                 position: [to.x, to.y, to.z],
                 rotation: None,
+                keep_motion: false,
             },
         );
     }
@@ -1115,6 +1116,7 @@ impl Game<'_> {
                     dim,
                     position,
                     rotation: None,
+                    keep_motion: false,
                 },
                 trip: Some(trip),
                 respawn: false,

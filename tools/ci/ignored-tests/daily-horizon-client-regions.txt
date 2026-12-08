@@ -59,6 +59,7 @@ horizon-client game::region_landing_tests::commands_and_quiet_lines_left_at_a_re
 horizon-client game::region_landing_tests::a_level_teleport_of_a_regions_player_hands_them_off_with_no_landing lib daily resources
 horizon-client game::region_landing_tests::an_arrival_stuck_past_its_time_lands_in_its_region_with_no_landing lib daily resources
 horizon-client game::region_landing_tests::an_end_gateway_jump_out_of_a_regions_ground_hands_the_player_off_with_no_landing lib daily resources
+horizon-client game::region_landing_tests::a_player_keeps_their_motion_through_an_end_gateway_to_another_region lib daily resources
 horizon-client game::region_landing_tests::a_region_born_of_a_spare_game_has_a_host_shell_and_wants_nothing lib daily resources
 # Ender pearls with regions on: they leave with their player and come back where their chunks are, and a landing takes its thrower.
 horizon-client game::region_teleport_tests::region_pearls::a_players_pearls_leave_with_them_and_come_back_in_the_region_that_holds_each lib daily resources

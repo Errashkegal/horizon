@@ -1919,6 +1919,7 @@ impl Game<'_> {
                                 dim: level,
                                 position: pos,
                                 rotation,
+                                keep_motion: false,
                             },
                         );
                     },
@@ -2139,6 +2140,7 @@ impl Game<'_> {
                         dim,
                         position,
                         rotation,
+                        keep_motion: false,
                     },
                 );
             },

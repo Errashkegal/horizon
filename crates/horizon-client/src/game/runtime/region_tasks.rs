@@ -161,6 +161,9 @@ pub(super) struct Arrival {
     pub dim: Dim,
     pub position: [f64; 3],
     pub rotation: Option<[f32; 2]>,
+    /// The player keeps their motion and look, as an End gateway's jump keeps them (`Relative.DELTA` and
+    /// `Relative.ROTATION`); every other arrival leaves them still.
+    pub keep_motion: bool,
 }
 
 /// Every queue of a server, shared by all its games.
@@ -735,6 +738,20 @@ impl Game<'_> {
     /// Puts the player `target` (held by this game) at `arrival`: within the level in place, or into another
     /// level.
     pub(super) fn arrive_player(&mut self, target: super::commands::Target, arrival: Arrival) {
+        // The same teleport as an End gateway's jump within a game (`start_gateway_trip`): the hub moves the
+        // player and tells their client to keep its motion and look, and the game's own body is left as it is.
+        if arrival.keep_motion
+            && let super::commands::Target::Guest(conn) = target
+            && let Some(host) = self.lan.as_mut()
+            && let Some(i) = host
+                .hub
+                .guests
+                .iter()
+                .position(|g| g.conn == conn && g.dimension == arrival.dim.id())
+        {
+            host.hub.teleport_keeping_motion(i, arrival.position);
+            return;
+        }
         let rotation = arrival.rotation;
         let moved = self
             .teleport_across(

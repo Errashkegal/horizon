@@ -1320,6 +1320,7 @@ impl Game<'_> {
                         dim: self.dim,
                         position: at,
                         rotation: None,
+                        keep_motion: true,
                     },
                 );
                 return;
@@ -1806,6 +1807,7 @@ impl Game<'_> {
                             dim: t.dim,
                             position: t.at,
                             rotation: t.rotation,
+                            keep_motion: false,
                         },
                     );
                     self.regions.tasks.entity(
@@ -1833,6 +1835,7 @@ impl Game<'_> {
                         dim: t.dim,
                         position: t.at,
                         rotation: t.rotation,
+                        keep_motion: false,
                     },
                 );
                 continue;

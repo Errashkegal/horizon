@@ -46,6 +46,7 @@ impl Game<'_> {
                         dim,
                         position,
                         rotation: None,
+                        keep_motion: false,
                     },
                     trip: None,
                     respawn: true,

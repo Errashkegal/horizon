@@ -4167,6 +4167,7 @@ pub(super) mod tests {
                     dim: a.dim,
                     position: [4800.5, 70.0, 5.5],
                     rotation: Some([90.0, 10.0]),
+                    keep_motion: false,
                 };
                 // The command that teleports player 12 queues a task for them; their region runs it at its tick.
                 a.regions.tasks.entity(

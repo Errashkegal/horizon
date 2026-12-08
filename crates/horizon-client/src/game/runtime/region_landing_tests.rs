@@ -113,6 +113,7 @@ fn a_level_teleport_of_a_regions_player_hands_them_off_with_no_landing() {
                     dim: super::Dim::Nether,
                     position: [40.5, 70.0, -8.5],
                     rotation: Some([45.0, 5.0]),
+                    keep_motion: false,
                 }
             );
         });
@@ -211,6 +212,65 @@ fn an_end_gateway_jump_out_of_a_regions_ground_hands_the_player_off_with_no_land
             a.adopt_gateway_trips();
             assert!(a.on_server_trip(12), "the jump's trip waits for its exit");
             assert!(!wants_land(a), "and the region stays out");
+        });
+    });
+}
+
+/// What the hub and the body of player 12 hold after an exact End gateway's jump to `exit`, for a player moving
+/// at (0.3, -0.2, 0.1): their place, whether their client is told to keep its motion, and the motion the game keeps.
+type Jumped = ([f64; 3], bool, [f64; 3]);
+
+fn moving_and_jumped(game: &mut Game<'_>, jump: impl FnOnce(&mut Game<'_>)) -> Jumped {
+    use horizon_client::motion::PlayerMotion;
+    use horizon_core::geometry::Vec3;
+    game.build_registries();
+    game.world.block_entities.insert(
+        (3, 64, 5),
+        crate::game::BlockEntity::EndGateway(horizon_client::chunk::block_entity::EndGateway {
+            age: 0,
+            exit_portal: Some([-4000, 64, 0]),
+            exact_teleport: true,
+        }),
+    );
+    let mut body = PlayerMotion::new(game.motion, Vec3::new(3.5, 64.0, 5.5)).unwrap();
+    body.velocity = Vec3::new(0.3, -0.2, 0.1);
+    game.lan
+        .as_mut()
+        .unwrap()
+        .hub
+        .update_guest(12, |g| g.motion = Some(Box::new(body)))
+        .unwrap();
+    jump(game);
+    let g = game.lan.as_ref().unwrap().hub.guest(12).unwrap();
+    let v = g.motion.as_ref().unwrap().velocity;
+    (g.position, g.awaiting_keeps_motion, [v.x, v.y, v.z])
+}
+
+/// An End gateway's jump keeps the player's motion (`Relative.DELTA`), also when its exit is another region's
+/// ground and the player is handed off: they arrive as a player of a game with no regions does.
+#[test]
+#[ignore = "daily"]
+fn a_player_keeps_their_motion_through_an_end_gateway_to_another_region() {
+    crate::game::region_teleport_tests::on_server_stack(|| {
+        let mut whole = None;
+        crate::game::native_guest_turn_tests::with_guests(|game| {
+            whole = Some(moving_and_jumped(game, |g| g.start_gateway_trip(12, [3, 64, 5])));
+        });
+        let whole = whole.unwrap();
+        // The expected values, from the game that holds the whole level.
+        assert_eq!(whole, ([-3999.5, 64.0, 0.5], true, [0.3, -0.2, 0.1]));
+        region_of_two_far_players(|a, spare, _shared, spares| {
+            spares.give(spare);
+            let dim = a.dim;
+            let split = moving_and_jumped(a, |a| {
+                a.start_gateway_trip(12, [3, 64, 5]);
+                let handed = a.regions.tasks.take_handoffs(|_| true);
+                assert_eq!(handed.len(), 1, "the player is handed off");
+                let h = handed.into_iter().next().unwrap();
+                assert_eq!(h.arrival.dim, dim);
+                a.adopt_player(h.kit, h.arrival);
+            });
+            assert_eq!(split, whole);
         });
     });
 }
