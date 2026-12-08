@@ -1101,7 +1101,9 @@ ticks as a vanilla server or as with regions off.
 every streamer shares, so walking into new ground or teleporting to ground no region owns brings no region home. The
 server thread's streamer keeps to the chunks no region owns. A region lights the block changes in its own chunks;
 light that an edit at its edge sends toward another region's chunk is worked out again when the two merge, the one
-tick before they do.
+tick before they do. A region lights the chunks at the edge of its ground with empty stand-in columns for neighbours
+it doesn't own, and lights them again once that ground arrives. If the neighbouring ground stays another region's,
+the edge keeps that approximate light: a known limitation, by design.
 
 **Level data.**
 
