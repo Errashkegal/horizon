@@ -3245,11 +3245,21 @@ fn a_redstone_line_over_a_border(regions: bool) -> (String, Vec<String>) {
     bots[0].command(&format!("setblock {lamp} {y} {z} minecraft:redstone_lamp"));
     ticks(&mut game, "the line built", 20);
     bots[0].command(&format!("setblock {from} {y} {z} minecraft:redstone_block"));
-    ticks(&mut game, "the line powered", 20);
+    // The lamp lights when the region's own clock has run the power over the border, not after a fixed count of
+    // server ticks.
+    let waited = Instant::now();
+    until(&mut game, "the lamp lit", 60, |g| {
+        block_at_alpha(g, [lamp, y, z]).ends_with(" true")
+    });
+    eprintln!("redstone border (regions {regions}): lamp lit after {:?}", waited.elapsed());
     let lit = block_at_alpha(&mut game, [lamp, y, z]);
     // The power goes: the wire's updates run back over the border at once, the lamp turns off by a block tick.
     bots[0].command(&format!("setblock {from} {y} {z} minecraft:air"));
-    ticks(&mut game, "the line unpowered", 40);
+    let waited = Instant::now();
+    until(&mut game, "the lamp off", 60, |g| {
+        block_at_alpha(g, [lamp, y, z]).ends_with(" false")
+    });
+    eprintln!("redstone border (regions {regions}): lamp off after {:?}", waited.elapsed());
     let states = (from..=lamp)
         .map(|x| block_at_alpha(&mut game, [x, y, z]))
         .collect();
