@@ -2283,10 +2283,16 @@ fn a_region_whose_tick_never_returns_is_let_go_after_the_limit_and_its_chunks_co
             in_region(g, "Bravo", |w| w.world.chunks.contains_key(&(cx, cz))) == Some(true)
         });
         let set = |game: &mut Game<'_>, name: &str, line: String| {
-            in_region(game, name, |w| w.native_run_command_with_output(&line).success)
+            in_region(game, name, |w| {
+                w.native_run_command_with_output(&line).success
+            })
         };
         assert_eq!(
-            set(&mut game, "Bravo", format!("setblock {bx} {yi} {bz} minecraft:gold_block")),
+            set(
+                &mut game,
+                "Bravo",
+                format!("setblock {bx} {yi} {bz} minecraft:gold_block")
+            ),
             Some(true)
         );
         game.save_game().expect("save-all");
@@ -2297,10 +2303,17 @@ fn a_region_whose_tick_never_returns_is_let_go_after_the_limit_and_its_chunks_co
             .unwrap_or(false)
         });
         game.save.flush().unwrap();
-        let saved = game.save.raw_chunk(cx, cz).expect("the region's chunk is saved");
+        let saved = game
+            .save
+            .raw_chunk(cx, cz)
+            .expect("the region's chunk is saved");
         assert!(readable(&format!("{saved:?}")).contains("minecraft:gold_block"));
         assert_eq!(
-            set(&mut game, "Bravo", format!("setblock {} {yi} {bz} minecraft:diamond_block", bx + 1)),
+            set(
+                &mut game,
+                "Bravo",
+                format!("setblock {} {yi} {bz} minecraft:diamond_block", bx + 1)
+            ),
             Some(true)
         );
 
@@ -2315,7 +2328,11 @@ fn a_region_whose_tick_never_returns_is_let_go_after_the_limit_and_its_chunks_co
         let sand_at = yi + 10;
         let falls = |game: &mut Game<'_>, x: i32| {
             assert_eq!(
-                set(game, "Alpha", format!("setblock {x} {sand_at} {az} minecraft:sand")),
+                set(
+                    game,
+                    "Alpha",
+                    format!("setblock {x} {sand_at} {az} minecraft:sand")
+                ),
                 Some(true)
             );
             until(game, "the sand to fall", 60, |g| {
@@ -2328,34 +2345,57 @@ fn a_region_whose_tick_never_returns_is_let_go_after_the_limit_and_its_chunks_co
             });
         };
         falls(&mut game, ax);
-        assert!(bots[1].seen.lock().unwrap().left.is_none(), "the limit has not passed yet");
+        assert!(
+            bots[1].seen.lock().unwrap().left.is_none(),
+            "the limit has not passed yet"
+        );
         until(&mut game, "the hung region let go", 60, |g| {
             regions_of(g, Dim::Overworld) == 1 && bots[1].seen.lock().unwrap().left.is_some()
         });
-        assert!(bots[0].seen.lock().unwrap().left.is_none(), "Alpha was kicked");
+        assert!(
+            bots[0].seen.lock().unwrap().left.is_none(),
+            "Alpha was kicked"
+        );
         falls(&mut game, ax + 1);
         // Released: the stuck tick ends, finds itself let go and changes nothing.
         release.store(true, std::sync::atomic::Ordering::Relaxed);
         let after = ticks_over(&mut game, &[&alpha], 2.0)[0];
-        assert!(after >= 20, "Alpha's region ticked {after} times in two seconds");
+        assert!(
+            after >= 20,
+            "Alpha's region ticked {after} times in two seconds"
+        );
         // Alpha goes where Bravo was: the chunk comes from disk.
         let moved = in_region(&mut game, "Alpha", |w| {
             let conn = guest_conn(w, "Alpha");
-            w.teleport_to(Target::Guest(conn), [f64::from(bx) + 0.5, y, f64::from(bz) + 0.5], None, true);
+            w.teleport_to(
+                Target::Guest(conn),
+                [f64::from(bx) + 0.5, y, f64::from(bz) + 0.5],
+                None,
+                true,
+            );
         });
         assert!(moved.is_some(), "Alpha sent where Bravo was");
         until(&mut game, "Alpha by the chunk", 120, |g| {
-            in_region(g, "Alpha", |w| w.world.chunks.get(&(cx, cz)).is_some_and(|c| c.lit)) == Some(true)
+            in_region(g, "Alpha", |w| {
+                w.world.chunks.get(&(cx, cz)).is_some_and(|c| c.lit)
+            }) == Some(true)
         });
         let blocks = in_region(&mut game, "Alpha", |w| {
             [
                 format!("execute if block {bx} {yi} {bz} minecraft:gold_block"),
-                format!("execute if block {} {yi} {bz} minecraft:diamond_block", bx + 1),
+                format!(
+                    "execute if block {} {yi} {bz} minecraft:diamond_block",
+                    bx + 1
+                ),
             ]
             .map(|line| w.native_run_command_with_output(&line).success)
         })
         .expect("Alpha's region");
-        assert_eq!(blocks, [true, false], "the saved block is there and the unsaved one is not");
+        assert_eq!(
+            blocks,
+            [true, false],
+            "the saved block is there and the unsaved one is not"
+        );
     });
 }
 
@@ -2651,7 +2691,6 @@ fn a_raid_goes_on_when_the_watchdog_lets_go_of_the_region_that_held_it() {
     });
 }
 
-
 /// How many end crystals the End's entity files hold around the island.
 fn crystals_on_disk(game: &mut Game<'_>) -> usize {
     let back = game.dim;
@@ -2678,7 +2717,10 @@ fn crystals_on_disk(game: &mut Game<'_>) -> usize {
 fn island_of(game: &mut Game<'_>, name: &str) -> Option<(Option<([i32; 4], f32)>, usize)> {
     in_region(game, name, |w| {
         let dragon = w.dragon.as_ref().map(|d| (d.id, d.health));
-        (dragon.map(|(id, health)| (w.uuid_for(id), health)), w.crystals.len())
+        (
+            dragon.map(|(id, health)| (w.uuid_for(id), health)),
+            w.crystals.len(),
+        )
     })
 }
 
@@ -2686,9 +2728,12 @@ fn island_of(game: &mut Game<'_>, name: &str) -> Option<(Option<([i32; 4], f32)>
 /// pillar crystals are there too; its UUID.
 fn hurt_the_dragon(game: &mut Game<'_>, name: &str) -> [i32; 4] {
     // `EndSpikeFeature`: ten spikes, a crystal on each.
-    until(game, "the dragon and the ten crystals in the island's region", 300, |g| {
-        island_of(g, name).is_some_and(|(dragon, crystals)| dragon.is_some() && crystals == 10)
-    });
+    until(
+        game,
+        "the dragon and the ten crystals in the island's region",
+        300,
+        |g| island_of(g, name).is_some_and(|(dragon, crystals)| dragon.is_some() && crystals == 10),
+    );
     in_region(game, name, |w| w.dragon.as_mut().unwrap().health = 100.0).unwrap();
     island_of(game, name).unwrap().0.unwrap().0
 }
@@ -2702,8 +2747,14 @@ fn the_saved_dragon_is_back(game: &mut Game<'_>, name: &str, uuid: [i32; 4]) {
     ticks(game, "the fight's own ticks", 100);
     let (dragon, crystals) = island_of(game, name).unwrap();
     let (back, health) = dragon.expect("a dragon");
-    assert_eq!(back, uuid, "the saved dragon, not a new one (health {health})");
-    assert!((100.0..200.0).contains(&health), "the saved health, healing: {health}");
+    assert_eq!(
+        back, uuid,
+        "the saved dragon, not a new one (health {health})"
+    );
+    assert!(
+        (100.0..200.0).contains(&health),
+        "the saved health, healing: {health}"
+    );
     assert_eq!(crystals, 10, "the pillars' crystals");
 }
 
@@ -2721,7 +2772,8 @@ fn the_dragon_and_crystals_come_back_after_the_islands_region_ended() {
             .map(|n| join_bot(&mut game, port, n))
             .collect();
         until(&mut game, "the bots in the world", 120, |g| {
-            bots.iter().all(|b| find(g, b.name).is_some() && b.position().is_some())
+            bots.iter()
+                .all(|b| find(g, b.name).is_some() && b.position().is_some())
         });
         let hub = &mut game.lan.as_mut().unwrap().hub;
         for b in &bots {
@@ -2759,7 +2811,8 @@ fn the_dragon_fight_goes_on_from_its_last_save_when_the_watchdog_lets_go_of_its_
             .map(|n| join_bot(&mut game, port, n))
             .collect();
         until(&mut game, "the bots in the world", 120, |g| {
-            bots.iter().all(|b| find(g, b.name).is_some() && b.position().is_some())
+            bots.iter()
+                .all(|b| find(g, b.name).is_some() && b.position().is_some())
         });
         let hub = &mut game.lan.as_mut().unwrap().hub;
         for b in &bots {
@@ -2772,7 +2825,10 @@ fn the_dragon_fight_goes_on_from_its_last_save_when_the_watchdog_lets_go_of_its_
             let end = Dim::End.id();
             let (b, c) = (find(g, "Bravo"), find(g, "Charlie"));
             b.zip(c).is_some_and(|(b, c)| {
-                b.dimension == end && c.dimension == end && b.region.is_some() && b.region != c.region
+                b.dimension == end
+                    && c.dimension == end
+                    && b.region.is_some()
+                    && b.region != c.region
             })
         });
         let uuid = hurt_the_dragon(&mut game, "Bravo");
@@ -2787,36 +2843,51 @@ fn the_dragon_fight_goes_on_from_its_last_save_when_the_watchdog_lets_go_of_its_
         let fight_file = path.join("data/minecraft/ender_dragon_fight.dat");
         until(&mut game, "the fight saved with its flag", 60, |_| {
             horizon_client::save::read_dat(&fight_file)
-                .and_then(|t| t.get("data").and_then(|d| d.get("previously_killed")).cloned())
+                .and_then(|t| {
+                    t.get("data")
+                        .and_then(|d| d.get("previously_killed"))
+                        .cloned()
+                })
                 .is_some_and(|k| matches!(k, horizon_core::nbt::Tag::Byte(1)))
         });
         until(&mut game, "Bravo's region's save", 60, |g| {
-            in_region(g, "Bravo", |w| w.regions.saves.due.is_none() && w.regions.saves.saved >= 1)
-                .unwrap_or(false)
+            in_region(g, "Bravo", |w| {
+                w.regions.saves.due.is_none() && w.regions.saves.saved >= 1
+            })
+            .unwrap_or(false)
         });
         game.save.flush().unwrap();
         let on_disk = crystals_on_disk(&mut game);
         assert!(on_disk > 0, "the End's files hold the pillars' crystals");
         // What the region does after the save, which the watchdog must not keep: the flag away.
-        in_region(&mut game, "Bravo", |w| w.fight.previously_killed = false)
-        .unwrap();
+        in_region(&mut game, "Bravo", |w| w.fight.previously_killed = false).unwrap();
         let bravo = cell_of(&mut game, "Bravo");
         ticks_over(&mut game, &[&bravo], 0.5);
         bravo.lock().fault = Some(super::region_cell::Fault::Panic);
         until(&mut game, "Bravo's region let go", 60, |g| {
             regions_of(g, Dim::End) == 1 && bots[1].seen.lock().unwrap().left.is_some()
         });
-        assert!(bots[2].seen.lock().unwrap().left.is_none(), "Charlie was kicked");
+        assert!(
+            bots[2].seen.lock().unwrap().left.is_none(),
+            "Charlie was kicked"
+        );
         // The fight is the server's game's, as saved: not elsewhere, its flag set, not won.
         let back = game.dim;
         game.enter_level(Dim::End).unwrap();
-        let (holds, previously_killed, killed) =
-            (game.holds_fight(), game.fight.previously_killed, game.fight.killed);
+        let (holds, previously_killed, killed) = (
+            game.holds_fight(),
+            game.fight.previously_killed,
+            game.fight.killed,
+        );
         game.enter_level(back).unwrap();
         assert!(holds, "the server's game holds the End's fight again");
         assert!(previously_killed, "the fight's flag is as it was saved");
         assert!(!killed, "the fight is not won");
-        assert_eq!(crystals_on_disk(&mut game), on_disk, "the crystals saved are still in the End's files");
+        assert_eq!(
+            crystals_on_disk(&mut game),
+            on_disk,
+            "the crystals saved are still in the End's files"
+        );
         bots[0].command("execute in minecraft:the_end run tp @s 0.5 80 40.5");
         until(&mut game, "Alpha by the island", 300, |g| {
             find(g, "Alpha").is_some_and(|h| h.dimension == Dim::End.id() && h.region.is_some())
@@ -3326,7 +3397,11 @@ fn horses_of(w: &Game<'_>) -> Vec<u32> {
 fn pigs(w: &Game<'_>) -> usize {
     w.mobs
         .iter()
-        .filter(|m| &*m.kind.id == "minecraft:pig" && m.custom_name.as_deref() == Some("ridden pig") && !m.removed)
+        .filter(|m| {
+            &*m.kind.id == "minecraft:pig"
+                && m.custom_name.as_deref() == Some("ridden pig")
+                && !m.removed
+        })
         .count()
 }
 
@@ -3461,9 +3536,12 @@ fn a_ridden_portal_walk(ride: Ride) -> [usize; 2] {
             count_in_level(g, Dim::Nether, pigs),
         ]
     };
-    until(&mut game, "the vehicle and its pig all in the Nether", 60, |g| {
-        held(g) == [0, 0, 1, usize::from(pig)]
-    });
+    until(
+        &mut game,
+        "the vehicle and its pig all in the Nether",
+        60,
+        |g| held(g) == [0, 0, 1, usize::from(pig)],
+    );
     // Let anything that would follow, or come back, show.
     ticks(&mut game, "the others' time to follow", 100);
     let riding = at_alphas_game(&mut game, |w, v| {
@@ -3471,7 +3549,9 @@ fn a_ridden_portal_walk(ride: Ride) -> [usize; 2] {
         let pig_mounted = w
             .mobs
             .iter()
-            .filter(|m| &*m.kind.id == "minecraft:pig" && m.custom_name.as_deref() == Some("ridden pig"))
+            .filter(|m| {
+                &*m.kind.id == "minecraft:pig" && m.custom_name.as_deref() == Some("ridden pig")
+            })
             .all(|m| m.extra.mount == Some(v));
         Some((vehicles(w).contains(&v), pig_mounted))
     })
@@ -3560,8 +3640,11 @@ fn an_end_exit_walk(ride: Ride, regions: bool) -> (String, bool, bool) {
         find(g, "Alpha").is_some_and(|h| h.dimension == Dim::End.id())
             && (299..=301).all(|cz| bots[0].seen.lock().unwrap().chunks.contains(&(300, cz)))
     });
-    bots[0].command("execute in minecraft:the_end run fill 4797 70 4797 4803 70 4803 minecraft:stone");
-    bots[0].command("execute in minecraft:the_end run fill 4799 71 4799 4801 71 4801 minecraft:end_portal");
+    bots[0]
+        .command("execute in minecraft:the_end run fill 4797 70 4797 4803 70 4803 minecraft:stone");
+    bots[0].command(
+        "execute in minecraft:the_end run fill 4799 71 4799 4801 71 4801 minecraft:end_portal",
+    );
     ticks(&mut game, "the portal built", 20);
     bots[0].command(&format!(
         "execute in minecraft:the_end run summon {vehicle} 4802.5 71 4800.5"
@@ -3612,7 +3695,8 @@ fn an_end_exit_walk(ride: Ride, regions: bool) -> (String, bool, bool) {
 /// asked, so rider and vehicle never land in different games. The same in a region and with regions off.
 #[test]
 #[ignore = "daily"]
-fn a_player_riding_a_vehicle_out_of_the_end_arrives_riding_at_the_world_spawn_in_a_region_and_without() {
+fn a_player_riding_a_vehicle_out_of_the_end_arrives_riding_at_the_world_spawn_in_a_region_and_without()
+ {
     on_server_stack(|| {
         let ride = |kind, vehicles| Ride {
             kind,
@@ -3621,9 +3705,21 @@ fn a_player_riding_a_vehicle_out_of_the_end_arrives_riding_at_the_world_spawn_in
             water: false,
         };
         let walks = [
-            ("a minecart, regions off", ride("minecraft:minecart", carts_of), false),
-            ("a minecart, in a region", ride("minecraft:minecart", carts_of), true),
-            ("a boat, in a region", ride("minecraft:oak_boat", boats_of), true),
+            (
+                "a minecart, regions off",
+                ride("minecraft:minecart", carts_of),
+                false,
+            ),
+            (
+                "a minecart, in a region",
+                ride("minecraft:minecart", carts_of),
+                true,
+            ),
+            (
+                "a boat, in a region",
+                ride("minecraft:oak_boat", boats_of),
+                true,
+            ),
         ];
         // Every walk is made, whatever the one before found.
         let found: Vec<_> = walks
@@ -3663,9 +3759,10 @@ fn a_rider_whose_vehicle_never_arrives_forgets_it_after_the_arrival_timeout() {
             host.hub.guests.update(i, |g| {
                 g.vehicle = None;
                 g.saved_vehicle = Some(mount);
-                if let horizon_core::nbt::Tag::Compound(p) = g.saved.get_or_insert_with(|| {
-                    horizon_core::nbt::Tag::Compound(Default::default())
-                }) {
+                if let horizon_core::nbt::Tag::Compound(p) = g
+                    .saved
+                    .get_or_insert_with(|| horizon_core::nbt::Tag::Compound(Default::default()))
+                {
                     p.insert("RootVehicle".into(), root);
                 }
             });
@@ -3684,8 +3781,16 @@ fn a_rider_whose_vehicle_never_arrives_forgets_it_after_the_arrival_timeout() {
                     .find(|g| g.name == "Alpha")?;
                 let mut level = horizon_client::save::Level::default();
                 horizon_client::lan::playerdata::store(guest, &mut level, None);
-                let root = level.player_extra.as_ref().and_then(|p| p.get("RootVehicle"));
-                Some((guest.saved_vehicle, level.root_vehicle, root.is_some(), guest.vehicle))
+                let root = level
+                    .player_extra
+                    .as_ref()
+                    .and_then(|p| p.get("RootVehicle"));
+                Some((
+                    guest.saved_vehicle,
+                    level.root_vehicle,
+                    root.is_some(),
+                    guest.vehicle,
+                ))
             })
             .flatten()
         };
@@ -3738,7 +3843,10 @@ fn a_redstone_line_over_a_border(regions: bool) -> (String, Vec<String>) {
     until(&mut game, "the lamp lit", 60, |g| {
         block_at_alpha(g, [lamp, y, z]).ends_with(" true")
     });
-    eprintln!("redstone border (regions {regions}): lamp lit after {:?}", waited.elapsed());
+    eprintln!(
+        "redstone border (regions {regions}): lamp lit after {:?}",
+        waited.elapsed()
+    );
     let lit = block_at_alpha(&mut game, [lamp, y, z]);
     // The power goes: the wire's updates run back over the border at once, the lamp turns off by a block tick.
     bots[0].command(&format!("setblock {from} {y} {z} minecraft:air"));
@@ -3746,7 +3854,10 @@ fn a_redstone_line_over_a_border(regions: bool) -> (String, Vec<String>) {
     until(&mut game, "the lamp off", 60, |g| {
         block_at_alpha(g, [lamp, y, z]).ends_with(" false")
     });
-    eprintln!("redstone border (regions {regions}): lamp off after {:?}", waited.elapsed());
+    eprintln!(
+        "redstone border (regions {regions}): lamp off after {:?}",
+        waited.elapsed()
+    );
     let states = (from..=lamp)
         .map(|x| block_at_alpha(&mut game, [x, y, z]))
         .collect();

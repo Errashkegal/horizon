@@ -802,7 +802,10 @@ impl Game<'_> {
         // ServerPlayer.findRespawnPositionAndUseSpawnBlock: where the bed or
         // anchor puts the player, facing it; else onto the spawn column.
         let mut target = target;
-        if let Some(c) = self.respawn_config.filter(|c| own_point && c.dim == self.dim) {
+        if let Some(c) = self
+            .respawn_config
+            .filter(|c| own_point && c.dim == self.dim)
+        {
             // This existing owner transition adapter carries yaw only; its pitch path remains open.
             if let Some((at, yaw, _pitch)) = self.find_respawn_and_use(c, false)? {
                 return Ok(Some((at, Some(yaw))));

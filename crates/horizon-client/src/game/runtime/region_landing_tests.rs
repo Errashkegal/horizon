@@ -248,7 +248,9 @@ fn a_player_keeps_their_motion_through_an_end_gateway_to_another_region() {
     crate::game::region_teleport_tests::on_server_stack(|| {
         let mut whole = None;
         crate::game::native_guest_turn_tests::with_guests(|game| {
-            whole = Some(moving_and_jumped(game, |g| g.start_gateway_trip(12, [3, 64, 5])));
+            whole = Some(moving_and_jumped(game, |g| {
+                g.start_gateway_trip(12, [3, 64, 5])
+            }));
         });
         let whole = whole.unwrap();
         // The expected values, from the game that holds the whole level.
