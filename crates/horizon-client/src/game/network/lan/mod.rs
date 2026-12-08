@@ -2441,6 +2441,9 @@ impl Game<'_> {
                     }
                 }
                 HostEvent::Left(mut guest) => {
+                    // The kept node answers of a player who left are not needed again (a rejoin
+                    // asks afresh, `send_tree_with_fresh_nodes`).
+                    self.forget_node_answers(Some(guest.uuid));
                     if !guest.participates_online() {
                         self.with_lan_lifted(|game, host| game.cleanup_fake_player(host, &guest))?;
                         self.native_guest_left(&guest);
