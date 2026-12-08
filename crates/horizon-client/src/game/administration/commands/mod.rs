@@ -2618,7 +2618,11 @@ impl Game<'_> {
         command: bool,
     ) -> R<bool> {
         let (old, new) = (
-            self.res.facts().get(self.world.block(pos[0], pos[1], pos[2])).name.clone(),
+            self.res
+                .facts()
+                .get(self.world.block(pos[0], pos[1], pos[2]))
+                .name
+                .clone(),
             self.res.facts().get(state).name.clone(),
         );
         let key = (pos[0], pos[1], pos[2]);

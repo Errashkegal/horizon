@@ -8,7 +8,8 @@ pub trait Hooks {
     /// `off_hand`). `placed` went onto the stand (one item of the stack in hand) and `taken` came
     /// off it into the hand; None where nothing moved that way. A player with infinite materials
     /// puts a copy on an empty slot and keeps their stack. The player's state is swapped in;
-    /// `player` is the UUID the helpers take. Server-side, for every player of the world.
+    /// `player` is the UUID the helpers take. Server-side, for the players who joined the server;
+    /// the host's own player in single player or a LAN world isn't told, as `armor_stand_manipulate` isn't.
     #[hook(
         side = "server",
         contract = "listen",

@@ -49,9 +49,11 @@ pub(in crate::game) fn api_cause(cause: Option<ChangeCause>) -> mod_api::BlockCh
     }
 }
 
-/// Whether a mod hears `block_changed_by`: the scopes record causes only then.
+/// Whether a mod hears `block_changed_by`, as the server's tick last saw it
+/// (`sync_block_change_causes`): the scopes record causes only then. One thread-local read, so
+/// a block write with no listener pays nothing more.
 pub(in crate::game) fn heard() -> bool {
-    mod_api::__private::listened(mod_api::HookId::BlockChangedBy)
+    change_cause::active()
 }
 
 /// The calling mod's cause, for its writes through the host.
@@ -101,12 +103,20 @@ impl GameLevel<'_> {
 impl Game<'_> {
     /// Turns the cause scopes on while a mod hears `block_changed_by`; the server's tick asks.
     pub(in crate::game) fn sync_block_change_causes() {
-        change_cause::set_active(heard());
+        change_cause::set_active(mod_api::__private::listened(
+            mod_api::HookId::BlockChangedBy,
+        ));
     }
 
     /// The cause naming entity `id`, when it is a mob the server holds: its type and UUID.
     pub(in crate::game) fn mob_change_cause(&mut self, id: u32) -> Option<ChangeCause> {
-        let kind = self.mobs.iter().find(|mob| mob.id == id)?.kind.id.to_string();
+        let kind = self
+            .mobs
+            .iter()
+            .find(|mob| mob.id == id)?
+            .kind
+            .id
+            .to_string();
         let words = self.uuid_for(id);
         let uuid = words
             .iter()

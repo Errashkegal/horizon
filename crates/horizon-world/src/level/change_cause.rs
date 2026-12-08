@@ -95,7 +95,10 @@ mod tests {
     #[test]
     fn the_innermost_scope_names_the_cause_and_inactive_scopes_record_nothing() {
         set_active(false);
-        scope(|| unreachable!("built while inactive"), || assert_eq!(current(), None));
+        scope(
+            || unreachable!("built while inactive"),
+            || assert_eq!(current(), None),
+        );
         set_active(true);
         scope(
             || ChangeCause::Player(7),

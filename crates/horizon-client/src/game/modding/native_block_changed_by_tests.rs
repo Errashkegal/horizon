@@ -61,7 +61,12 @@ fn block_changed_by_names_the_player_the_command_the_explosion_and_the_mod() {
     mod_platform::testing::with_mods(logging(&heard), || {
         with_guests(|game| {
             open(game);
-            let stone = game.pack.assets.registry.default_state("minecraft:stone").unwrap();
+            let stone = game
+                .pack
+                .assets
+                .registry
+                .default_state("minecraft:stone")
+                .unwrap();
             let api_stone = stone.try_into_api().unwrap();
             // A guest's action.
             game.as_guest(12, |g| {
@@ -75,7 +80,10 @@ fn block_changed_by_names_the_player_the_command_the_explosion_and_the_mod() {
                 })
             })
             .unwrap();
-            assert_eq!(causes(&heard, [3, 64, 0]), [BlockChangeCause::Player { uuid: 12 }]);
+            assert_eq!(
+                causes(&heard, [3, 64, 0]),
+                [BlockChangeCause::Player { uuid: 12 }]
+            );
             // A command.
             assert!(game.run_command("setblock 4 64 0 stone"));
             assert_eq!(causes(&heard, [4, 64, 0]), [BlockChangeCause::Command]);
@@ -88,8 +96,10 @@ fn block_changed_by_names_the_player_the_command_the_explosion_and_the_mod() {
             )
             .unwrap();
             assert!(
-                causes(&heard, [4, 64, 0])
-                    .contains(&BlockChangeCause::Explosion { kind: None, uuid: None }),
+                causes(&heard, [4, 64, 0]).contains(&BlockChangeCause::Explosion {
+                    kind: None,
+                    uuid: None
+                }),
                 "{:?}",
                 causes(&heard, [4, 64, 0])
             );
@@ -154,7 +164,13 @@ fn a_rollback_restores_a_chest_and_a_sign_from_what_block_changed_by_kept() {
             assert_eq!((&kept_chest, &kept_sign), (&chest, &sign));
             // The rollback: the blocks back in one edit, then their data.
             let registry = game.pack.assets.registry;
-            let state = |name: &str| registry.default_state(name).unwrap().try_into_api().unwrap();
+            let state = |name: &str| {
+                registry
+                    .default_state(name)
+                    .unwrap()
+                    .try_into_api()
+                    .unwrap()
+            };
             let edit = mod_api::BlockEdit {
                 palette: vec![state("minecraft:chest"), state("minecraft:oak_sign")],
                 filters: Vec::new(),

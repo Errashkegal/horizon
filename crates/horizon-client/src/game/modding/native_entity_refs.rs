@@ -517,10 +517,10 @@ impl Game<'_> {
         if !self.native_level_write_allowed(level, pos) || self.dim.key() != level.dimension() {
             return false;
         }
-        let changed = horizon_world::level::change_cause::scope(
-            super::block_change_cause::mod_cause,
-            || self.with_level(|_, level, ticks| level.remove_block_write(ticks, pos, moved)),
-        );
+        let changed =
+            horizon_world::level::change_cause::scope(super::block_change_cause::mod_cause, || {
+                self.with_level(|_, level, ticks| level.remove_block_write(ticks, pos, moved))
+            });
         let _ = self.process_level_events();
         changed
     }

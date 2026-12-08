@@ -977,14 +977,16 @@ impl Behaviours {
             if self.block(state) == event.block
                 && super::change_cause::scope(
                     || cause.unwrap_or(super::change_cause::ChangeCause::Natural),
-                    || sim.trigger_event(
-                    event.note_override.map_or(state, |(instrument, note)| {
-                        sim.note_played_state(state, instrument, note)
-                    }),
-                    event.pos,
-                    event.param_a,
-                    event.param_b,
-                ),
+                    || {
+                        sim.trigger_event(
+                            event.note_override.map_or(state, |(instrument, note)| {
+                                sim.note_played_state(state, instrument, note)
+                            }),
+                            event.pos,
+                            event.param_a,
+                            event.param_b,
+                        )
+                    },
                 )
             {
                 // ServerLevel.runBlockEvents broadcasts a handled event to

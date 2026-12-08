@@ -81,50 +81,48 @@ impl Game<'_> {
         self.world.watched = watched;
         // The block entities the new blocks bring, as `native_set_block` makes them (a mod block's own,
         // included), in the order `replace_block_entities` takes them: the positions needing a fresh entity.
-        let name = |s: u32| self.res.facts().get(BlockStateId(s)).name.clone();
-        let wanted: Vec<BlockStateId> = out
-            .tracked
-            .iter()
-            .filter(|&&((x, y, z), old, new)| {
-                name(old) != name(new)
-                    || !self
-                        .world
-                        .block_entities
-                        .get(&(x, y, z))
-                        .is_some_and(|e| e.fits(&name(new)))
-            })
-            .map(|&(_, _, new)| BlockStateId(new))
-            .collect();
+        let (wanted, taken) = {
+            let facts = self.res.facts();
+            let name = |s: u32| &facts.get(BlockStateId(s)).name;
+            let wanted: Vec<BlockStateId> = out
+                .tracked
+                .iter()
+                .filter(|&&((x, y, z), old, new)| {
+                    name(old) != name(new)
+                        || !self
+                            .world
+                            .block_entities
+                            .get(&(x, y, z))
+                            .is_some_and(|e| e.fits(name(new)))
+                })
+                .map(|&(_, _, new)| BlockStateId(new))
+                .collect();
+            // What `block_changed_by` hears of the block entities the changes take away, read before
+            // they go: only those that have one are kept, the rest read from `tracked` as they fire.
+            let mut taken: FxHashMap<(i32, i32, i32), horizon_core::nbt::Compound> =
+                FxHashMap::default();
+            if heard {
+                for &(pos, old, new) in out.tracked.iter().chain(&heard_only) {
+                    if old == new || name(old) == name(new) || taken.contains_key(&pos) {
+                        continue;
+                    }
+                    if let Some(entity) = self.world.block_entities.get(&pos)
+                        && let Some(data) = super::native_block_entity_refs::save_without_metadata(
+                            &self.world,
+                            pos,
+                            entity,
+                            name(old),
+                        )
+                    {
+                        taken.insert(pos, data);
+                    }
+                }
+            }
+            (wanted, taken)
+        };
         let mut made =
             make_block_entities(&wanted, |state| self.new_block_entity_for_state(*state))
                 .into_iter();
-        // What `block_changed_by` hears: the changes, and the block entities they take away, read
-        // before they go.
-        let heard_changes: Vec<_> = if heard {
-            let facts = self.res.facts();
-            let name = |s: u32| facts.get(BlockStateId(s)).name.clone();
-            out.tracked
-                .iter()
-                .chain(&heard_only)
-                .map(|&((x, y, z), old, new)| {
-                    let was = name(old);
-                    let entity = (was != name(new))
-                        .then(|| {
-                            let entity = self.world.block_entities.get(&(x, y, z))?;
-                            super::native_block_entity_refs::save_without_metadata(
-                                &self.world,
-                                (x, y, z),
-                                entity,
-                                &was,
-                            )
-                        })
-                        .flatten();
-                    (x, y, z, old, new, entity)
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
         let facts = self.res.facts();
         let removed = replace_block_entities(
             &mut self.world,
@@ -135,19 +133,23 @@ impl Game<'_> {
         for pos in removed {
             self.jukebox_removed(pos);
         }
-        if !heard_changes.is_empty() {
-            let cause = super::block_change_cause::api_cause(
-                horizon_world::level::change_cause::current(),
-            );
+        if heard {
+            let cause =
+                super::block_change_cause::api_cause(horizon_world::level::change_cause::current());
+            let tracked = std::mem::take(&mut out.tracked);
             self.with_level(|_, level, _| {
-                for (x, y, z, old, new, entity) in heard_changes {
+                // A block left as it was is no change; each fired one is one hook call.
+                for &((x, y, z), old, new) in tracked.iter().chain(&heard_only) {
+                    if old == new {
+                        continue;
+                    }
                     level.native_block_changed_by(
                         level.dimension,
                         horizon_core::position::BlockPos::new(x, y, z),
                         BlockStateId(old),
                         BlockStateId(new),
                         &cause,
-                        entity,
+                        taken.get(&(x, y, z)).cloned(),
                     );
                 }
             });
