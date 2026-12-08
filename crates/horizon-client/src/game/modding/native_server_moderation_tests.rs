@@ -229,6 +229,34 @@ fn a_mod_bans_and_unbans_players_and_addresses_in_vanillas_files() {
     });
 }
 
+/// `banned-ips.json` as vanilla writes it spells `::1` as `0:0:0:0:0:0:0:1`: the mod's calls find it.
+#[test]
+#[ignore = "daily"]
+fn an_address_ban_is_found_by_any_spelling_of_the_address() {
+    with_guests(|game| {
+        let dir = scratch("mod-ban-spelling");
+        let lists = lists(&dir);
+        lists
+            .lock()
+            .unwrap()
+            .ip_bans
+            .load_str(
+                r#"[{"ip":"0:0:0:0:0:0:0:1","created":"2026-01-01 00:00:00 +0000","source":"Console","expires":"forever","reason":"x"}]"#,
+            )
+            .unwrap();
+        game.server_lists = Some(lists);
+        assert_eq!(
+            game.ban_ip("::1", None, "", None),
+            Err(BanRefusal::AlreadyBanned)
+        );
+        assert_eq!(game.ip_bans().len(), 1);
+        assert!(game.unban_ip("::1"));
+        assert!(game.ip_bans().is_empty());
+        assert!(!game.unban_ip("::1"));
+        std::fs::remove_dir_all(dir).unwrap();
+    });
+}
+
 /// Answers a player ban's refusal with its own screen; leaves an address ban's to vanilla.
 struct BanScreen;
 

@@ -251,7 +251,7 @@ fn resolve_claims(
 }
 
 /// The usages left once each taken root keeps only its owner's: `owners` names the mod of each
-/// usage by index (a usage it doesn't name is kept).
+/// usage by index (a usage of a taken root it doesn't name is dropped).
 fn owned_usages(
     usages: Vec<mod_api::Command>,
     owners: &[&'static str],
@@ -261,10 +261,10 @@ fn owned_usages(
         .into_iter()
         .enumerate()
         .filter(|(index, usage)| {
-            let root = usage.usage.split(' ').next().unwrap_or_default();
-            match (taken.get(root), owners.get(*index)) {
-                (Some(owner), Some(by)) => owner == by,
-                _ => true,
+            let root = usage.usage.split_whitespace().next().unwrap_or_default();
+            match taken.get(root) {
+                Some(owner) => owners.get(*index) == Some(owner),
+                None => true,
             }
         })
         .map(|(_, usage)| usage)

@@ -167,7 +167,8 @@ pub trait PlayersServerHost {
     ) -> Result<BanEntry, BanRefusal>;
     /// Side: server.
     /// Takes the player with this UUID off `banned-players.json`, as `/pardon` does: whether
-    /// they were on it. False anywhere but a dedicated server.
+    /// they had a ban that hadn't ended (an ended one is dropped, and answers false). False
+    /// anywhere but a dedicated server.
     #[access(WorldOnly)]
     fn unban_player(&mut self, uuid: u128) -> bool;
     /// Side: server.
@@ -187,7 +188,8 @@ pub trait PlayersServerHost {
         until: Option<i64>,
     ) -> Result<Vec<u128>, BanRefusal>;
     /// Side: server.
-    /// Takes an address off `banned-ips.json`, as `/pardon-ip` does: whether it was on it. False
+    /// Takes an address off `banned-ips.json`, as `/pardon-ip` does, whichever way the file spells
+    /// it (`::1` finds `0:0:0:0:0:0:0:1`), every row of it: whether it was on it. False
     /// anywhere but a dedicated server and for text that isn't an IP address.
     #[access(WorldOnly)]
     fn unban_ip(&mut self, address: &str) -> bool;

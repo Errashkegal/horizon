@@ -7,3 +7,4 @@ horizon-client game::native_server_moderation_tests::a_dedicated_servers_mod_tak
 horizon-client game::native_server_moderation_tests::two_claims_need_an_override_and_only_its_mod_runs lib daily resources
 horizon-client game::native_server_moderation_tests::a_mod_bans_and_unbans_players_and_addresses_in_vanillas_files lib daily resources
 horizon-client game::native_server_moderation_tests::a_mod_writes_the_ban_screen_of_a_refused_login lib daily resources
+horizon-client game::native_server_moderation_tests::an_address_ban_is_found_by_any_spelling_of_the_address lib daily resources
