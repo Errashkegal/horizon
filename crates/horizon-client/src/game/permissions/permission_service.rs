@@ -103,9 +103,6 @@ pub(crate) struct PermissionService {
     custom_handler: bool,
     /// A duplicate node or handler failed the setup: the service stays uninitialized.
     setup_failed: bool,
-    /// `permission-handler` named a handler no mod gathered: a custom handler was configured,
-    /// but none was selected.
-    handler_missing: bool,
 }
 
 impl Default for PermissionService {
@@ -124,7 +121,6 @@ impl PermissionService {
             handler: None,
             custom_handler: false,
             setup_failed: false,
-            handler_missing: false,
         }
     }
 
@@ -196,9 +192,8 @@ impl PermissionService {
 
     /// Ends gathering: selects the configured factory, or the built-in handler when none is
     /// configured, builds the handler from the declared nodes and starts answering. A configured
-    /// id no mod gathered (logged by name) keeps the built-in handler for queries, but is its own
-    /// state: `node_policy` is `Refused`, so a command usage with a node does not run at an
-    /// operator level. A second call does nothing.
+    /// id no mod gathered answers nothing and marks the setup failed, so node usages are refused
+    /// (`gather_handlers` refuses that case first). A second call does nothing.
     pub(crate) fn finish_gathering(&mut self, configured_handler: Option<&str>) {
         if self.is_initialized() {
             return;
@@ -209,11 +204,10 @@ impl PermissionService {
             Some(id) => match self.factories.remove(id) {
                 Some(factory) => Some(factory),
                 None => {
-                    log::warn!(
-                        "permission-handler \"{id}\" is not gathered: the built-in default handler answers queries, and command usages with a permission node are refused"
-                    );
-                    self.handler_missing = true;
-                    None
+                    log::error!("permission handler {id:?} was not gathered; answering nothing");
+                    self.factories.clear();
+                    self.mark_setup_failed();
+                    return;
                 }
             },
         };
@@ -235,11 +229,11 @@ impl PermissionService {
     }
 
     /// Who decides the command usages that ask a node: the built-in handler's levels, a mod's
-    /// handler, or nobody (`Refused`). A failed setup and a configured handler no mod provided
-    /// are `Refused`; a service that has not gathered yet is `Levels`, as before there was a
+    /// handler, or nobody (`Refused`). A failed setup (a duplicate id or node, or a configured
+    /// handler no mod provided) is `Refused`; a service that has not gathered yet is `Levels`, as before there was a
     /// service. Side: server.
     pub(crate) fn node_policy(&self) -> NodePolicy {
-        if self.setup_failed || self.handler_missing {
+        if self.setup_failed {
             NodePolicy::Refused
         } else if self.custom_handler {
             NodePolicy::Handler

@@ -166,18 +166,20 @@ fn a_source_without_a_player_runs_a_gated_path_at_the_usage_level() {
         permission,
     };
     // `Answers` fails every uuid but 1 and 2: a source with no player is never asked.
-    assert!(!refuses(&mut Answers, node, level, &console));
+    assert!(!refuses(&mut Answers, node, level, &console, None));
     assert!(!refuses(
         &mut Answers,
         node,
         level,
-        &block(PermissionLevel::Admins)
+        &block(PermissionLevel::Admins),
+        None
     ));
     assert!(refuses(
         &mut Answers,
         node,
         level,
-        &block(PermissionLevel::Gamemasters)
+        &block(PermissionLevel::Gamemasters),
+        None
     ));
     // The shorter path takes the level of the usage that names it.
     let (node, level) = gate.node(&words(&["warp", "set"])).unwrap();
@@ -186,7 +188,41 @@ fn a_source_without_a_player_runs_a_gated_path_at_the_usage_level() {
         &mut Answers,
         node,
         level,
-        &block(PermissionLevel::Gamemasters)
+        &block(PermissionLevel::Gamemasters),
+        None
+    ));
+}
+
+#[test]
+fn a_function_a_player_started_asks_that_players_node_not_the_level() {
+    let node = boolean("shop.admin");
+    let function = |permission| CommandSource::Function {
+        id: mod_api::Identifier::parse("ns:x").unwrap(),
+        permission,
+    };
+    // Uuid 2 is refused by the handler: a level-4 function run still refuses.
+    assert!(refuses(
+        &mut Answers,
+        &node,
+        2,
+        &function(PermissionLevel::Owners),
+        Some(2)
+    ));
+    // Uuid 1 is allowed: the level does not matter.
+    assert!(!refuses(
+        &mut Answers,
+        &node,
+        4,
+        &function(PermissionLevel::All),
+        Some(1)
+    ));
+    // No player started it (a command block or the server): the level decides.
+    assert!(!refuses(
+        &mut Answers,
+        &node,
+        2,
+        &function(PermissionLevel::Gamemasters),
+        None
     ));
 }
 

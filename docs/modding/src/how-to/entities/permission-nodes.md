@@ -38,9 +38,9 @@ an answer from another mod or an answer of the wrong type is an error. Duplicate
 registration errors, and the server then answers no permission query.
 
 The dedicated server's `permission-handler` setting names the handler to use. With no setting (or `default`) the
-default handler is used. An id no mod provided is logged by name and startup does not fail, but it is not the
-default handler: a handler was configured and none could be selected, so the default handler still answers
-`permission_query`, and command usages that ask a node are refused (see "Commands that use a node").
+default handler is used. An id no mod provided is logged by name as an error and fails closed like a duplicate id: a handler was
+configured and none could be selected, so the server answers no permission query (nothing is granted),
+not with the default handler. Command usages that ask a node are refused too (see "Commands that use a node").
 
 A handler can answer independently of operator levels. Its failures are never a grant: an error, a trap or a
 recursive query is an explicit `PermissionError`, and the protected action must treat it as a refusal. Integer,
@@ -77,9 +77,12 @@ decided in this order:
 2. With the built-in handler (no `permission-handler`, or `default`), the usage's operator level decides, as in
    vanilla.
 3. A handler error denies the path and is logged. It never falls back to the operator level.
-4. A source with no player behind it (the console, RCON, a command block, a command-block minecart, a function)
-   has no UUID to ask about: it runs the path when its permission level meets the usage's level, as it did
-   before nodes. A path two usages name takes the lower of their levels.
+4. A run a player submitted (their own command, or a function or `execute` chain they started) asks the node for
+   that player, whatever the command's origin: `/function ns:x` does not let an operator the handler denies run
+   the path. A source with no player behind it (the console, RCON, a command block, a command-block minecart, or
+   a function one of those or the server started) has no UUID to ask about: it runs the path when its
+   permission level meets the usage's level, as it did before nodes. A path two usages name takes the lower of
+   their levels.
 5. When the permission service could not be set up (two mods declared one node or one handler id), or
    `permission-handler` names a handler no mod provides (a typo, or the handler mod missing or disabled), the
    usage is left out of the command tree and logged. It never runs at an operator level. A mod's own

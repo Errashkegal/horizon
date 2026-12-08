@@ -105,7 +105,7 @@ fn an_unknown_setting_is_a_configured_handler_that_is_missing_not_the_built_in_o
 fn a_configured_handler_no_mod_gathered_refuses_node_usages() {
     let ids = gathered(&[("garden.policy", "garden")]);
     let mut service = PermissionService::new();
-    assert!(gather_handlers(&mut service, &ids, "missing.policy").is_ok());
+    assert!(gather_handlers(&mut service, &ids, "missing.policy").is_err());
     assert_eq!(service.node_policy(), NodePolicy::Refused);
     // The setting is the one that decides, not the gathered set: none configured is the built-in.
     let mut built_in = PermissionService::new();
@@ -124,6 +124,16 @@ fn duplicate_handler_ids_fail_and_publish_nothing() {
     assert!(matches!(result, Err(PermissionError::DuplicateHandler)));
     // A failed setup is its own state: node usages are refused, not run at their levels.
     assert_eq!(service.node_policy(), NodePolicy::Refused);
+    let query = service.query(&node(PermissionValueType::Boolean), None, 1, &[]);
+    assert!(matches!(query, Err(PermissionError::NotInitialized)));
+}
+
+#[test]
+fn a_configured_handler_no_mod_gathered_fails_closed_and_publishes_nothing() {
+    let mut service = PermissionService::new();
+    let ids = gathered(&[("garden.policy", "garden")]);
+    let result = gather_handlers(&mut service, &ids, "missing.policy");
+    assert!(result.is_err());
     let query = service.query(&node(PermissionValueType::Boolean), None, 1, &[]);
     assert!(matches!(query, Err(PermissionError::NotInitialized)));
 }
