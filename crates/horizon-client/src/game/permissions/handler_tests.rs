@@ -110,6 +110,16 @@ fn duplicate_handler_ids_fail_and_publish_nothing() {
 }
 
 #[test]
+fn a_configured_handler_no_mod_gathered_fails_closed_and_publishes_nothing() {
+    let mut service = PermissionService::new();
+    let ids = gathered(&[("garden.policy", "garden")]);
+    let result = gather_handlers(&mut service, &ids, "missing.policy");
+    assert!(result.is_err());
+    let query = service.query(&node(PermissionValueType::Boolean), None, 1, &[]);
+    assert!(matches!(query, Err(PermissionError::NotInitialized)));
+}
+
+#[test]
 fn empty_handler_id_is_invalid_input() {
     let mut service = PermissionService::new();
     let ids = gathered(&[("", "garden")]);

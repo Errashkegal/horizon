@@ -169,15 +169,7 @@ impl PermissionService {
         let nodes: Vec<PermissionNode> = self.nodes.values().map(|(n, _)| n.clone()).collect();
         let selected = match configured_handler {
             None | Some(DEFAULT_HANDLER_ID) => None,
-            Some(id) => match self.factories.remove(id) {
-                Some(factory) => Some(factory),
-                None => {
-                    log::warn!(
-                        "permission-handler \"{id}\" is not gathered: the built-in default handler answers queries"
-                    );
-                    None
-                }
-            },
+            Some(id) => self.factories.remove(id),
         };
         self.factories.clear();
         let handler: Box<dyn PermissionHandler> = match selected {
