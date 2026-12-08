@@ -3700,6 +3700,7 @@ impl Hub {
                 state.spectator = g.spectator();
                 state.watching = g.watching;
                 state.hidden = self.tracker_hidden(g.uuid);
+                state.refreshing = self.is_refreshing(g.uuid);
                 stuck_meta(&mut state.meta, &mut state.defaults, g.stuck);
                 frozen_meta(&mut state, g.motion.as_ref().map_or(0, |m| m.ticks_frozen));
                 // Entity.getDeltaMovement: the server copy's, which a glide sends.
