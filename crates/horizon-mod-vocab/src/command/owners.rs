@@ -17,7 +17,7 @@ thread_local! {
 pub(crate) fn own_usages(
     owner: &'static str,
     previous: &[crate::Command],
-    commands: &mut Vec<crate::Command>,
+    commands: &mut [crate::Command],
 ) {
     USAGE_OWNERS.with(|owners| {
         let mut owners = owners.borrow_mut();
