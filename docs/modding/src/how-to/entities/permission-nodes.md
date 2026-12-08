@@ -77,9 +77,12 @@ decided in this order:
 2. With the built-in handler (no `permission-handler`, or `default`), the usage's operator level decides, as in
    vanilla.
 3. A handler error denies the path and is logged. It never falls back to the operator level.
-4. A source with no player behind it (the console, RCON, a command block, a command-block minecart, a function)
-   has no UUID to ask about: it runs the path when its permission level meets the usage's level, as it did
-   before nodes. A path two usages name takes the lower of their levels.
+4. A run a player submitted (their own command, or a function or `execute` chain they started) asks the node for
+   that player, whatever the command's origin: `/function ns:x` does not let an operator the handler denies run
+   the path. A source with no player behind it (the console, RCON, a command block, a command-block minecart, or
+   a function one of those or the server started) has no UUID to ask about: it runs the path when its
+   permission level meets the usage's level, as it did before nodes. A path two usages name takes the lower of
+   their levels.
 5. When the permission service could not be set up (two mods declared one node or one handler id), or
    `permission-handler` names a handler no mod provides (a typo, or the handler mod missing or disabled), the
    usage is left out of the command tree and logged. It never runs at an operator level. A mod's own

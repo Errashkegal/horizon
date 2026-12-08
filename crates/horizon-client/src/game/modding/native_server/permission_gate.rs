@@ -6,7 +6,9 @@
 //! level. With the built-in handler a usage with a node keeps its level, as any command does. When
 //! the permission setup failed or `permission-handler` names no handler a mod provided, a usage
 //! with a node is left out of the tree: it never runs at a level.
-//! A source with no player behind it (the console, a command block, a minecart, a function) has no
+//! A run a player submitted (their own command, or a function or `execute` chain they started) asks
+//! the node for that player, so a level never overrides a node. A source with no player behind it
+//! (the console, a command block, a minecart, a function a block or the server started) has no
 //! UUID to ask about: it runs a gated path when its permission level meets the usage's level, as
 //! it did before nodes. Vanilla's commands and mod commands without a node never reach this
 //! module's decisions.
@@ -136,18 +138,27 @@ impl NodeGate {
 }
 
 /// Whether a run of a gated path is refused for `origin`. A player's node is asked; an error
-/// refuses, and is logged. Any other origin (console, command block, minecart, function) has no
-/// UUID: it runs when its permission level meets the usages' `level`.
+/// refuses, and is logged. `submitter` is the UUID of the player who submitted the line, when one
+/// did (a player's own command, or a function or `execute` chain they started): the origin of a
+/// function names no player, so the submitter's node decides there too, and a level never
+/// overrides a node. Only an origin with no player behind it (console, command block, minecart,
+/// a function started by one of those or by the server) has no UUID: it runs when its
+/// permission level meets the usages' `level`.
 pub(super) fn refuses<A: NodeAnswers>(
     answers: &mut A,
     node: &PermissionNode,
     level: u8,
     origin: &CommandSource,
+    submitter: Option<u128>,
 ) -> bool {
-    let CommandSource::Player { player, .. } = origin else {
-        return origin.permission().level() < level;
+    let uuid = match origin {
+        CommandSource::Player { player, .. } => Some(player.uuid()),
+        _ => submitter,
     };
-    !allows(node, answers.answer(node, player.uuid()))
+    match uuid {
+        Some(uuid) => !allows(node, answers.answer(node, uuid)),
+        None => origin.permission().level() < level,
+    }
 }
 
 /// The dispatcher's names along a parsed command (`Context::nodes`), without the root.
@@ -253,8 +264,9 @@ pub(super) fn split_usages(
                 }),
             }
         }
-        // The tree offers it to every level: the node decides who sees and runs it. Its
-        // `denied_message` text stays with it.
+        // The tree offers it to every level: the node decides who sees and runs it. A refused
+        // run answers `command.unknown.command`, never the usage's `denied_message`, which only
+        // answers a player below the usage's level.
         let mut open = command.clone();
         open.level = 0;
         out.push(open);

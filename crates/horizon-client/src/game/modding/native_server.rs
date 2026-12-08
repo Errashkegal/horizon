@@ -2185,8 +2185,14 @@ impl Game<'_> {
     }
 
     /// Whether a gated command path refuses the run. A player's node is asked afresh; an error
-    /// refuses. A source with no player runs it at the usage's level (`permission_gate::refuses`).
-    fn native_gate_refuses(&mut self, path: &[String], origin: &mod_api::CommandSource) -> bool {
+    /// refuses. A run a player submitted asks the node for that player, whatever the origin; a
+    /// source with no player behind it runs at the usage's level (`permission_gate::refuses`).
+    fn native_gate_refuses(
+        &mut self,
+        path: &[String],
+        origin: &mod_api::CommandSource,
+        submitter: Option<u128>,
+    ) -> bool {
         let Some((node, level)) = self
             .native_commands
             .registered
@@ -2196,7 +2202,13 @@ impl Game<'_> {
         else {
             return false;
         };
-        permission_gate::refuses(&mut permission_gate::GameNodes(self), &node, level, origin)
+        permission_gate::refuses(
+            &mut permission_gate::GameNodes(self),
+            &node,
+            level,
+            origin,
+            submitter,
+        )
     }
 
     /// `Hub::resend_commands` with the mods' say on each tree.
@@ -2268,7 +2280,17 @@ impl Game<'_> {
             .is_some_and(|registered| registered.gate.node(&path).is_some());
         if gated {
             let origin = self.native_command_origin(self.ui.registries.permission)?;
-            if self.native_gate_refuses(&path, &origin) {
+            // The player who submitted the line, which a function's origin does not name.
+            let source = self.command_source.unwrap_or_else(|| self.player_source());
+            let submitter = if source.origin_player {
+                let player = self
+                    .native_acting_player()
+                    .ok_or_else(|| err("argument.entity.notfound.player", &[]))?;
+                Some(player.uuid())
+            } else {
+                None
+            };
+            if self.native_gate_refuses(&path, &origin, submitter) {
                 return Err(err("command.unknown.command", &[]));
             }
         }
