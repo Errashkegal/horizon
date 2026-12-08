@@ -534,6 +534,21 @@ impl Game<'_> {
         (config.map_or(Dim::Overworld, |c| c.dim), config)
     }
 
+    /// Whether the player `conn` goes through an End portal on a vehicle (`vehicle`, or the note a region's
+    /// hand-off left of the mount they sat on). `Entity.teleportCrossDimension` takes a vehicle's passengers
+    /// along: only the vehicle asks `EndPortalBlock.getPortalDestination`, which gives a vehicle (not a
+    /// player) the world spawn, and its riders are put down relative to it and ride it again
+    /// (`TeleportTransition.asPassenger` skips `ServerPlayer.teleport`'s `removeVehicle`). Their own respawn
+    /// point is never asked, so a rider and their vehicle land together, whichever game holds that point.
+    fn rides_out_of_the_end(&self, conn: u32, vehicle: Option<u32>) -> bool {
+        vehicle.is_some()
+            || self
+                .lan
+                .as_ref()
+                .and_then(|h| h.hub.guest(conn))
+                .is_some_and(|g| g.saved_vehicle.is_some())
+    }
+
     /// The respawn point of the trip a player has just started: its block is
     /// resolved once the level it names has loaded (`arrive_server_trips`).
     pub(super) fn trip_respawn(&mut self, conn: u32, respawn: Option<RespawnConfig>) {
@@ -906,8 +921,17 @@ impl Game<'_> {
             // point out of the End).
             let (target, rider_plan) = (plan.dim, (!plan.end).then_some(plan));
             // A region's game holds one level: the vehicle goes as an arrival to the game that owns its exit,
-            // and its players by their own hand-off, with no landing.
-            if self.regions.link.is_some() && target != self.dim {
+            // and its players by their own hand-off, with no landing. The same for the server's game when the
+            // level it goes to has resident regions: the rider is taken over by the region that owns where they
+            // land, and a vehicle left to arrive with their trip would be lost (`arrive_server_trips` drops a trip
+            // whose player a region has).
+            let regions_take = self.regions.link.is_some()
+                || self
+                    .regions
+                    .resident
+                    .get(&target)
+                    .is_some_and(|set| !set.games.is_empty());
+            if regions_take && target != self.dim {
                 self.hand_off_ridden_vehicle(vehicle, entry, plan, &riders);
                 continue;
             }
@@ -1040,8 +1064,8 @@ impl Game<'_> {
             )
         };
         self.end_portal_travel = end;
-        // Leaving the End: the player's own respawn point.
-        let own = if end {
+        // Leaving the End: the player's own respawn point, unless they ride a vehicle.
+        let own = if end && !self.rides_out_of_the_end(conn, vehicle) {
             self.as_guest(conn, |g| g.end_destination(target)).flatten()
         } else {
             None
@@ -1561,11 +1585,13 @@ impl Game<'_> {
                     }
                 }
             } else if trip.end {
-                let guest_arrival =
-                    self.as_guest(trip.conn, |g| g.end_arrival(trip.target, &mut trip.finder));
+                let own_point = !self.rides_out_of_the_end(trip.conn, trip.vehicle);
+                let guest_arrival = self.as_guest(trip.conn, |g| {
+                    g.end_arrival(trip.target, &mut trip.finder, own_point)
+                });
                 let arrival = match guest_arrival {
                     Some(arrival) => arrival,
-                    None => self.end_arrival(trip.target, &mut trip.finder),
+                    None => self.end_arrival(trip.target, &mut trip.finder, own_point),
                 };
                 match arrival {
                     Ok(Some((at, turned))) => {
