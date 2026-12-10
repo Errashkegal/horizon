@@ -4779,6 +4779,12 @@ impl Game<'_> {
         let (x, y) = self.pointer_request.get().unwrap_or(self.cursor);
         [x, y]
     }
+    /// Where the screens hear the mouse, in GUI pixels (`MouseHandler.xpos`, `ypos`): a mod's
+    /// `set_pointer` moves it when the move is made, as the cursor callback moves vanilla's, so a
+    /// press and the slot it lands on agree.
+    pub(in crate::game) fn screen_mouse(&self) -> [f32; 2] {
+        [self.cursor.0, self.cursor.1]
+    }
     /// A line of text at `(x, y)` in GUI pixels, in `argb` as vanilla's `GuiGraphics` takes it
     /// (`0xFFFFFFFF` is opaque white). Fully transparent text draws nothing, as vanilla's.
     pub(in crate::game) fn native_text(

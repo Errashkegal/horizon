@@ -318,8 +318,8 @@ impl Game<'_> {
     /// position times the GUI scale (while the window has the focus, and never in an agent's
     /// run, `internal_grab`), and `MouseHandler.onMove` hears of it, here a `CursorMoved` of the
     /// game's own (`InputOrigin::Game`) through the window's handler, so the cursor, the screen's
-    /// drag and the input log follow as for the mouse's own motion. Dropped when the screen
-    /// closed or the pointer was grabbed since.
+    /// drag and the input log follow as for the mouse's own motion, without taking the menu from
+    /// a controller. Dropped when the screen closed or the pointer was grabbed since.
     pub(in crate::game) fn apply_pointer_request(&mut self, event_loop: &dyn EventLoopCtl) {
         let Some((x, y)) = self.pointer_request.take() else {
             return;
@@ -344,6 +344,7 @@ impl Game<'_> {
             .window
             .as_ref()
             .map_or_else(winit::window::WindowId::dummy, |w| w.id());
+        self.pointer_moved_by_game(position);
         self.handle_window_event(
             event_loop,
             id,

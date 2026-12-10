@@ -93,7 +93,8 @@ fn game_moves(game: &Game<'_>) -> Vec<[f64; 2]> {
 /// 1280 by 960 window: GUI Scale 1 is 1, 3 is 3, Auto and 6 are 4), and the next press over the
 /// screen is there, as `MouseHandler.onPress` reads the position its cursor callback set. It is
 /// refused with no screen, with the pointer grabbed and for a position that is not finite, and a
-/// screen closing before the move cancels it.
+/// screen closing before the move cancels it. Until the move is made the screens still hear the
+/// pointer where it was, as `MouseHandler.xpos` until its callback.
 #[test]
 #[ignore = "daily"]
 fn a_screen_moves_the_pointer_at_every_gui_scale() {
@@ -188,7 +189,14 @@ fn a_screen_moves_the_pointer_at_every_gui_scale() {
             assert!(!host(game, [10.0, 10.0]), "the pointer is grabbed");
             game.capture(false);
             let moves = game_moves(game).len();
+            let was = game.screen_mouse();
             assert!(host(game, [10.0, 10.0]));
+            assert_eq!(game.cursor(), [10.0, 10.0]);
+            assert_eq!(
+                game.screen_mouse(),
+                was,
+                "the screens hear the move when it is made"
+            );
             game.screen = Screen::Playing;
             // The next event of the window, whatever it is, would have heard of the move first.
             send(
