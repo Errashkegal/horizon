@@ -332,7 +332,9 @@ pub(super) fn place_turning(
         let mut v = *v;
         if let Some(m) = turn {
             v.pos = m.transform_point3(Vec3::from_array(v.pos)).to_array();
-            if v.normal[3] != 0 {
+            // An unshaded face (`w` 0, `shade_from`) keeps its normal for a shader pack: it
+            // turns too.
+            if v.normal[..3] != [0; 3] {
                 let n = Vec3::new(
                     f32::from(v.normal[0]),
                     f32::from(v.normal[1]),
@@ -3232,6 +3234,23 @@ mod tests {
             &mut out,
         );
         assert!(close(out[1].pos, [11.0, 0.5, 0.5]), "{:?}", out[1].pos);
+    }
+
+    /// An unshaded model face (`set_shade(false)`: `w` 0, its normal kept for a shader pack)
+    /// turns its normal with a spinning part, and stays unshaded.
+    #[test]
+    fn an_unshaded_spinning_face_turns_its_normal_and_stays_unshaded() {
+        let mut draw = draw();
+        draw.spin([0.0, 1.0, 0.0], [0.5, 0.5, 0.5], 90.0, 0.0);
+        draw.vertices.push(Vertex {
+            pos: [1.0, 0.5, 0.5],
+            normal: [127, 0, 0, 0],
+            ..bytemuck::Zeroable::zeroed()
+        });
+        let mut out = Vec::new();
+        // One tick: a quarter turn about +y takes +x to -z.
+        place_turning(&draw.vertices, &draw.spins, 1.0, Vec3::ZERO, &mut out);
+        assert_eq!(out[0].normal, [0, 0, -127, 0]);
     }
 
     #[test]
