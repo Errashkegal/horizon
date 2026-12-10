@@ -92,9 +92,10 @@ fn game_moves(game: &Game<'_>) -> Vec<[f64; 2]> {
 /// times the GUI scale in window pixels, at each scale (vanilla's `Window.calculateScale` for a
 /// 1280 by 960 window: GUI Scale 1 is 1, 3 is 3, Auto and 6 are 4), and the next press over the
 /// screen is there, as `MouseHandler.onPress` reads the position its cursor callback set. It is
-/// refused with no screen, with the pointer grabbed and for a position that is not finite, and a
-/// screen closing before the move cancels it. Until the move is made the screens still hear the
-/// pointer where it was, as `MouseHandler.xpos` until its callback.
+/// refused with no screen, with the pointer grabbed and for a position that is not finite. Until
+/// the move is made the screens still hear the pointer where it was, as `MouseHandler.xpos` until
+/// its callback; a screen that replaced the screen gets it, and going back to the world before it
+/// cancels it, even with a screen open again by then.
 #[test]
 #[ignore = "daily"]
 fn a_screen_moves_the_pointer_at_every_gui_scale() {
@@ -197,14 +198,33 @@ fn a_screen_moves_the_pointer_at_every_gui_scale() {
                 was,
                 "the screens hear the move when it is made"
             );
+            // The next event of the window, whatever it is, hears of the move first.
+            let next_event = |game: &mut Game<'_>| {
+                send(
+                    game,
+                    WindowEvent::ModifiersChanged(winit::event::Modifiers::from(
+                        winit::keyboard::ModifiersState::empty(),
+                    )),
+                )
+            };
+            // Another screen replaced the screen: it gets the move, as vanilla's free pointer
+            // stays where `glfwSetCursorPos` put it from screen to screen.
+            game.apply_screen_with_mod_book(Screen::Paused, None);
+            next_event(game);
+            assert_eq!(game_moves(game).len(), moves + 1, "the next screen gets it");
+            assert_eq!(game.screen_mouse(), [10.0, 10.0]);
+            // Back to the world before the move: it is gone, even with a screen open again by
+            // the time it would be made (the world grabbed the pointer in between).
+            let moves = game_moves(game).len();
+            assert!(host(game, [30.0, 20.0]));
+            game.apply_screen_with_mod_book(Screen::Playing, None);
+            game.apply_screen_with_mod_book(Screen::Paused, None);
+            next_event(game);
+            assert_eq!(game_moves(game).len(), moves, "back to the world first");
+            assert_eq!(game.screen_mouse(), [10.0, 10.0]);
+            assert!(host(game, [10.0, 10.0]));
             game.screen = Screen::Playing;
-            // The next event of the window, whatever it is, would have heard of the move first.
-            send(
-                game,
-                WindowEvent::ModifiersChanged(winit::event::Modifiers::from(
-                    winit::keyboard::ModifiersState::empty(),
-                )),
-            );
+            next_event(game);
             assert_eq!(game_moves(game).len(), moves, "the screen closed first");
             assert!(!host(game, [10.0, 10.0]), "no screen is open");
         });

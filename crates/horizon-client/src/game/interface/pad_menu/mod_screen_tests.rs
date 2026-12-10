@@ -154,7 +154,7 @@ fn a_controller_reaches_a_mod_screens_hooks_as_the_mouse_and_keyboard_do() {
             )
             .unwrap(),
     );
-    let rows: [Row; 12] = [
+    let rows: [Row; 13] = [
         (
             "the mouse's click",
             |game, _, _| {
@@ -188,6 +188,27 @@ fn a_controller_reaches_a_mod_screens_hooks_as_the_mouse_and_keyboard_do() {
                 game.pad_pointer_button(&NoEventLoop, false, false);
             },
             &["raw 0 down", "press 0", "drag 0", "raw 0 up", "release 0"],
+        ),
+        (
+            "the pad's held press, the pointer moved by the mod",
+            |game, _, row| {
+                // The pad is in use: a bumped mouse would take the menu from it.
+                game.pad.in_use = true;
+                game.pad_pointer_button(&NoEventLoop, false, true);
+                assert!(
+                    (&*game as &dyn ClientHost).set_pointer([70.0, 45.0]),
+                    "{row}"
+                );
+                // The game's own move: no bumped mouse taking the menu from the pad, which
+                // keeps its press (the pad's own moves drag it, `pad_pointer_to`).
+                game.apply_pointer_request(&NoEventLoop);
+                assert_eq!(game.screen_mouse(), [70.0, 45.0], "{row}: moved");
+                assert!(game.pad.in_use, "{row}: still the pad's menu");
+                assert!(game.pad.menu.held[0], "{row}: still the pad's press");
+                game.pad_pointer_button(&NoEventLoop, false, false);
+                game.pad.in_use = false;
+            },
+            &["raw 0 down", "press 0", "raw 0 up", "release 0"],
         ),
         (
             "the pad's wheel",
