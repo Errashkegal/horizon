@@ -101,7 +101,7 @@ exact random calls. It has to work together with normal Minecraft:
   repository.
 - **The JVM bridge** (running Java mods) is only ever a separate, optional download, never installed or on by
   default. The game may offer to turn it on when it finds a Java mod; the player decides. It is promoted out of beta
-  only after MSPT and RAM benchmarks against the Java client with the same mods ([#13914](https://gitlab.com/horizon-rust/horizon/-/issues/13914)).
+  only after MSPT and RAM benchmarks against the Java client with the same mods ([#13914](https://github.com/horizon-rust/horizon/issues/13914)).
 
 ## Licence
 
@@ -175,7 +175,7 @@ it (edited on every push, never repeated): talk to its author in the thread befo
   game (gameplay, mobs, blocks, items, rendering, UI, multiplayer, saves), the description shows it working on the
   pull request's own head commit: what was wrong, what you did in the game to check it, and what happened. Attach
   before and after screenshots or a short video, or the `lan_e2e`, harness or `horizon-ctl` commands you ran with
-  their output. A unit test alone doesn't count, and neither does a proof from an older commit. Without it the merge
+  their output. A unit test alone doesn't count, and neither does a proof from an older commit. Without it the pull
   request gets `needs-proof` and waits for review until the proof is there. Tooling, docs, tests and refactors that
   change nothing in the game don't need it.
 - **Tick "Allow edits by maintainers".** When something small is left (a lint, a rebase, a nit) we push the fixup
@@ -202,12 +202,12 @@ it (edited on every push, never repeated): talk to its author in the thread befo
 Who reviews and merges: the Horizon Team, on CI for ordinary pull requests; an in-game change waits for the proof
 above, and risky ones (saves, network, world generation, the launcher's updates) also for a local proof from us
 ([merging](docs/release-flow.md#merging)).
-Prefer `COMMENT` reviews for routine suggestions so fixed MRs are not stuck waiting on one person; reserve
+Prefer `COMMENT` reviews for routine suggestions so fixed PRs are not stuck waiting on one person; reserve
 `REQUEST_CHANGES` for hard blockers. If a `CHANGES_REQUESTED` review predates the fixing commits and every point
 is verified fixed on the current head, another `@horizon-rust/horizon-team` reviewer may dismiss that stale review
 (citing the fixing commit SHA) after approving. When registering new `#[ignore = "daily"]` tests, prefer a focused
 `tools/ci/ignored-tests/<area>.txt` file over appending to a shared `daily-horizon-client*.txt` list so concurrent
-MRs do not collide.
+PRs do not collide.
 A bot, CodeRabbit, also comments when a pull request opens. Treat it like any reviewer: fix what's right, say why
 when it isn't, and resolve the thread. It can't block a merge; `@coderabbitai review` asks it to look again.
 
