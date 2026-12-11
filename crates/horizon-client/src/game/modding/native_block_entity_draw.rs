@@ -625,11 +625,16 @@ impl BlockEntityDraw {
         // A turning part is lit where it turns to (`place_turning` turns the
         // normal, the shader lights it, as `draw_block`'s faces are lit);
         // a part standing still keeps its light in its colour.
-        let (color, normal) = if !self.shade {
-            (shaded(tint, 1.0), [0; 4])
-        } else if self.spinning() {
+        let (color, normal) = if self.spinning() {
+            // Unshaded, the normal still turns with the part, for a shader pack; its `w` is 0
+            // so the entity shader does not shade by it.
             let n = (normal * 127.0).round();
-            (shaded(tint, 1.0), [n.x as i8, n.y as i8, n.z as i8, 127])
+            (
+                shaded(tint, 1.0),
+                [n.x as i8, n.y as i8, n.z as i8, if self.shade { 127 } else { 0 }],
+            )
+        } else if !self.shade {
+            (shaded(tint, 1.0), [0; 4])
         } else {
             (shaded(tint, diffuse(normal, self.lights)), [0; 4])
         };
@@ -3251,6 +3256,33 @@ mod tests {
         // One tick: a quarter turn about +y takes +x to -z.
         place_turning(&draw.vertices, &draw.spins, 1.0, Vec3::ZERO, &mut out);
         assert_eq!(out[0].normal, [0, 0, -127, 0]);
+    }
+
+    /// An unshaded spinning `quad` (likewise `cube`/`model_part`, which draw through it or
+    /// keep a model's normal) keeps its outward normal turned for a shader pack, with `w` 0
+    /// so the entity shader still does not shade it: east turned a quarter about +y faces -z.
+    #[test]
+    fn an_unshaded_spinning_quad_keeps_a_turning_normal_for_a_shader_pack() {
+        let mut draw = draw();
+        draw.shade = false;
+        draw.spin([0.0, 1.0, 0.0], [0.5; 3], 90.0, 0.0);
+        let east = [
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [1.0, 1.0, 1.0],
+            [1.0, 0.0, 1.0],
+        ];
+        draw.quad(east, [[0.0; 2]; 4], sprite(), 0xFFFFFF);
+        assert!(
+            draw.vertices
+                .iter()
+                .all(|v| v.normal == [127, 0, 0, 0] && v.color == u32::MAX),
+            "{:?}",
+            draw.vertices.iter().map(|v| v.normal).collect::<Vec<_>>()
+        );
+        let mut out = Vec::new();
+        place_turning(&draw.vertices, &draw.spins, 1.0, Vec3::ZERO, &mut out);
+        assert!(out.iter().all(|v| v.normal == [0, 0, -127, 0]));
     }
 
     #[test]
