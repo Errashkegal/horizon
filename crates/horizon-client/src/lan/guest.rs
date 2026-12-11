@@ -655,7 +655,9 @@ pub struct Guest {
     pub abilities: super::abilities::PlayerAbilities,
     /// The level the player is in (`ServerPlayer.level().dimension()`): the
     /// hub's level passes only reach the players in theirs.
-    pub dimension: String,
+    /// Interned (`horizon_core::LevelName`): it reads as a `str`, and comparing two players' levels
+    /// compares two ids, not two heap strings, on the per-player passes of a crowd.
+    pub dimension: horizon_core::LevelName,
     /// The open block container, if any.
     pub menu: Option<super::menu::Menu>,
     pub next_window: i32,
@@ -1382,6 +1384,17 @@ impl Guest {
         let _ = body.apply_saved_attributes(self.carried_attributes.as_ref());
         body.attribute("minecraft:max_health")
             .map_or(20.0, |max| max as f32)
+    }
+    /// The largest extent from the feet that the stored body's box (whatever its dimensions: scale, an
+    /// `entity_size` listener) or any pose's box at its scale can reach, in blocks: 1.8 for a body of the standing
+    /// size, and for a guest without a body.
+    pub fn body_extent(&self) -> f64 {
+        self.motion.as_ref().map_or(1.8, |m| {
+            let d = m.dimensions;
+            f64::from(d.height)
+                .max(f64::from(d.width) / 2.0)
+                .max(1.8 * f64::from(m.scale))
+        })
     }
     /// `Entity.getBoundingBox`.
     pub fn bounds(&self) -> Aabb {
@@ -2361,7 +2374,12 @@ pub(super) fn network_stack(
                 horizon_protocol::item::component::BLOCK_STATE,
             ),
         ] {
-            if d.other(&format!("!{name}")).is_some() {
+            // `StackData::other` answers "!name" from the list alone (it is none of the fields it answers by
+            // name): read it there, without building the key text for each built-in and stack.
+            if d.other
+                .iter()
+                .any(|(key, _)| key.strip_prefix('!') == Some(name))
+            {
                 stack.removed.push(kind);
             } else if let Some(value) = d.other(name)
                 && let Some(component) = builtin_component(name, value, synced_id)
@@ -3776,6 +3794,22 @@ mod tests {
                 &format!("scale {scale}"),
             );
         }
+    }
+
+    /// `body_extent()` is the stored body's largest reach from the feet (1.8 without a body): what a splash potion
+    /// widens its search by.
+    #[test]
+    fn body_extent_follows_the_stored_body() {
+        let Some((_assets, resources)) = resources() else {
+            return;
+        };
+        let mut g = guest_at([0.5, 64.0, 0.5]);
+        assert_eq!(g.body_extent(), 1.8);
+        let mut m = PlayerMotion::new(&resources, Vec3::new(0.5, 64.0, 0.5)).unwrap();
+        set_base(&mut m, "minecraft:scale", 2.0);
+        m.set_pose(Pose::Standing).unwrap();
+        g.motion = Some(Box::new(m));
+        assert!((g.body_extent() - 3.6).abs() < 1e-5, "{}", g.body_extent());
     }
 
     #[test]
