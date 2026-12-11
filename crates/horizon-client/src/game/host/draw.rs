@@ -368,6 +368,9 @@ impl BlockEntityDrawContext for GameBlockEntityDrawContext<'_, '_> {
     fn set_shade(&mut self, shade: bool) {
         self.game.native_draw_set_shade(&mut *self.surface, shade)
     }
+    fn model_frame(&mut self) -> bool {
+        self.game.native_draw_model_frame(&mut *self.surface)
+    }
     fn quad(&mut self, sprite: &str, corners: [[f32; 3]; 4], uv: [f32; 4], tint: u32) -> bool {
         self.game
             .native_draw_quad(&mut *self.surface, sprite, corners, uv, tint)

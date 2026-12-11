@@ -239,6 +239,9 @@ pub struct BlockEntityDraw {
     /// What is drawn is shaded by the way it faces, as an entity's faces are; clear, it is lit
     /// as text is (`native_draw_set_shade`).
     shade: bool,
+    /// In an entity layer's draw: the step from its first pose to vanilla's model frame of the
+    /// entity (`native_draw_model_frame`). None in every other draw.
+    model_frame: Option<Mat4>,
 }
 
 struct PreparedRecord {
@@ -383,6 +386,7 @@ impl BlockEntityDraw {
             records: Vec::new(),
             glint: false,
             shade: true,
+            model_frame: None,
         }
     }
 
@@ -391,6 +395,23 @@ impl BlockEntityDraw {
     pub(super) fn animated(mut self, time: f64) -> Self {
         self.animation = time;
         self
+    }
+    /// An entity layer's frame: `step` takes its first pose to vanilla's model frame of the
+    /// entity, for `native_draw_model_frame`.
+    pub(super) fn with_model_frame(mut self, step: Option<Mat4>) -> Self {
+        self.model_frame = step;
+        self
+    }
+    /// Multiplies the current pose by the step to the entity's model frame (`with_model_frame`):
+    /// true. False, with the pose unchanged, when this draw has none.
+    fn model_frame(&mut self) -> bool {
+        match self.model_frame {
+            Some(step) => {
+                self.apply(step);
+                true
+            }
+            None => false,
+        }
     }
     /// The frame's time on the animation clock (`native_draw_animation_time`).
     pub(super) fn animation(&self) -> f64 {
@@ -631,7 +652,12 @@ impl BlockEntityDraw {
             let n = (normal * 127.0).round();
             (
                 shaded(tint, 1.0),
-                [n.x as i8, n.y as i8, n.z as i8, if self.shade { 127 } else { 0 }],
+                [
+                    n.x as i8,
+                    n.y as i8,
+                    n.z as i8,
+                    if self.shade { 127 } else { 0 },
+                ],
             )
         } else if !self.shade {
             (shaded(tint, 1.0), [0; 4])
@@ -838,6 +864,7 @@ impl Game<'_> {
             records: Vec::new(),
             glint: false,
             shade: true,
+            model_frame: None,
         };
         let now = self.world.game_time;
         let mut kept = self.kept_block_entities.borrow_mut();
@@ -1070,6 +1097,12 @@ impl Game<'_> {
     /// have their own option and items their own lighting.
     pub(super) fn native_draw_set_shade(&self, draw: &mut BlockEntityDraw, shade: bool) {
         draw.shade = shade;
+    }
+    /// In an entity layer's draw, multiplies the current pose by the step to vanilla's model
+    /// frame of the entity (`LivingEntityRenderer`'s pose for the model and its layers): true.
+    /// False, with the pose unchanged, in a draw that has no such step.
+    pub(super) fn native_draw_model_frame(&self, draw: &mut BlockEntityDraw) -> bool {
+        draw.model_frame()
     }
     /// Draws a quad with `corners` in blocks under `draw`'s pose, in a model
     /// face's order (top left, bottom left, bottom right, top right as seen
@@ -1469,6 +1502,7 @@ mod tests {
             records: Vec::new(),
             glint: false,
             shade: true,
+            model_frame: None,
         }
     }
 
@@ -1511,6 +1545,28 @@ mod tests {
         place_turning(&draw.vertices, &draw.spins, 1.0, Vec3::ZERO, &mut out);
         assert!(out[..4].iter().all(|v| v.normal == [0; 4]));
         assert!(out[4..].iter().all(|v| v.normal == [0, 0, 127, 127]));
+    }
+
+    /// `model_frame` multiplies the current pose by an entity layer's step and says so; a draw
+    /// with no step (a block entity, a render hook, an entity renderer) keeps its pose and says
+    /// false.
+    #[test]
+    fn model_frame_applies_a_layers_step_and_nothing_elsewhere() {
+        let mut plain = draw();
+        let before = plain.pose();
+        assert!(!plain.model_frame(), "no step: not an entity layer's draw");
+        assert_eq!(plain.pose(), before);
+        let step = Mat4::from_scale(Vec3::new(-1.0, -1.0, 1.0))
+            * Mat4::from_translation(Vec3::new(0.0, -1.501, 0.0));
+        let mut layer = draw().with_model_frame(Some(step));
+        layer.translate([0.0, 1.0, 0.0]);
+        let moved = layer.pose();
+        assert!(layer.model_frame());
+        assert_eq!(
+            layer.pose(),
+            moved * step,
+            "after the pose the layer has, as mulPose"
+        );
     }
 
     /// `set_glint` marks what is drawn while it is on with the armour glint at the vertices' own

@@ -3089,6 +3089,7 @@ dependencies = [
  "png 0.18.1",
  "serde",
  "serde_json",
+ "sha1",
  "ureq",
 ]
 
@@ -3466,6 +3467,9 @@ dependencies = [
 [[package]]
 name = "horizon-system"
 version = "0.1.0"
+dependencies = [
+ "horizon-threads",
+]
 
 [[package]]
 name = "horizon-telemetry"
