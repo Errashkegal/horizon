@@ -206,6 +206,15 @@ pub trait EntitiesBackend {
     /// On the client, reads the local player or a tracked entity's type. API 373.
     #[access(WorldOnly)]
     fn entity_kind(&self, entity: EntityRef) -> Option<EntityTypeKey>;
+    /// Side: both.
+    /// The entity's UUID as far as it is known: a player's profile, the one a
+    /// saved entity has, or the one a writable host gave it (`entity_uuid`
+    /// gives one to an entity that has none). None for a mob that has none
+    /// yet, and for a stale handle. Reads without a writable host, as a goal
+    /// does. Inside a goal a mob reads None (#21548); players and non-mob
+    /// entities still in the game read through the game host. API 410.
+    #[access(WorldOnly)]
+    fn entity_known_uuid(&self, entity: EntityRef) -> Option<u128>;
     /// Side: server.
     /// The level the entity is in (`Entity.level`): on a client, the
     /// client's level. API 373.
@@ -887,6 +896,17 @@ pub trait EntitiesBackendMut {
         pos: [f64; 3],
         rotation: Option<[f32; 2]>,
     ) -> bool;
+    /// Side: server.
+    /// Moves the entity `offset` whole blocks with what it is tied to: what rides it, the blocks it
+    /// remembers (a mob's home, bed and meeting bell, a bee's hive and flower, ...) and the knot its
+    /// leash is tied to, so nothing it holds breaks. Its motion is kept and its path given up.
+    /// Beyond `entity_teleport_to`, which moves only the entity and its riders. A guest riding it
+    /// still gets the vehicle's teleport packet, as `/tp` sends one: that client drives the
+    /// vehicle itself, so without it its next move would undo this one. False for a player,
+    /// a rider (move its vehicle), wall-mounted entities, dragon parts, a leash knot or a
+    /// fishing hook, a destination outside the world's bounds, a stale handle, or on a client.
+    #[access(WorldOnly)]
+    fn entity_move_by(&mut self, entity: EntityRef, offset: [i32; 3]) -> bool;
     /// Side: server.
     /// Sends the entity to `pos` in the level `dimension` (`minecraft:the_nether`,
     /// or a level a mod registered), as `Entity.teleport` does with a portal's
