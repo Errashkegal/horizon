@@ -4,7 +4,7 @@
 //! merged drops and TNT chain priming, and optional fire.
 use super::{
     Game,
-    entity::{Blast, Entity, EntityHandle, with_entity, with_entity_mut},
+    entity::{Blast, Entity, EntityHandle, finite_velocity_add, with_entity, with_entity_mut},
 };
 use horizon_client::health::DamageLevel;
 use horizon_client::{
@@ -473,6 +473,100 @@ impl Game<'_> {
         // it directly, even after its own tick marked it removed.
         self.combat.explosion_source.map(Who::Mob)
     }
+    /// `damageSource.getEntity()` for a redirectable projectile in this
+    /// blast (`ServerExplosion.hurtEntities`): `DamageSource.getEntity()`
+    /// is the *causing* entity, which the walk already resolves as the
+    /// blast's kill credit (`explosion_kill_credit`): an explicit
+    /// crystal/cart cause, a primed TNT's owner, a projectile's living
+    /// owner, the exploding mob itself, or none. Resolved here to a
+    /// projectile's owner fields (who, UUID, guest); the causing entity
+    /// is always living or null, never a vehicle. A causing mob that is
+    /// not (or no longer) in the level — the creeper its own blast
+    /// removed, a dragon or stand a native blast names — keeps only its
+    /// UUID, as an unresolved `EntityReference` does. No causing entity
+    /// (an unowned TNT, an ownerless crystal/cart source, a bed's blast)
+    /// clears the owner, as `EntityReference.of(null)` does.
+    fn blast_damage_owner(
+        &mut self,
+        credit: Option<super::commands::Target>,
+    ) -> (Option<Who>, Option<[i32; 4]>, Option<u32>) {
+        use super::commands::Target;
+        match credit {
+            None => (None, None, None),
+            Some(Target::Player) => (Some(Who::Player), self.player_uuid_of(None), None),
+            Some(Target::Guest(conn)) => (
+                Some(Who::Player),
+                self.player_uuid_of(Some(conn)),
+                Some(conn),
+            ),
+            Some(Target::Mob(id)) => {
+                if self.mobs.iter().any(|m| m.id == id && !m.removed) {
+                    (Some(Who::Mob(id)), Some(self.uuid_for(id)), None)
+                } else {
+                    let uuid = self
+                        .persist
+                        .uuids
+                        .get(&id)
+                        .copied()
+                        .or_else(|| Some(self.uuid_for(id)));
+                    (None, uuid, None)
+                }
+            }
+            Some(_) => (None, None, None),
+        }
+    }
+
+    /// `Projectile.setOwner(damageSource.getEntity())` for the projectile
+    /// at `i` when its type is in `#minecraft:redirectable_projectile` (a
+    /// ghast's fireball and both wind charges): it is the blast's causing
+    /// entity's now, for the damage credit and the deflection checks that
+    /// read `owner` from here on. Anything else keeps its owner.
+    fn blast_set_projectile_owner(
+        &mut self,
+        i: usize,
+        fields: &(Option<Who>, Option<[i32; 4]>, Option<u32>),
+    ) {
+        let redirectable = self.is_redirectable_type(self.creatures.projectiles[i].entity_type());
+        self.creatures.projectiles.update(i, |p| {
+            if redirectable {
+                (p.owner, p.owner_uuid, p.guest) = *fields;
+                p.owner_vehicle = None;
+            }
+        });
+    }
+
+    /// The `setOwner` half of `hurtEntities` for a projectile the blast
+    /// does not push: a wind charge's `push` is empty in vanilla, yet the
+    /// owner still changes when the blast does not ignore it and it stands
+    /// within the diameter. Its motion stays as it was.
+    fn blast_redirect_projectile(
+        &mut self,
+        handle: EntityHandle,
+        center: [f64; 3],
+        diameter: f64,
+        blast: &Blast,
+        fields: &(Option<Who>, Option<[i32; 4]>, Option<u32>),
+    ) {
+        let EntityHandle::Projectile(i) = handle else {
+            return;
+        };
+        if with_entity!(self, handle, e => e.ignores_explosion(blast)) {
+            return;
+        }
+        let redirectable = self.is_redirectable_type(self.creatures.projectiles[i].entity_type());
+        self.creatures.projectiles.update(i, |p| {
+            if !redirectable {
+                return;
+            }
+            let feet = p.position;
+            if blast_distance(center, [feet.x, feet.y, feet.z]) / diameter > 1.0 {
+                return;
+            }
+            (p.owner, p.owner_uuid, p.guest) = *fields;
+            p.owner_vehicle = None;
+        });
+    }
+
     /// `ServerExplosion.getSeenPercent` for an entity box.
     pub(in crate::game) fn seen_percent(
         &self,
@@ -867,15 +961,19 @@ impl Game<'_> {
             let mut push = [dir[0] * power, dir[1] * power, dir[2] * power];
             self.native_explosion_knockback(self.dim.id(), center, blocks, None, &mut push);
             if let Some(p) = self.player.as_mut() {
-                p.velocity = Vec3::new(
-                    p.velocity.x + push[0],
-                    p.velocity.y + push[1],
-                    p.velocity.z + push[2],
-                );
-                if !(creative && flying) {
-                    // ServerExplosion.hitPlayers: the packet carries the push even when the hurt
-                    // also marks the velocity (its motion packet follows).
-                    pushed = Some(push);
+                // A rejected (non-finite) push leaves the velocity standing
+                // and is not reported: no packet knockback for a push that
+                // never applied. The hurt above still stands.
+                if let Some(summed) = finite_velocity_add(
+                    p.velocity,
+                    Vec3::new(push[0], push[1], push[2]),
+                ) {
+                    p.velocity = summed;
+                    if !(creative && flying) {
+                        // ServerExplosion.hitPlayers: the packet carries the push even when the hurt
+                        // also marks the velocity (its motion packet follows).
+                        pushed = Some(push);
+                    }
                 }
             }
         }
@@ -1084,6 +1182,11 @@ impl Game<'_> {
         // `VehicleEntity.hurtServer` credits its ENTITY_DAMAGE to
         // `DamageSource.getEntity`, which for a blast is its indirect source.
         let blast_by = self.explosion_kill_credit();
+        // `ServerExplosion.hurtEntities`: a redirectable projectile the
+        // blast pushes becomes `damageSource.getEntity()`'s (the causing
+        // entity `blast_by` names), read once for the walk as the
+        // DamageSource was made.
+        let damage_owner = self.blast_damage_owner(blast_by);
         let mut destroyed_contents = Vec::new();
         let provenance = self.lan.as_ref().is_some_and(|lan| lan.hub.provenance_on());
         let mut gone = Vec::new();
@@ -1139,7 +1242,8 @@ impl Game<'_> {
             }
             // An entity the blast's list does not name is neither hurt nor
             // pushed; without a listener the storages are the walk.
-            let hit = if with_entity!(self, handle, e => self.combat.visits(e.id())) {
+            let visited = with_entity!(self, handle, e => self.combat.visits(e.id()));
+            let hit = if visited {
                 let seen = hurts || knockback != 0.0;
                 with_entity!(self, handle, e => self.blast_hit(e, center, diameter, &blast, seen))
             } else {
@@ -1194,6 +1298,13 @@ impl Game<'_> {
                                 }),
                             from: Some(center),
                             attacker_species: cause,
+                            // `DamageSources.explosion(direct, causing)`: the
+                            // exploding entity is the direct entity even when
+                            // nothing caused it (an ownerless primed TNT,
+                            // cart or crystal); a bed's blast has neither.
+                            direct: self.combat.explosion_direct.is_some()
+                                || self.combat.explosion_source.is_some(),
+                            direct_on_fire: false,
                         };
                         // `DamageSource.isDirect`: a blast's direct entity is the
                         // one that exploded, so only a mob's own blast (a creeper's,
@@ -1371,6 +1482,15 @@ impl Game<'_> {
                     }
                     other => with_entity_mut!(self, other, e => e.push_from_explosion(push)),
                 }
+                // After the push, as vanilla: a redirectable projectile
+                // becomes the blast's causing entity's.
+                if let EntityHandle::Projectile(i) = handle {
+                    self.blast_set_projectile_owner(i, &damage_owner);
+                }
+            } else if visited {
+                // No push reached it (a wind charge's motion stays), but a
+                // redirectable projectile in reach still changes hands.
+                self.blast_redirect_projectile(handle, center, diameter, &blast, &damage_owner);
             }
         }
         // The original target walk is finished: released contents cannot be
@@ -2789,6 +2909,100 @@ mod tests {
         m.push_from_explosion(push);
         assert_eq!(m.health, health);
         pushed(&m);
+    }
+
+    #[test]
+    fn a_non_finite_explosion_push_is_rejected_whole_but_damage_still_lands() {
+        let start = Vec3::new(1.0, 2.0, 3.0);
+        let good = Vec3::new(0.5, 0.25, -0.5);
+        // The gate the local player's velocity and packet knockback share:
+        // only an accepted push is applied and reported.
+        assert_eq!(
+            finite_velocity_add(start, good),
+            Some(Vec3::new(1.5, 2.25, 2.5))
+        );
+        for push in [
+            Vec3::new(f64::NAN, 0.25, -0.5),
+            Vec3::new(0.5, f64::INFINITY, -0.5),
+            Vec3::new(0.5, 0.25, f64::NEG_INFINITY),
+        ] {
+            assert_eq!(finite_velocity_add(start, push), None, "push {push:?}");
+        }
+        // Finite + finite overflowing to infinity is rejected whole too.
+        assert_eq!(
+            finite_velocity_add(Vec3::new(f64::MAX, 2.0, 3.0), Vec3::new(f64::MAX, 0.25, -0.5)),
+            None
+        );
+        // An already non-finite current velocity stays as it is: no finite
+        // push sums back to a finite velocity.
+        for current in [
+            Vec3::new(f64::NAN, 2.0, 3.0),
+            Vec3::new(1.0, f64::INFINITY, 3.0),
+            Vec3::new(1.0, 2.0, f64::NEG_INFINITY),
+        ] {
+            assert_eq!(
+                finite_velocity_add(current, good),
+                None,
+                "current {current:?}"
+            );
+        }
+
+        let mut test_level = horizon_client::health::TestLevel::new(0);
+        let items = horizon_client::items::Items::for_tests(Default::default());
+        let level = &mut test_level.level_with(&items);
+        use horizon_client::mobs::{Damage, DamageKind, Mob};
+        let hit = (10.0, Damage::of(DamageKind::Explosion));
+        let mob = |velocity| {
+            let kind = (*zombie_type()).clone();
+            let mut m = Mob::new(1, std::sync::Arc::new(kind), Vec3::ZERO, 0.0);
+            m.velocity = velocity;
+            m
+        };
+        // A rejected push: velocity and sync flag stand, damage lands.
+        for (velocity, push) in [
+            (start, Vec3::new(f64::NAN, 0.25, -0.5)),
+            (start, Vec3::new(0.5, f64::INFINITY, -0.5)),
+            (start, Vec3::new(0.5, 0.25, f64::NEG_INFINITY)),
+            (
+                Vec3::new(f64::MAX, 2.0, 3.0),
+                Vec3::new(f64::MAX, 0.25, -0.5),
+            ),
+            // Already non-finite: the push changes nothing.
+            (Vec3::new(f64::NAN, 2.0, 3.0), good),
+            (Vec3::new(1.0, f64::INFINITY, 3.0), good),
+        ] {
+            let mut m = mob(velocity);
+            let health = m.health;
+            hurt_mob(level, &mut m, true, None, hit);
+            assert!(m.health < health, "push {push:?}: blast damage still lands");
+            let sync = m.needs_sync;
+            m.push_from_explosion(push);
+            assert_eq!(m.velocity, velocity, "push {push:?} rejected whole");
+            assert_eq!(m.needs_sync, sync, "push {push:?} marks no sync");
+        }
+        // A normal finite push still applies.
+        let mut m = mob(start);
+        let health = m.health;
+        hurt_mob(level, &mut m, true, None, hit);
+        assert!(m.health < health);
+        m.push_from_explosion(good);
+        assert_eq!(m.velocity, Vec3::new(1.5, 2.25, 2.5));
+        assert!(m.needs_sync);
+
+        // A projectile's own override rejects the same pushes whole, and
+        // applies a finite one.
+        use horizon_client::projectiles::{Projectile, ProjectileKind};
+        let mut p = Projectile::new(ProjectileKind::Snowball, Vec3::ZERO, None);
+        p.velocity = start;
+        p.push_from_explosion(Vec3::new(0.5, f64::INFINITY, -0.5));
+        assert_eq!(p.velocity, start, "projectile push rejected whole");
+        assert!(!p.needs_sync);
+        p.push_from_explosion(Vec3::new(f64::NAN, 0.25, -0.5));
+        assert_eq!(p.velocity, start, "projectile push rejected whole");
+        assert!(!p.needs_sync);
+        p.push_from_explosion(good);
+        assert_eq!(p.velocity, Vec3::new(1.5, 2.25, 2.5));
+        assert!(p.needs_sync);
     }
 
     #[test]

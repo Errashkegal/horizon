@@ -193,10 +193,41 @@ impl Game<'_> {
                 (g.conn, g.uuid, moved)
             })
             .collect();
+        // The host's identity, for the views below: while a guest is swapped
+        // in, the host is in neither the body in place nor the guest list,
+        // so a hurt record naming the host by entity id resolves through
+        // `guest_view_host` (`hurt_mob_who`).
+        let host_identity = if self.lan_acting_uuid.is_none() && !self.lan_acting_fake {
+            match (self.level.player_uuid, self.player.as_ref()) {
+                (Some(uuid), Some(p)) => u32::try_from(p.entity_id).ok().map(|id| (uuid, id)),
+                _ => None,
+            }
+        } else {
+            None
+        };
         let mut views = Vec::new();
         for (conn, uuid, moved) in conns {
-            if let Some(Some(v)) = self.guest_player_view(conn, Self::player_view) {
-                views.push((conn, guest_view(v, uuid, moved)));
+            let previous_host = self.guest_view_host;
+            self.guest_view_host = host_identity;
+            let view = self.guest_player_view(conn, Self::player_view);
+            self.guest_view_host = previous_host;
+            if let Some(Some(v)) = view {
+                let mut v = guest_view(v, uuid, moved);
+                // The light guest view reads the acting player's team; name
+                // the guest's own, as `player_may_harm` asks it, so a pet's
+                // `canHarmPlayer` sees the guest owner's team.
+                if let Some(name) = self
+                    .lan
+                    .as_ref()
+                    .and_then(|host| host.hub.guest(conn))
+                    .map(|g| g.name.clone())
+                {
+                    v.team =
+                        self.score.board.players_team(&name).map(|t| {
+                            (std::sync::Arc::from(t.name.as_str()), t.allow_friendly_fire)
+                        });
+                }
+                views.push((conn, v));
             }
         }
         views
@@ -528,6 +559,47 @@ impl Game<'_> {
             .collect()
     }
 
+    /// Whether `lan_projectile_targets` lists any guest.
+    pub(super) fn lan_has_projectile_targets(&self) -> bool {
+        self.lan.as_ref().is_some_and(|host| {
+            host.hub
+                .guests
+                .iter()
+                .any(|g| host.hub.here(g) && g.loaded && !g.dead && !g.spectator())
+        })
+    }
+
+    /// Whether `tick_projectiles_now` gathers the guests' boxes at the first projectile that asks for them
+    /// (`lan_projectile_guest_cells`) instead of before its loop. Nothing in that loop writes a guest (its hits
+    /// are handled after it) unless a mod hears the projectiles' section steps (`entity_section_scope`, the
+    /// loop's only call out), so the boxes are the ones the loop started with. A pass whose projectiles ask for
+    /// no player's box (stuck arrows, projectiles outside the ticking area) gathered every player's box and a
+    /// grid of them for nothing.
+    pub(super) fn lan_projectile_guests_lazy(&self) -> bool {
+        #[cfg(test)]
+        if EAGER_PROJECTILE_GUESTS.get() {
+            return false;
+        }
+        self.entity_section_scope().is_none()
+    }
+
+    /// `targets` followed by the guests' boxes (`lan_projectile_targets`), and their cells: what a projectile
+    /// that meets players is handed from.
+    pub(super) fn lan_projectile_guest_cells(
+        &self,
+        targets: &[(Who, Aabb)],
+    ) -> (
+        Vec<(Who, Aabb)>,
+        horizon_client::projectile_reach::TargetCells,
+    ) {
+        #[cfg(test)]
+        PROJECTILE_GUESTS_GATHERED.set(PROJECTILE_GUESTS_GATHERED.get() + 1);
+        let mut all = targets.to_vec();
+        all.extend(self.lan_projectile_targets());
+        let cells = horizon_client::projectile_reach::TargetCells::new(&all);
+        (all, cells)
+    }
+
     /// A projectile that hit a guest: its hit runs as theirs. False when
     /// `id` is not a guest.
     pub(super) fn lan_projectile_hit(&mut self, p: &Projectile, id: u32, at: Vec3) -> bool {
@@ -620,6 +692,7 @@ pub(super) struct Present {
     pub height: f32,
     pub creative: bool,
     pub spectator: bool,
+    pub adventure: bool,
     pub alive: bool,
     /// Trial Omen, else Bad Omen, among the guest's effects.
     pub omen: Option<horizon_client::mobs::trial_spawner::Omen>,
@@ -649,6 +722,7 @@ impl Game<'_> {
                     height: g.dimensions().height,
                     creative: g.creative(),
                     spectator: g.spectator(),
+                    adventure: g.game_mode == horizon_core::game_mode::GameMode::Adventure.id(),
                     alive: !g.dead,
                     omen: omen_of(effects),
                 }
@@ -688,11 +762,17 @@ mod tests {
     #[test]
     fn a_guests_view_keeps_who_hurt_them_and_who_they_hurt() {
         let mut v = view(0.0, false);
-        v.hurt_by = Some((Who::Mob(7), 90));
-        v.last_hurt = Some((Who::Mob(8), 95));
+        v.hurt_by = Some((horizon_client::mobs::HurtWho::Mob(7), 90));
+        v.last_hurt = Some((horizon_client::mobs::HurtWho::Mob(8), 95));
         let seen = guest_view(v, 5, [1.0, 0.0, 0.0]);
-        assert_eq!(seen.hurt_by, Some((Who::Mob(7), 90)));
-        assert_eq!(seen.last_hurt, Some((Who::Mob(8), 95)));
+        assert_eq!(
+            seen.hurt_by,
+            Some((horizon_client::mobs::HurtWho::Mob(7), 90))
+        );
+        assert_eq!(
+            seen.last_hurt,
+            Some((horizon_client::mobs::HurtWho::Mob(8), 95))
+        );
         assert!(seen.remote);
         assert_eq!(seen.velocity, Vec3::new(1.0, 0.0, 0.0));
     }
@@ -722,6 +802,7 @@ mod tests {
             gold_armor: false,
             hurt_by: None,
             last_hurt: None,
+            team: None,
             velocity: Vec3::ZERO,
             yaw: 0.0,
             sprinting: false,
@@ -922,6 +1003,13 @@ thread_local! {
     /// Test only: for each view, the connection and whether the light path made it.
     pub(super) static VIEWS: std::cell::RefCell<Vec<(u32, bool)>> =
         const { std::cell::RefCell::new(Vec::new()) };
+    /// Test only: set, this thread's projectile passes gather the guests' boxes before their loop (the
+    /// reference the lazy gathering is compared with).
+    pub(in crate::game) static EAGER_PROJECTILE_GUESTS: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
+    /// Test only: how many times this thread's projectile passes gathered the guests' boxes.
+    pub(in crate::game) static PROJECTILE_GUESTS_GATHERED: std::cell::Cell<u32> =
+        const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]

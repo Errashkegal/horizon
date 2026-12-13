@@ -57,12 +57,17 @@ clouds = true              # optional: false when the pack draws its own clouds
 sun = true                 # optional: false when the pack draws its own sun
 moon = true                # optional: false when the pack draws its own moon
 stars = true               # optional: false when the pack draws its own stars
-sun_path_rotation = 0.0    # optional: the sun's and moon's path tilted by this many degrees (-90 to 90), as
-                           # `sunPathRotation`: sun_direction, moon_direction, light_direction, the shadow
-                           # camera and Minecraft's sun, moon and stars turn with it
-scale = 1.0                # optional: 1, 0.5 or 0.25 (1 when absent): draw the sky stage at that share of
-                           # the world's size and stretch it over the world; Minecraft's sun, moon and stars
-                           # stay sharp over it
+sun_path_rotation = 0.0           # optional: the sun's and moon's path tilted by this many degrees (-90 to 90), as
+                                  # `sunPathRotation`: sun_direction, moon_direction, light_direction, the shadow
+                                  # camera and Minecraft's sun, moon and stars turn with it
+sun_path_rotation_option = "tilt" # optional: an int or choice-of-numbers option whose value (-90 to 90) replaces sun_path_rotation
+moon_period = 8.0                 # optional: days (1 to 1000) the moon takes to fall a whole turn behind the sun
+                                  # (full at noon of day 0, new at noon of day moon_period / 2); moves moon_direction,
+                                  # light_direction by night and the shadow camera
+moon_period_option = "moon_orbit" # optional: an option moon_period holds while it is non-zero (needs moon_period)
+scale = 1.0                       # optional: 1, 0.5 or 0.25 (1 when absent): draw the sky stage at that share of
+                                  # the world's size and stretch it over the world; Minecraft's sun, moon and stars
+                                  # stay sharp over it
 
 [material]
 file = "material.wgsl"
@@ -315,6 +320,10 @@ no shadow into a pack's shadow map yet, and the first-person hand has no stage.
 
 ## Changelog
 
+- 2026-12-11: API 0.2 (addition, experimental): `frame.end_flash` is the End sky flash's strength (0 to 1).
+  `frame.end_flash_direction` is a unit world-space vector toward the flash, for lighting surfaces that face it.
+  Both are zero while no flash is visible. A pack that names either field gets both. Horizon's existing sky and
+  lightmap effects still apply.
 - 2026-12-10: API 0.2 (addition, experimental): `[sky] scale`, 1, 0.5 or 0.25 (1 when absent): the pack's sky stage
   is drawn at that share of the world's size and stretched over the world, at the frame's own format, so a float
   frame keeps its values; Minecraft's sun, moon and stars stay sharp over it (#21385). A pack without the key is

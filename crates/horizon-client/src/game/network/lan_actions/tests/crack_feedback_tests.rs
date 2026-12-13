@@ -35,6 +35,19 @@ fn observer(conn: u32, position: [f64; 3], dimension: &str) -> (Guest, mpsc::Rec
     (guest, rx)
 }
 
+/// Conn 1's dig clock: dig starts stamp `play.dig_start` from `play.game_ticks` and dig
+/// feedback measures elapsed ticks from it, so a test that works in ticks since a START
+/// sets it directly (the hub's own tick count no longer drives digging).
+fn set_game_ticks(game: &mut Game<'_>, ticks: u64) {
+    game.lan
+        .as_mut()
+        .unwrap()
+        .play
+        .entry(1)
+        .or_default()
+        .game_ticks = ticks;
+}
+
 /// The crack stages a guest was sent.
 fn cracks(rx: &mpsc::Receiver<Out>) -> Vec<(i32, [i32; 3], u8)> {
     received(rx)
@@ -183,12 +196,12 @@ fn crack_packets_follow_start_clock_and_strict_observer_radius() {
                     sequence: 1,
                 })
             };
-            game.lan.as_mut().unwrap().hub.ticks = 100;
+            set_game_ticks(game, 100);
             game.lan_guest_packet(1, action(0));
             let mut trace = cracks(&receivers[1]);
             assert_eq!(trace, [(1, pos, 0)], "START sends stage zero immediately");
             for tick in 101..=103 {
-                game.lan.as_mut().unwrap().hub.ticks = tick;
+                set_game_ticks(game, tick);
                 game.lan.as_mut().unwrap().hub.guests.update(0, |g| {
                     g.inventory[0] =
                         (tick != 102).then(|| ItemStack::new("minecraft:diamond_pickaxe", 1))
@@ -365,6 +378,7 @@ fn a_dig_cracks_off_the_face_the_client_turned_to() {
             };
             // Bare-handed stone: 100 ticks of digging, far more than this test runs.
             game.lan.as_mut().unwrap().hub.ticks = 100;
+            set_game_ticks(game, 100);
             game.lan_guest_packet(1, action(0, pos, 1));
             tick(game);
             assert_eq!(dig_event_faces(&receivers[1]), [1], "START's face: up");
@@ -538,15 +552,6 @@ fn a_delayed_destroy_counts_from_its_start_tick_and_holds_the_digs_events() {
                     sequence: 1,
                 })
             };
-            let set_game_ticks = |game: &mut Game<'_>, ticks| {
-                game.lan
-                    .as_mut()
-                    .unwrap()
-                    .play
-                    .entry(1)
-                    .or_default()
-                    .game_ticks = ticks;
-            };
             let air = |game: &Game<'_>, pos: [i32; 3]| {
                 game.res
                     .facts()
@@ -602,6 +607,51 @@ fn a_delayed_destroy_counts_from_its_start_tick_and_holds_the_digs_events() {
             game.tick_guests();
             assert!(air(game, quick), "the first delayed tick breaks it");
             assert_eq!(cracks(&receivers[1]), [(1, quick, 66)]);
+        },
+    );
+}
+
+/// `ServerLevel.destroyBlockProgress`: a breaker who is not the guest being
+/// dug for (a mob, here id 777) reaches only players strictly within 32
+/// blocks of the block (`distSqr < 1024.0`), never the 64-block radius other
+/// broadcasts use, and never the breaker itself.
+#[test]
+#[ignore = "daily"]
+fn a_mob_breakers_crack_reaches_only_guests_within_32_blocks() {
+    with_dig_game(
+        "host-crack-range",
+        &[
+            ([0.5, 100.0, 0.5], "minecraft:overworld"),
+            ([31.999, 100.0, 0.0], "minecraft:overworld"),
+            ([32.0, 100.0, 0.0], "minecraft:overworld"),
+            ([40.0, 100.0, 0.0], "minecraft:overworld"),
+        ],
+        |game, receivers, pos, _| {
+            game.server_destroy_block_progress(777, pos, 5);
+            assert_eq!(cracks(&receivers[0]), [(777, pos, 5)]);
+            assert_eq!(
+                cracks(&receivers[1]),
+                [(777, pos, 5)],
+                "31.999 blocks is within 32"
+            );
+            assert!(
+                cracks(&receivers[2]).is_empty(),
+                "exactly 32 blocks is out: the test is strict (< 1024.0)"
+            );
+            assert!(
+                cracks(&receivers[3]).is_empty(),
+                "40 blocks is out, though a 64-block broadcast would reach it"
+            );
+            // The breaker (guest conn 1, entity id 1) is left out, as
+            // `ServerLevel.destroyBlockProgress` leaves out `id` itself.
+            game.server_destroy_block_progress(1, pos, 6);
+            assert!(
+                cracks(&receivers[0]).is_empty(),
+                "the breaker gets no crack of its own"
+            );
+            assert_eq!(cracks(&receivers[1]), [(1, pos, 6)]);
+            assert!(cracks(&receivers[2]).is_empty());
+            assert!(cracks(&receivers[3]).is_empty());
         },
     );
 }

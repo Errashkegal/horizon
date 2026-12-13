@@ -71,7 +71,7 @@ pub(super) struct Hook {
     pub(super) caster: Option<u32>,
     pub(super) caster_generation: horizon_client::join_seq::JoinSeq,
     /// Its entity id, which a server's players track it under.
-    id: u32,
+    pub(super) id: u32,
     pub(super) position: Vec3,
     pub(super) previous: Vec3,
     velocity: Vec3,
@@ -243,15 +243,18 @@ impl Hook {
     fn cast(
         id: u32,
         eye: Vec3,
+        feet: Vec3,
         rotation: (f32, f32),
         enchantments: &horizon_items::enchant::Enchantments,
         rod: &ItemStack,
         level_random: &mut LevelRandom,
         entity_random: &mut EntityRandom,
     ) -> Self {
-        // FishingRodItem.use: the angler is THIS_ENTITY in both effects.
+        // FishingRodItem.use: the angler is THIS_ENTITY in both effects,
+        // with ORIGIN the angler's position (`entityContext`).
         let ctx = horizon_items::enchant::EffectContext {
             this: Some("minecraft:player"),
+            origin: Some([feet.x, feet.y, feet.z]),
             ..Default::default()
         };
         let lure = (enchantments
@@ -619,6 +622,7 @@ impl Game<'_> {
             let hook = Hook::cast(
                 self.next_entity,
                 eye,
+                p.position,
                 (self.yaw, self.pitch),
                 &world_stations!(self).enchantments,
                 stack,
@@ -1045,6 +1049,7 @@ impl Game<'_> {
             speed: [speed; 3],
             count: count as i32,
             randomization: 0,
+            force: false,
         });
     }
     /// `FishingHook.tick`.
@@ -1807,7 +1812,7 @@ impl Game<'_> {
 /// that another player cast: drawn where the server puts it, its line
 /// running to that player's hand.
 pub(super) struct RemoteHook {
-    id: u32,
+    pub(super) id: u32,
     uuid: [i32; 4],
     pub(super) owner: u32,
     pub(super) owner_fishing: bool,
@@ -2465,6 +2470,7 @@ mod tests {
 
         let hook = Hook::cast(
             1,
+            Vec3::ZERO,
             Vec3::ZERO,
             (0.0, 0.0),
             &enchantments,

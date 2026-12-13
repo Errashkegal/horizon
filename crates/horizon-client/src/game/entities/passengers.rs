@@ -178,6 +178,12 @@ impl Game<'_> {
                 let m = &mut self.mobs[i];
                 m.extra.mount = None;
                 m.extra.passenger = false;
+                if !m.removed && self.remote.is_none() {
+                    // Off its vehicle where it sat: a shulker centres on its block.
+                    let at = horizon_client::mobs::shulker::server_dismount_pos(m, m.position);
+                    m.position = at;
+                    m.previous = at;
+                }
             }
         }
         for m in &mut self.mobs {
@@ -288,17 +294,154 @@ impl Game<'_> {
         }
     }
 
+    /// `ServerLevel.tickPassenger` eligibility for resident mob passengers:
+    /// a passenger's `rideTick` runs only inside its root vehicle's tick, and
+    /// only while every link of the chain is in an entity-ticking chunk (the
+    /// passenger itself included). A piston can push a passenger out of a
+    /// lazy vehicle's chunk without dismounting it: the passenger then keeps
+    /// its displaced place and does not tick until the vehicle ticks again.
+    /// A vehicle that ticked this tick (a cart or boat that crossed out of
+    /// range on its own tick, or a mob in `just_ticked`) still seats its
+    /// riders on the far side, as vanilla's `tickNonPassenger` finishes the
+    /// tick it started. Vehicles with no resident object (players, who
+    /// always tick, removed vehicles, retained off-level objects) never
+    /// freeze a rider here: their own paths own them. A remote client seats
+    /// the riders of the vehicles it tracks itself, so it never freezes.
+    pub(super) fn lazy_vehicle_passengers(
+        &self,
+        just_ticked: &horizon_client::fast_hash::FxHashSet<u32>,
+    ) -> std::collections::HashSet<u32> {
+        if self.remote.is_some() {
+            return Default::default();
+        }
+        let ticking = self.entity_ticking_area();
+        // Resident mob vehicles by id: (position, mount, removed).
+        let mobs: HashMap<u32, (Vec3, Option<u32>, bool)> = self
+            .mobs
+            .iter()
+            .map(|m| (m.id, (m.position, m.extra.mount, m.removed)))
+            .collect();
+        // Resident non-mob vehicles by id: (position, ticked this tick).
+        let mut vehicles: HashMap<u32, (Vec3, bool)> = HashMap::new();
+        for c in &self.carts {
+            vehicles.insert(c.id, (c.position, c.last_tick == Some(self.ticks)));
+        }
+        for b in &self.boats {
+            vehicles.insert(b.id, (b.position, b.last_tick == Some(self.ticks)));
+        }
+        for t in &self.tnts {
+            vehicles.entry(t.id).or_insert((t.position, false));
+        }
+        for c in &self.cushions {
+            vehicles.entry(c.id).or_insert((c.position, false));
+        }
+        for a in &self.armor_stands {
+            vehicles.entry(a.id).or_insert((a.position, false));
+        }
+        for o in &self.others {
+            vehicles.entry(o.id).or_insert((o.position, false));
+        }
+        for (&id, d) in &self.text_displays {
+            let p = d.position();
+            vehicles
+                .entry(id as u32)
+                .or_insert((Vec3::new(p.x, p.y, p.z), false));
+        }
+        for (&id, i) in &self.interactions {
+            vehicles.entry(id as u32).or_insert((i.position, false));
+        }
+        let mut lazy = std::collections::HashSet::new();
+        for m in &self.mobs {
+            if m.extra.mount.is_some()
+                && !self.passenger_chain_ticks(m.id, &mobs, &vehicles, &ticking, just_ticked)
+            {
+                lazy.insert(m.id);
+            }
+        }
+        lazy
+    }
+
+    /// Whether the whole vehicle chain above mob `start` ticks this tick
+    /// (see `lazy_vehicle_passengers`): the start mob and every mob vehicle
+    /// in an entity-ticking chunk, up to a root vehicle that ticks (or that
+    /// ticked this tick, or that no resident object answers for).
+    fn passenger_chain_ticks(
+        &self,
+        start: u32,
+        mobs: &HashMap<u32, (Vec3, Option<u32>, bool)>,
+        vehicles: &HashMap<u32, (Vec3, bool)>,
+        ticking: &impl Fn(i32, i32) -> bool,
+        just_ticked: &horizon_client::fast_hash::FxHashSet<u32>,
+    ) -> bool {
+        let ticking_at = |p: Vec3| ticking(p.x.floor() as i32, p.z.floor() as i32);
+        let Some(&(start_at, _, _)) = mobs.get(&start) else {
+            return true;
+        };
+        if !ticking_at(start_at) {
+            return false;
+        }
+        // The passenger node whose vehicle is next on the way to the root:
+        // a mob, or a non-mob vehicle of a saved passenger tree.
+        enum Node {
+            Mob(u32),
+            Vehicle(u32),
+        }
+        let mut node = Node::Mob(start);
+        let mut seen = std::collections::HashSet::from([start]);
+        loop {
+            let vehicle = match &node {
+                Node::Mob(id) => mobs.get(id).and_then(|m| m.1),
+                Node::Vehicle(id) => self.passenger_object_vehicle(*id),
+            };
+            let Some(vehicle) = vehicle else {
+                return true;
+            };
+            if let Some(&(pos, _, removed)) = mobs.get(&vehicle) {
+                if removed || just_ticked.contains(&vehicle) {
+                    return true;
+                }
+                if !ticking_at(pos) {
+                    return false;
+                }
+                if !seen.insert(vehicle) {
+                    return true;
+                }
+                node = Node::Mob(vehicle);
+                continue;
+            }
+            let Some(&(pos, ticked)) = vehicles.get(&vehicle) else {
+                // A player (always ticking), a removed or retained vehicle:
+                // their own paths decide, never this freeze.
+                return true;
+            };
+            if ticked {
+                return true;
+            }
+            if !ticking_at(pos) {
+                return false;
+            }
+            if !seen.insert(vehicle) {
+                return true;
+            }
+            node = Node::Vehicle(vehicle);
+        }
+    }
+
     /// `Entity.positionRider` for every mob passenger: in its boat, then on
     /// its mob. A server's client places them itself too, as the server sends
     /// no passenger's position.
     pub(super) fn position_riders(&mut self) {
         let blocked = self.mobs_below_off_level();
+        // Passengers of a lazy vehicle are not seated until it ticks again
+        // (`ServerLevel.tickPassenger`): a piston-displaced rider keeps its
+        // displaced place instead of snapping back to its vehicle.
+        let lazy = self.lazy_vehicle_passengers(&self.creatures.ticked);
         // Every vehicle's riders in one pass over the mobs, not one pass per
         // boat, minecart and primed TNT. Seating moves the riders but changes
         // no one's vehicle, so it holds for all three.
         let mut riders = Riders::default();
         for (j, m) in self.mobs.iter().enumerate() {
-            if blocked.contains(&m.id) {
+            if blocked.contains(&m.id) || lazy.contains(&m.id) {
                 continue;
             }
             if let Some(v) = m.extra.mount {
@@ -319,7 +462,7 @@ impl Game<'_> {
         // Riders of riders settle over a few passes.
         for _ in 0..3 {
             for i in 0..self.mobs.len() {
-                if blocked.contains(&self.mobs[i].id) {
+                if blocked.contains(&self.mobs[i].id) || lazy.contains(&self.mobs[i].id) {
                     continue;
                 }
                 self.position_mob_rider(i, &index);
@@ -397,6 +540,145 @@ impl Game<'_> {
             stand.position = at;
             stand.previous = before;
             stand.velocity = Vec3::ZERO;
+        }
+    }
+
+    /// `Entity.positionRider` for the passengers rooted on the armor stands
+    /// in `moved`, the stands `tick_world`'s late pass travelled after this
+    /// tick's seating: their riders would otherwise sit where the stand
+    /// stood. Only passengers of those stands (and of passengers seated
+    /// here, outward) are re-seated, with the same static-seat and
+    /// mob-seat steps `position_riders` uses for them. The boat, cart, TNT
+    /// and cushion seats are not run again: `seat_boat_mobs` turns a boat
+    /// rider's head by the boat's rotation delta on every call, so a second
+    /// full seating pass would apply that delta twice.
+    pub(super) fn position_stand_riders(&mut self, moved: &[u32]) {
+        if moved.is_empty() {
+            return;
+        }
+        let blocked = self.mobs_below_off_level();
+        let lazy = self.lazy_vehicle_passengers(&self.creatures.ticked);
+        let index: HashMap<u32, usize> = self
+            .mobs
+            .iter()
+            .enumerate()
+            .map(|(i, m)| (m.id, i))
+            .collect();
+        let me = self.remote.as_ref().map(|r| r.entity_id as u32);
+        let own_seat = self.player.as_ref().map(|p| {
+            p.position
+                .add_vector(Vec3::new(0.0, f64::from(p.dimensions.height), 0.0))
+        });
+        // The vehicles whose passengers are still to seat, starting from the
+        // moved stands; each round seats one frontier of passengers and
+        // roots the next on them.
+        let mut rooted: std::collections::HashSet<u32> = moved.iter().copied().collect();
+        let mut seated: std::collections::HashSet<u32> = std::collections::HashSet::new();
+        loop {
+            let mut frontier: Vec<u32> = Vec::new();
+            // Mob riders of rooted vehicles, seated as in `position_riders`.
+            let mut riding = Riders::default();
+            for (j, m) in self.mobs.iter().enumerate() {
+                if let Some(v) = m.extra.mount
+                    && rooted.contains(&v)
+                    && !blocked.contains(&m.id)
+                    && !lazy.contains(&m.id)
+                    && seated.insert(m.id)
+                {
+                    riding.entry(v).or_default().push(j);
+                    frontier.push(m.id);
+                }
+            }
+            if !riding.is_empty() {
+                self.seat_static_mobs(&riding);
+                for &j in riding.values().flatten() {
+                    self.position_mob_rider(j, &index);
+                }
+            }
+            // The seats of the rooted vehicles the displays, interactions
+            // and stands below ride, gathered before borrowing them mutably.
+            let mut wanted: std::collections::HashSet<u32> = std::collections::HashSet::new();
+            for d in self.text_displays.values() {
+                if let Some(v) = d.vehicle
+                    && rooted.contains(&v)
+                {
+                    wanted.insert(v);
+                }
+            }
+            for i in self.interactions.values() {
+                if let Some(v) = i.vehicle
+                    && rooted.contains(&v)
+                {
+                    wanted.insert(v);
+                }
+            }
+            for a in &self.armor_stands {
+                if let Some(v) = a.vehicle
+                    && rooted.contains(&v)
+                {
+                    wanted.insert(v);
+                }
+            }
+            let seats: HashMap<u32, glam::DVec3> = wanted
+                .into_iter()
+                .filter_map(|v| {
+                    self.passenger_riding_position(v, me, own_seat, &index)
+                        .map(|at| (v, at))
+                })
+                .collect();
+            for (&id, display) in self.text_displays.iter_mut() {
+                if let Some(v) = display.vehicle
+                    && rooted.contains(&v)
+                    && seated.insert(id as u32)
+                    && let Some(at) = seats.get(&v)
+                {
+                    display.ride(*at);
+                    frontier.push(id as u32);
+                }
+            }
+            for (&id, interaction) in self.interactions.iter_mut() {
+                if let Some(v) = interaction.vehicle
+                    && rooted.contains(&v)
+                    && seated.insert(id as u32)
+                    && let Some(at) = seats.get(&v)
+                {
+                    interaction.ride_to(*at);
+                    frontier.push(id as u32);
+                }
+            }
+            for i in 0..self.armor_stands.len() {
+                let Some(v) = self.armor_stands[i].vehicle else {
+                    continue;
+                };
+                if !rooted.contains(&v)
+                    || !seated.insert(self.armor_stands[i].id)
+                    || !seats.contains_key(&v)
+                {
+                    continue;
+                }
+                let before = index
+                    .get(&v)
+                    .map(|&j| {
+                        let veh = &self.mobs[j];
+                        riders::seat(
+                            riders::passenger_attachment(veh),
+                            0.0,
+                            veh.previous,
+                            veh.previous_yaw,
+                        )
+                    })
+                    .unwrap_or(self.armor_stands[i].previous);
+                let at = seats[&v];
+                let stand = &mut self.armor_stands[i];
+                stand.position = Vec3::new(at.x, at.y, at.z);
+                stand.previous = before;
+                stand.velocity = Vec3::ZERO;
+                frontier.push(stand.id);
+            }
+            if frontier.is_empty() {
+                break;
+            }
+            rooted.extend(frontier);
         }
     }
 
@@ -633,7 +915,7 @@ impl Game<'_> {
             ),
         )?;
         let m = self.mobs.iter_mut().find(|m| m.id == id)?;
-        m.invulnerable = TRAP_INVULNERABLE;
+        m.invulnerable_time = TRAP_INVULNERABLE;
         if m.extra.head_id().is_none() {
             m.extra.set_slot_id(
                 horizon_items::equipment::HEAD,
@@ -740,6 +1022,45 @@ mod off_level_tests {
                 );
             });
         }
+    }
+
+    /// A vehicle gone from the level lets its riders go where they sat
+    /// (`sync_riders`' plain path): a shulker centres on its block there, a
+    /// pig and a removed rider keep the raw seated point.
+    #[test]
+    #[ignore = "daily"]
+    fn a_shulker_whose_vehicle_is_gone_is_centred_where_it_sat() {
+        crate::game::native_entity_refs::tests::with_game(|game| {
+            let cow = game.res.mob_types().get("minecraft:cow").unwrap().clone();
+            let mut vehicle = Mob::new(161, cow.clone(), Vec3::ZERO, 0.0);
+            vehicle.removed = true;
+            game.mobs.push(vehicle);
+            let seated = Vec3::new(6.3, 64.4, 7.7);
+            for (id, kind_id, removed) in [
+                (162, "minecraft:shulker", false),
+                (163, "minecraft:pig", false),
+                (164, "minecraft:shulker", true),
+            ] {
+                let kind = game.res.mob_types().get(kind_id).unwrap().clone();
+                let mut rider = Mob::new(id, kind, seated, 0.0);
+                rider.extra.mount = Some(161);
+                rider.extra.passenger = true;
+                rider.removed = removed;
+                game.mobs.push(rider);
+            }
+            game.sync_riders();
+            let shulker = game.mob_object(162).unwrap();
+            assert_eq!(shulker.position, Vec3::new(6.5, 64.0, 7.5));
+            assert_eq!(shulker.previous, shulker.position);
+            assert_eq!(shulker.extra.mount, None);
+            let pig = game.mob_object(163).unwrap();
+            assert_eq!(pig.position, seated);
+            assert_eq!(pig.previous, seated);
+            let gone = game.mob_object(164).unwrap();
+            assert_eq!(gone.position, seated);
+            assert_eq!(gone.extra.mount, None);
+            assert!(!gone.extra.passenger);
+        });
     }
 
     #[test]
@@ -2600,6 +2921,55 @@ mod trap_scatter_tests {
         for (h, (dx, dz)) in extra_horses.iter().zip(expected_pushes) {
             assert_eq!((h.velocity.x, h.velocity.z), (dx, dz));
             assert!(h.extra.rider.is_some());
+        }
+    }
+
+    /// `SkeletonTrapGoal.createSkeleton` calls `setInvulnerableTime(60)` on
+    /// each rider skeleton (and on each of the three extra horses): the
+    /// entity-level window `isInvulnerable` reads, not the hurt cooldown
+    /// beside it, which the base tick then counts down
+    /// (`invulnerable_time_tests` covers the countdown and the refusal).
+    #[test]
+    #[ignore = "daily"]
+    fn spring_skeleton_trap_makes_its_skeletons_invulnerable_for_sixty_ticks() {
+        use horizon_client::chunk::Chunk;
+        use std::sync::Arc;
+
+        let mut resources = None;
+        let mut game = super::super::game_tests::tests::server_game(&mut resources);
+        game.native_lifecycle
+            .begin_open(super::super::native_lifecycle::Authority::IntegratedServer);
+        game.world
+            .chunks
+            .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+        let trap_id = game
+            .spawn_mob_raw("minecraft:skeleton_horse", [8.5, 64.0, 8.5], false)
+            .unwrap();
+        if let Some(horse) = game.mobs.iter_mut().find(|m| m.id == trap_id) {
+            horse.extra.trap = true;
+        }
+        game.spring_skeleton_trap(trap_id);
+
+        let skeletons: Vec<&horizon_client::mobs::Mob> = game
+            .mobs
+            .iter()
+            .filter(|m| m.species() == Species::Skeleton)
+            .collect();
+        assert_eq!(skeletons.len(), 4, "one rider per horse");
+        for s in &skeletons {
+            assert_eq!(s.invulnerable_time, 60, "setInvulnerableTime(60)");
+            assert_eq!(s.invulnerable, 0, "not the hurt cooldown");
+            assert!(s.is_invulnerable());
+        }
+        let extra_horses: Vec<&horizon_client::mobs::Mob> = game
+            .mobs
+            .iter()
+            .filter(|m| m.species() == Species::SkeletonHorse && m.id != trap_id)
+            .collect();
+        assert_eq!(extra_horses.len(), 3);
+        for h in &extra_horses {
+            assert_eq!(h.invulnerable_time, 60);
+            assert!(h.is_invulnerable());
         }
     }
 

@@ -165,7 +165,28 @@ impl Game<'_> {
     /// What `set_screen` does once the hooks have answered: `screen` opens,
     /// and the mod `owner`'s own screen when one answered `ModScreen`.
     fn apply_screen(&mut self, screen: Screen, owner: Option<&str>) {
+        let leaving_mod_screen = self.screen == Screen::Mod && screen != Screen::Mod;
         self.screen = screen;
+        if leaving_mod_screen || owner.is_some() {
+            // The mod screen is removed, or a new mod screen takes
+            // ownership (`ModScreen` replacing a shown one): the menu
+            // detached for the old screen at a server close drops with
+            // it, so the new screen cannot inherit it. The hooks already
+            // ran, with the snapshot still serving their views.
+            self.mod_screen_detached_menu = None;
+        }
+        if screen == Screen::Playing {
+            // `Gui.setScreen(null)`: `SoundManager.resume` (the grab below
+            // is its other half). A non-null screen never resumes here, so
+            // a pausing screen swapped for a non-pausing one stays paused.
+            self.audio.resume();
+            // `pause` still holds the value the last redraw computed: a
+            // screen closed before its first paused sound tick would leave
+            // `pause != sound_paused`, and the next tick's rising edge would
+            // pause again with no later resume. Vanilla's rising-edge check
+            // runs after the close, when the pause has already fallen.
+            self.sound_paused = self.pause;
+        }
         if let Some(owner) = owner {
             self.native_mod_screen = Some(owner.to_owned());
         }
@@ -244,6 +265,10 @@ impl Game<'_> {
                 .remote
                 .as_ref()
                 .and_then(|r| r.menu_title_snapshot())
+                .or_else(|| {
+                    self.detached_menu()
+                        .and_then(|detached| detached.title_snapshot.as_deref())
+                })
                 .filter(|_| !none),
             rect,
             slots: if none { 0 } else { self.slot_count() },
@@ -341,9 +366,15 @@ impl Game<'_> {
             id: view.id,
             overlay: self.screen == Screen::Playing,
             menu: view.menu.map(str::to_owned),
-            title: view
-                .title
-                .and_then(|_| self.remote.as_ref()?.shared_menu_title_snapshot()),
+            title: view.title.and_then(|_| {
+                self.remote
+                    .as_ref()
+                    .and_then(|r| r.shared_menu_title_snapshot())
+                    .or_else(|| {
+                        self.detached_menu()
+                            .and_then(|detached| detached.title_snapshot.clone())
+                    })
+            }),
             rect: view.rect,
             slots: view.slots,
             mouse: view.mouse,
@@ -857,6 +888,10 @@ impl Game<'_> {
     }
 
     pub(super) fn settle_title_toasts(&mut self) {
+        // The account fetch may land after the title closed (the player
+        // joined first): its social properties apply from here too, not only
+        // while a title exists to poll them.
+        crate::title::apply_fetched_account_properties();
         let pending = self.title.as_mut().and_then(|title| {
             title.poll_backup();
             title.take_pending_toast()
@@ -963,7 +998,14 @@ impl Game<'_> {
         ScreenView::from(mod_api::__private::built::ScreenView {
             id: screen.id(),
             menu: self.screen_menu_name(screen),
-            title: self.remote.as_ref().and_then(|r| r.menu_title_snapshot()),
+            title: self
+                .remote
+                .as_ref()
+                .and_then(|r| r.menu_title_snapshot())
+                .or_else(|| {
+                    self.detached_menu()
+                        .and_then(|detached| detached.title_snapshot.as_deref())
+                }),
             rect,
             slots: self.slot_count(),
             mouse: self.screen_mouse(),
@@ -1939,6 +1981,7 @@ impl GameLevel<'_> {
                 speed: [speed; 3],
                 count,
                 randomization: 0,
+                force: false,
             });
         true
     }
@@ -2359,6 +2402,10 @@ impl Game<'_> {
             self.capture(true);
         }
         self.native_mod_screen = None;
+        // Removed now (or never up): the detached menu drops with the
+        // screen. Kept by a veto, the early return above leaves it up
+        // until a later close removes the screen.
+        self.mod_screen_detached_menu = None;
     }
     /// A data file of the game's resources, content mods' included
     /// (`data/mymod/machines.json`), when there is one: what a mod's content
@@ -3885,8 +3932,35 @@ fn client_packet_view(packet: &horizon_protocol::packets::play::Clientbound) -> 
     packet_view(&TYPES, packet.id(), payload)
 }
 
-/// `client_packet_send`'s view of a packet the game sends: as `client_packet_view`.
-fn serverbound_packet_view(packet: &horizon_protocol::packets::play::Serverbound) -> ClientPacket {
+/// `server_packet`'s view of a clientbound play packet already encoded: its type by `id`, and for a
+/// custom payload (`payload` is the bytes after the id) its channel and bytes. A custom payload whose
+/// channel does not read is shown as a plain packet.
+pub(in crate::game) fn clientbound_body_view(id: i32, payload: &[u8]) -> ClientPacket {
+    use horizon_protocol::packets::configuration::CustomPayload;
+    use mod_api::Identifier;
+    use std::sync::LazyLock;
+
+    static TYPES: LazyLock<Vec<Identifier>> =
+        LazyLock::new(|| packet_types(horizon_protocol::ids::play::clientbound::NAMES));
+    let custom = (id == horizon_protocol::ids::play::clientbound::CUSTOM_PAYLOAD)
+        .then(|| {
+            let mut reader = horizon_protocol::buf::Reader::new(payload);
+            use horizon_protocol::buf::{Codec, Ident};
+            let channel = Ident::read(&mut reader).ok()?;
+            Some(CustomPayload {
+                channel,
+                data: reader.rest().to_vec(),
+            })
+        })
+        .flatten();
+    packet_view(&TYPES, id, custom.as_ref())
+}
+
+/// `client_packet_send`'s view of a packet the game sends, and `serverbound_packet`'s of one a player
+/// sent: as `client_packet_view`.
+pub(in crate::game) fn serverbound_packet_view(
+    packet: &horizon_protocol::packets::play::Serverbound,
+) -> ClientPacket {
     use horizon_protocol::packets::play::Serverbound;
     use mod_api::Identifier;
     use std::sync::LazyLock;
@@ -5203,6 +5277,8 @@ mod tests {
                     attacker,
                     from: None,
                     attacker_species: None,
+                    direct: false,
+                    direct_on_fire: false,
                 },
                 &Attack {
                     attacker: 7,
@@ -5230,6 +5306,8 @@ mod tests {
                     attacker: zombie,
                     from: None,
                     attacker_species: None,
+                    direct: false,
+                    direct_on_fire: false,
                 },
                 &Attack {
                     attacker: 7,
