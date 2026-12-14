@@ -380,6 +380,7 @@ impl Game<'_> {
             self.pad.menu.pos = Some(self.cursor);
         }
     }
+
     /// Whether the mouse pointer is grabbed (`MouseHandler.mouseGrabbed`):
     /// held and hidden in the window, turning the player in the world or read
     /// by a grabbing mod screen, as opposed to free over a screen or after
