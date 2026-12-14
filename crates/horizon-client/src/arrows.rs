@@ -667,6 +667,14 @@ fn signum(v: f64) -> f64 {
         v
     }
 }
+/// Whether this arrow's next [`tick`] reads the boxes it is handed. A stuck arrow with physics (in the ground,
+/// not a returning trident) ends its tick in the ground branch before any box is asked, also on the tick its
+/// block goes and it starts to fall: a caller may hand it none and skip gathering them.
+pub fn reads_targets(p: &Projectile) -> bool {
+    p.arrow
+        .as_ref()
+        .is_none_or(|st| !(st.in_ground && !st.no_physics))
+}
 /// One arrow tick: whether to keep it and what it hit. An arrow that hit an
 /// entity stops there and is not kept: the game hands it to
 /// `finish_entity_hit` once it has hurt the entity.
@@ -762,7 +770,7 @@ pub fn finish_entity_hit(p: &mut Projectile, scene: &ArrowScene, outcome: Entity
     let Some(mut st) = p.arrow.take() else {
         return false;
     };
-    let trident = matches!(p.kind, ProjectileKind::Trident);
+    let trident = matches!(p.kind, ProjectileKind::Trident { .. });
     let mut ticker = Ticker {
         p,
         st: &mut st,
@@ -814,7 +822,7 @@ impl Ticker<'_, '_, '_, '_> {
     /// Whether this is a `ThrownTrident` (`AbstractArrow` with its own water
     /// inertia, sounds and hit).
     fn trident(&self) -> bool {
-        matches!(self.p.kind, ProjectileKind::Trident)
+        matches!(self.p.kind, ProjectileKind::Trident { .. })
     }
     fn tick(&mut self, targets: &[(Who, Aabb)], impact: bool) -> Hit {
         // ThrownTrident.tick.
@@ -861,6 +869,11 @@ impl Ticker<'_, '_, '_, '_> {
             if !self.st.removed {
                 let at = self.position();
                 self.apply_effects_from_blocks(at, at);
+            }
+            if !self.client {
+                // `AbstractArrow.tick`'s stuck branch sets the shared fire
+                // flag from the remaining ticks (no base tick, no countdown).
+                self.st.synced_fire = self.st.fire_ticks > 0 || self.p.has_visual_fire;
             }
             // Arrow.tick on the server: a tipped arrow stuck for 600 ticks sends
             // entity event 0 (the clients' burst of particles in its colour,
@@ -965,8 +978,13 @@ impl Ticker<'_, '_, '_, '_> {
         self.st.fluids = fluids;
         if self.client {
             self.st.clear_fire();
-        } else if self.st.fire_ticks > 0 {
-            self.st.fire_ticks -= 1;
+        } else {
+            // `Entity.baseTick`'s fire step: the countdown, then the shared
+            // flag (`setSharedFlagOnFire` also reads a visual fire).
+            if self.st.fire_ticks > 0 {
+                self.st.fire_ticks -= 1;
+            }
+            self.st.synced_fire = self.st.fire_ticks > 0 || self.p.has_visual_fire;
         }
         if !self.st.first_tick && self.st.fluids.is_in_fluid(&Tags, LAVA) {
             self.st.fall_distance *= 0.5;
@@ -1289,6 +1307,10 @@ impl Ticker<'_, '_, '_, '_> {
                 let name = &*scene.facts.get(state).name;
                 if name == "minecraft:bubble_column" && precise {
                     self.bubble_column(state, p);
+                }
+                // HoneyBlock.entityInside: the slide resets the fall.
+                if name == "minecraft:honey_block" && self.p.honey_slide([p.x, p.y, p.z]) {
+                    self.st.fall_distance = 0.0;
                 }
             },
         );

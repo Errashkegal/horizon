@@ -753,6 +753,15 @@ fn materials_name_blocks_and_move_sprites_to_the_translucent_pass() {
     // An empty name after any namespace.
     assert!(Manifest::parse(&format!("{head}blocks = [\"#c:\"]\n")).is_err());
     assert!(Manifest::parse(&format!("{head}blocks = [\"#:\"]\n")).is_err());
+    // Nonempty but not a tag's name: a second `#`, an empty namespace, two colons, capitals.
+    for malformed in ["##logs", "#:logs", "#a:b:c", "#Logs", "#c:#ores", "#logs!"] {
+        let text = format!("{head}blocks = [\"{malformed}\"]\n");
+        assert!(Manifest::parse(&text).is_err(), "{malformed}");
+    }
+    for named in ["#minecraft:mineable/axe", "#c:ores", "#my_mod.x-1:a/b"] {
+        let text = format!("{head}blocks = [\"{named}\"]\n");
+        assert!(Manifest::parse(&text).is_ok(), "{named}");
+    }
     assert_eq!(
         m.translucent_layers(&[(0, 9), (2, 8)], 4),
         [false, false, true, false]
@@ -1017,7 +1026,34 @@ fn the_frame_tonemap_and_entity_keys_are_checked() {
         ),
         (
             format!("{SMALLEST}[entity]\nfile = \"e.wgsl\"\nclouds = false\n"),
-            "`clouds`, `sun`, `moon`, `stars` and `sun_path_rotation` are keys of [sky] only",
+            "`clouds`, `sun`, `moon`, `stars`, `sun_path_rotation`, `sun_path_rotation_option`, \
+             `moon_period` and `moon_period_option` are keys of [sky] only",
+        ),
+        (
+            format!("{SMALLEST}[sky]\nfile = \"s.wgsl\"\nmoon_period = 0.5\n"),
+            "[sky] moon_period 0.5 is not in",
+        ),
+        (
+            format!("{SMALLEST}[sky]\nfile = \"s.wgsl\"\nmoon_period_option = \"orbit\"\n"),
+            "[sky] moon_period_option needs moon_period",
+        ),
+        (
+            format!(
+                "{SMALLEST}[sky]\nfile = \"s.wgsl\"\nmoon_period = 8.0\nmoon_period_option = \"orbit\"\n"
+            ),
+            "sky.moon_period_option: `orbit` is no option",
+        ),
+        (
+            format!("{SMALLEST}[sky]\nfile = \"s.wgsl\"\nsun_path_rotation_option = \"tilt\"\n"),
+            "sky.sun_path_rotation_option: `tilt` is no int or choice of tilts in -90..=90",
+        ),
+        (
+            format!(
+                "{SMALLEST}[sky]\nfile = \"s.wgsl\"\nsun_path_rotation_option = \"tilt\"\n\
+                 [[options]]\nid = \"tilt\"\nname = \"Tilt\"\ntype = \"choice\"\n\
+                 values = [\"0\", \"120\"]\ndefault = \"0\"\n"
+            ),
+            "sky.sun_path_rotation_option: `tilt` is no int or choice of tilts in -90..=90",
         ),
         (
             format!("{SMALLEST}[sky]\nfile = \"s.wgsl\"\nscale = 0.3\n"),
