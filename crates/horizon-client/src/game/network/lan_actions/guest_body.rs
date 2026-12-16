@@ -150,6 +150,9 @@ impl Game<'_> {
                     rules,
                 );
                 let events = std::mem::take(&mut player.events);
+                // The food tick above runs after this tick's shoulder poll:
+                // its starvation hurt recorded the removal for this drain.
+                game.remove_pending_shoulder_entities();
                 game.record_combat(&events);
             });
             return;
@@ -254,7 +257,11 @@ impl Game<'_> {
                 let movement = Vec3::new(moved[0], moved[1], moved[2]);
                 at = at.add_vector(movement);
                 let landed = (|| -> horizon_client::Result<()> {
-                    w.set_on_ground_with_movement(on_ground, false, movement)?;
+                    w.set_on_ground_with_movement(
+                        on_ground,
+                        queued.horizontal_collision,
+                        movement,
+                    )?;
                     let pos = w.legacy_on_position()?;
                     let state = w.block_state(pos)?;
                     w.check_fall_damage(moved[1], on_ground, state, pos)?;
@@ -371,6 +378,10 @@ impl Game<'_> {
             // down, so a wind charge spares the moved-wrongly check and the
             // impulse reset for 40 ticks, not for good.
             player.impulse.tick_grace_time();
+            // The food tick and the travel above run after this tick's
+            // shoulder poll: a starvation or wall hurt recorded the removal
+            // on the body for this drain, the same tick it landed in.
+            game.remove_pending_shoulder_entities();
             // LivingEntity.aiStep's pushEntities, after travel: the cramming damage (#20869).
             game.player_cramming();
             // Player.aiStep's entity contacts run with the player's body,
@@ -430,7 +441,7 @@ impl Game<'_> {
                     let sleeping = game.sleeping.is_some();
                     // Out of the cell while it runs, as it may reach hooks of the mods.
                     if let Some(mut tail) = MERGED_TAIL.take() {
-                        game.guest_tick_tail(sleeping, &mut tail.recorded);
+                        game.guest_tick_tail(conn, sleeping, &mut tail.recorded);
                         MERGED_TAIL.set(Some(tail));
                     }
                 }
