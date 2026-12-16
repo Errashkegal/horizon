@@ -4035,7 +4035,7 @@ mod tests {
         use super::super::host::draw::GameBlockEntityDrawContext;
         use mod_api::BlockEntityDrawContext;
 
-        super::super::native_entity_refs::tests::with_game(|game| {
+        super::super::native_entity_refs::tests::with_client_game(|game| {
             game.gui.atlas = horizon_client::hud::HudAtlas::build(
                 &horizon_assets::resource_source::ResourceSource::directory(
                     game.options.resources.to_path_buf(),
