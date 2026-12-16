@@ -133,28 +133,7 @@ fn a_controller_reaches_a_mod_screens_hooks_as_the_mouse_and_keyboard_do() {
     ) {
         return;
     }
-    let mut builder = winit::event_loop::EventLoop::builder();
-    #[cfg(target_os = "linux")]
-    {
-        use winit::platform::x11::EventLoopBuilderExtX11;
-        builder.with_x11().with_any_thread(true);
-    }
-    #[cfg(target_os = "windows")]
-    {
-        use winit::platform::windows::EventLoopBuilderExtWindows;
-        builder.with_any_thread(true);
-    }
-    let event_loop = builder.build().unwrap();
-    #[allow(deprecated)]
-    let window = Arc::new(
-        event_loop
-            .create_window(
-                winit::window::Window::default_attributes()
-                    .with_visible(false)
-                    .with_inner_size(winit::dpi::PhysicalSize::new(320, 240)),
-            )
-            .unwrap(),
-    );
+    let (_event_loop, window) = crate::game::set_pointer_tests::hidden_window([320, 240]);
     let rows: [Row; 13] = [
         (
             "the mouse's click",

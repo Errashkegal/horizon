@@ -20,6 +20,32 @@ use winit::{
 /// 320 wide.
 const SIZE: [u32; 2] = [1280, 960];
 
+pub(super) fn hidden_window(size: [u32; 2]) -> (EventLoop<()>, Arc<Window>) {
+    let mut builder = EventLoop::builder();
+    #[cfg(target_os = "linux")]
+    {
+        use winit::platform::x11::EventLoopBuilderExtX11;
+        builder.with_x11().with_any_thread(true);
+    }
+    #[cfg(windows)]
+    {
+        use winit::platform::windows::EventLoopBuilderExtWindows;
+        builder.with_any_thread(true);
+    }
+    let event_loop = builder.build().unwrap();
+    #[allow(deprecated)]
+    let window = Arc::new(
+        event_loop
+            .create_window(
+                Window::default_attributes()
+                    .with_visible(false)
+                    .with_inner_size(PhysicalSize::new(size[0], size[1])),
+            )
+            .unwrap(),
+    );
+    (event_loop, window)
+}
+
 #[derive(Default)]
 struct Trace {
     /// Where the wheel's hook moves the pointer, if anywhere.
@@ -107,28 +133,7 @@ fn a_screen_moves_the_pointer_at_every_gui_scale() {
     .into();
     mod_platform::testing::with_mods(mods, || {
         with_client_game(|game| {
-            let mut builder = EventLoop::builder();
-            #[cfg(target_os = "linux")]
-            {
-                use winit::platform::x11::EventLoopBuilderExtX11;
-                builder.with_x11().with_any_thread(true);
-            }
-            #[cfg(windows)]
-            {
-                use winit::platform::windows::EventLoopBuilderExtWindows;
-                builder.with_any_thread(true);
-            }
-            let event_loop = builder.build().unwrap();
-            #[allow(deprecated)]
-            let window = Arc::new(
-                event_loop
-                    .create_window(
-                        Window::default_attributes()
-                            .with_visible(false)
-                            .with_inner_size(PhysicalSize::new(SIZE[0], SIZE[1])),
-                    )
-                    .unwrap(),
-            );
+            let (_event_loop, window) = hidden_window(SIZE);
             game.options.offscreen = true;
             game.renderer = Some(game.new_renderer(window.clone()).unwrap());
             game.window = Some(window);
