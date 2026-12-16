@@ -16,7 +16,7 @@ use horizon_client::{
     containers::{BlockEntity, FurnaceKind},
     hud::{HudAtlas, HudBatch, Rect, rgba},
     items::ItemStack,
-    menu::place::{PostPlace, Stacked},
+    menu::place::{CraftScratch, PostPlace, Stacked},
     random_source,
     recipe_book::{Book, BookType, ClientBook, Collection, Entry, GhostTarget, Tab},
     recipe_book_screen::{
@@ -86,7 +86,10 @@ pub(super) struct RecipeUi {
     custom: mod_screen::ModRecipeUi,
     /// The last authoritative property-set and stonecutter generation.
     pub(super) server_properties: crate::recipe_book::ServerRecipeProperties,
-    book: Option<Book>,
+    /// Single player: the station tables of the server this window runs,
+    /// which its world's packs are part of (`Integrated::stations`).
+    pub(super) integrated_stations: Option<std::sync::Arc<horizon_client::stations::StationData>>,
+    pub(in crate::game) book: Option<Book>,
     tab: Option<Tab>,
     pub(super) search: Option<EditBox>,
     page: usize,
@@ -343,25 +346,32 @@ impl Game<'_> {
     }
     /// A key press while the search box has focus.
     pub(super) fn recipe_key(&mut self, event: &winit::event::KeyEvent) {
-        use winit::keyboard::PhysicalKey;
         if let Some(shortcut) = self.edit_shortcut(event) {
             self.recipe_shortcut(shortcut);
             return;
         }
-        let ctrl = self.has_control_down();
+        self.recipe_key_code(event.physical_key, event.text.as_deref());
+    }
+    /// `recipe_key`'s press on `physical_key` (`text`: what it types).
+    fn recipe_key_code(
+        &mut self,
+        physical_key: winit::keyboard::PhysicalKey,
+        text: Option<&str>,
+    ) {
+        use winit::keyboard::PhysicalKey;
+        // `EditBox.keyPressed` (the recipe book's search box): the word
+        // modifier is `hasControlDownWithQuirk`.
+        let ctrl = self.has_control_down_with_quirk();
         let shift = self.has_shift_down();
         let types_text = self.types_text();
         let Some(search) = self.recipe_ui.search.as_mut() else {
             return;
         };
-        let handled = match event.physical_key {
+        let handled = match physical_key {
             PhysicalKey::Code(code) => search.key(code, ctrl, shift),
             _ => false,
         };
-        if !handled
-            && types_text
-            && let Some(text) = &event.text
-        {
+        if !handled && types_text && let Some(text) = text {
             let text: String = text.chars().filter(|c| !c.is_control()).collect();
             search.insert_text(&text);
         }
@@ -450,7 +460,7 @@ impl Game<'_> {
                 items: self.items(),
                 recipes: self.recipes(),
                 brewing: &self.stations().brewing,
-                banners: &self.stations().banners,
+                banners: self.active_banners(),
                 station_recipes: &self.stations().recipes,
                 stonecutting: None,
                 enchantments: &self.stations().enchantments,
@@ -652,10 +662,10 @@ impl Game<'_> {
         };
         let filtering = self.book_filtering(book_type);
         let (gw, gh) = self.book_grid();
-        let available = self.book_available(book_type);
-        let shown = |e: &Entry| {
+        let (available, mut scratch) = (self.book_available(book_type), CraftScratch::default());
+        let mut shown = |e: &Entry| {
             (book_type != BookType::Crafting || e.fits(gw, gh))
-                && (!filtering || book.can_craft(e, &available))
+                && (!filtering || book.can_craft_with(e, &available, &mut scratch))
         };
         let new = |level: &Self, e: &Entry| level.level.recipe_book.to_be_displayed.contains(&e.id);
         let mut tabs = Vec::new();
@@ -709,13 +719,11 @@ impl Game<'_> {
         let Some(book) = ui.book.as_ref() else {
             return View::default();
         };
-        let available = self.book_available(book_type);
+        let (available, mut scratch) = (self.book_available(book_type), CraftScratch::default());
         let (gw, gh) = self.book_grid();
-        let selected = |e: &Entry| match book_type {
-            BookType::Crafting => e.fits(gw, gh),
-            _ => true,
-        };
-        let craftable = |e: &Entry| selected(e) && book.can_craft(e, &available);
+        let selected = |e: &Entry| book_type != BookType::Crafting || e.fits(gw, gh);
+        let mut craftable =
+            |e: &Entry| selected(e) && book.can_craft_with(e, &available, &mut scratch);
         let filtering = self.book_filtering(book_type);
         let mut tabs = Vec::new();
         for tab in book_type.tabs() {
@@ -836,7 +844,7 @@ impl Game<'_> {
     fn swap_index(&self) -> usize {
         (self.recipe_ui.time / SWAP_TICKS).floor() as usize
     }
-    fn batch_for_size(&self) -> Option<HudBatch> {
+    pub(super) fn batch_for_size(&self) -> Option<HudBatch> {
         #[cfg(test)]
         if let Some(size) = self.recipe_ui.test_viewport {
             return Some(HudBatch::new(size, self.settings.gui_scale_inputs()));
@@ -1755,6 +1763,11 @@ impl Game<'_> {
             return;
         };
         if self.remote.is_some() {
+            // No server number for this entry yet: a vanilla client sends
+            // no placement it cannot name (#21435).
+            if entry.display_id < 0 {
+                return;
+            }
             // The server places it and answers with the slots, or a ghost.
             let container = self.remote_menu_id();
             self.send(horizon_protocol::packets::play::Serverbound::PlaceRecipe(
@@ -1838,6 +1851,10 @@ impl Game<'_> {
             self.server_entries_over(&mut book, p.entries.iter());
             self.recipe_ui.book = Some(book);
         }
+        // A replacing packet cleared the book above: rebuild it now, so
+        // remote crafting prediction reads the confirmed set instead of
+        // the empty fallback until the book panel next opens (#21435).
+        self.ensure_book();
         self.recipe_toast(&toast);
     }
     /// ClientboundRecipeBookRemovePacket.
@@ -2054,6 +2071,7 @@ impl Game<'_> {
             .recipe_ui
             .ghost
             .iter()
+            .filter(|g| !self.screen_slot_hidden(g.slot))
             .map(|g| {
                 let (sx, sy) = self.slot_position(g.slot);
                 GhostView {
@@ -2578,5 +2596,43 @@ mod screen_room_tests {
                 assert_eq!(game.inventory_origin(&batch), (194.0, 37.0));
             });
         });
+    }
+}
+
+#[cfg(test)]
+mod quirk_tests {
+    use super::Game;
+    use std::sync::Arc;
+    use winit::keyboard::{KeyCode, PhysicalKey};
+
+    fn test_game(resources: &mut Option<Arc<crate::game::Resources>>) -> Option<Game<'_>> {
+        std::env::var_os("HORIZON_TEST_RESOURCES")?;
+        Some(crate::game::game_tests::tests::server_game(resources))
+    }
+
+    /// `EditBox.keyPressed` word-steps on `hasControlDownWithQuirk`, so a
+    /// physically held edit modifier (no modifiers word bit) deletes the
+    /// word from the recipe book's search box, where plain Ctrl would
+    /// delete one character.
+    #[test]
+    fn a_word_modifier_backspace_deletes_the_word_on_the_recipe_search() {
+        let mut resources = None;
+        let Some(mut game) = test_game(&mut resources) else {
+            return;
+        };
+        let mut search = horizon_client::ui::EditBox::new(0.0, 0.0, 174.0, 15.0);
+        search.set_value("hello world");
+        game.recipe_ui.search = Some(search);
+        game.modifiers = winit::keyboard::ModifiersState::empty();
+        if cfg!(target_os = "macos") {
+            game.physical_keys.insert(KeyCode::SuperLeft);
+        } else {
+            game.physical_keys.insert(KeyCode::ControlLeft);
+        }
+        game.recipe_key_code(PhysicalKey::Code(KeyCode::Backspace), None);
+        assert_eq!(
+            game.recipe_ui.search.as_ref().unwrap().value,
+            "hello "
+        );
     }
 }

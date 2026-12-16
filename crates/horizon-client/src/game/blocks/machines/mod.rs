@@ -19,6 +19,8 @@ mod prepare_block_craft_tests;
 mod screen;
 #[cfg(test)]
 mod tank_reopen_tests;
+#[cfg(test)]
+mod faces_follow_facing_tests;
 use horizon_client::{
     Result,
     block_contact::sweep_movement_segments,
@@ -98,17 +100,19 @@ impl HopperState {
 
 impl Game<'_> {
     pub(super) fn hopper_cooldown(&self, pos: Pos) -> i32 {
-        self.hoppers.get(&pos).map_or_else(
-            || {
-                self.world
-                    .chunks
-                    .get(&(pos.0 >> 4, pos.2 >> 4))
-                    .and_then(|c| c.saved.as_deref())
-                    .and_then(|s| s.block_entity_sources.iter().find(|(p, _)| *p == pos))
-                    .map_or(-1, |(_, tag)| HopperState::load(tag).cooldown)
-            },
-            |s| s.cooldown,
-        )
+        self.hoppers
+            .get(&self.world.block_entities.stored(pos))
+            .map_or_else(
+                || {
+                    self.world
+                        .chunks
+                        .get(&(pos.0 >> 4, pos.2 >> 4))
+                        .and_then(|c| c.saved.as_deref())
+                        .and_then(|s| s.block_entity_sources.iter().find(|(p, _)| *p == pos))
+                        .map_or(-1, |(_, tag)| HopperState::load(tag).cooldown)
+                },
+                |s| s.cooldown,
+            )
     }
 }
 
@@ -234,7 +238,7 @@ impl Iterator for Slots<'_> {
 }
 impl ExactSizeIterator for Slots<'_> {}
 
-pub(super) fn dir_from_name(name: &str) -> Option<Direction> {
+pub(in crate::game) fn dir_from_name(name: &str) -> Option<Direction> {
     Some(match name {
         "down" => Direction::Down,
         "up" => Direction::Up,
@@ -245,6 +249,49 @@ pub(super) fn dir_from_name(name: &str) -> Option<Direction> {
         _ => return None,
     })
 }
+/// The side of a faces table written for the block facing north that world side `side` is, at a
+/// state facing `facing`: the table turned as a blockstate turns a north-facing model, `east`,
+/// `south` and `west` by `y` 90, 180 and 270, `up` and `down` by `x` 270 and 90 (vanilla's
+/// observer). Its inverse: the world side a table side is turned to, read back.
+pub(in crate::game) fn table_side(side: Direction, facing: Direction) -> Direction {
+    use Direction::{Down, East, North, South, Up, West};
+    match (facing, side) {
+        (North, side) => side,
+        // y 90: north to east, east to south, south to west, west to north.
+        (East, East) => North,
+        (East, South) => East,
+        (East, West) => South,
+        (East, North) => West,
+        // y 180.
+        (South, South) => North,
+        (South, North) => South,
+        (South, West) => East,
+        (South, East) => West,
+        // y 270: north to west, west to south, south to east, east to north.
+        (West, West) => North,
+        (West, North) => East,
+        (West, East) => South,
+        (West, South) => West,
+        // x 270: north to up, up to south, south to down, down to north.
+        (Up, Up) => North,
+        (Up, South) => Up,
+        (Up, Down) => South,
+        (Up, North) => Down,
+        // x 90: north to down, down to south, south to up, up to north.
+        (Down, Down) => North,
+        (Down, South) => Down,
+        (Down, Up) => South,
+        (Down, North) => Up,
+        // The axis a turn is about keeps its sides.
+        (_, side) => side,
+    }
+}
+
+/// A six-face table written for the block facing north, as a state facing `facing` reads it.
+pub(in crate::game) fn turned_faces<T: Clone>(table: &[T; 6], facing: Direction) -> [T; 6] {
+    std::array::from_fn(|world| table[table_side(Direction::ALL[world], facing) as usize].clone())
+}
+
 fn step(d: Direction) -> [i32; 3] {
     match d {
         Direction::Down => [0, -1, 0],
@@ -875,6 +922,9 @@ impl Game<'_> {
         }
     }
     pub(super) fn block_can_place(&self, pos: [i32; 3], slot: usize, stack: &ItemStack) -> bool {
+        if slot == 0 && self.pot_data(pos).is_some() {
+            return true;
+        }
         let containers = self.containers();
         let Some(view) = containers.view((pos[0], pos[1], pos[2]), false) else {
             return false;
@@ -1076,12 +1126,19 @@ impl Game<'_> {
         {
             use horizon_client::furnace::FurnaceCooking;
             let input = furnace.items[0].take();
-            furnace.set_input(&self.loop_context, recipes, input);
+            furnace.set_input(&self.loop_context, recipes, world_items!(self), input);
         }
         if success && was_empty && view.kind == Kind::Hopper {
             let dest = view.parts[0].0;
-            let from_ticked = from_hopper.and_then(|p| self.hoppers.get(&p).map(|h| h.ticked));
-            let state = self.hoppers.entry(dest).or_default();
+            let from_ticked = from_hopper.and_then(|p| {
+                self.hoppers
+                    .get(&self.world.block_entities.stored(p))
+                    .map(|h| h.ticked)
+            });
+            let state = self
+                .hoppers
+                .entry(self.world.block_entities.stored(dest))
+                .or_default();
             if state.cooldown <= 8 {
                 let skip = i32::from(from_ticked.is_some_and(|t| state.ticked >= t));
                 state.cooldown = 8 - skip;
@@ -1237,7 +1294,10 @@ impl Game<'_> {
         // Every hopper keeps its cooldown and the tick it last ticked
         // (`HopperBlockEntity.tickedGameTime`), idle ones too: a hopper that
         // receives an item reads it for its cooldown (8, or 7 once it ticked).
-        let state = self.hoppers.entry(pos).or_default();
+        let state = self
+            .hoppers
+            .entry(self.world.block_entities.stored(pos))
+            .or_default();
         state.cooldown = state.cooldown.wrapping_sub(1);
         state.ticked = time;
         if state.cooldown > 0 {
@@ -1254,7 +1314,7 @@ impl Game<'_> {
                 .name,
         ) == "minecraft:hopper";
         if !hopper {
-            self.hoppers.remove(&pos);
+            self.hoppers.remove(&self.world.block_entities.stored(pos));
             return;
         }
         let state = self.world.block(pos.0, pos.1, pos.2);
@@ -1278,7 +1338,12 @@ impl Game<'_> {
         let Some(view) = c.view(pos, false) else {
             return;
         };
-        if self.hoppers.get(&pos).is_some_and(|h| h.cooldown > 0) || !enabled {
+        if self
+            .hoppers
+            .get(&self.world.block_entities.stored(pos))
+            .is_some_and(|h| h.cooldown > 0)
+            || !enabled
+        {
             return;
         }
         self.native_prepare_hopper_transfer([pos.0, pos.1, pos.2]);
@@ -1292,7 +1357,10 @@ impl Game<'_> {
             changed |= self.hopper_suck(pos, &view);
         }
         if changed {
-            self.hoppers.entry(pos).or_default().cooldown = 8;
+            self.hoppers
+                .entry(self.world.block_entities.stored(pos))
+                .or_default()
+                .cooldown = 8;
             self.container_changed(pos);
         }
     }
@@ -1371,7 +1439,11 @@ impl Game<'_> {
     /// `tryMoveItems(…, () -> addItem(hopper, itemEntity))`; true when the
     /// item entity was taken whole.
     fn hopper_take_item(&mut self, pos: Pos, i: usize) -> bool {
-        if self.hoppers.get(&pos).is_some_and(|h| h.cooldown > 0) {
+        if self
+            .hoppers
+            .get(&self.world.block_entities.stored(pos))
+            .is_some_and(|h| h.cooldown > 0)
+        {
             return false;
         }
         let state = self.world.block(pos.0, pos.1, pos.2);
@@ -1412,7 +1484,10 @@ impl Game<'_> {
             }
         }
         if changed {
-            self.hoppers.entry(pos).or_default().cooldown = 8;
+            self.hoppers
+                .entry(self.world.block_entities.stored(pos))
+                .or_default()
+                .cooldown = 8;
             self.container_changed(pos);
         }
         taken
@@ -2542,8 +2617,10 @@ mod brewing_fuel_transfer_tests {
                 .unwrap();
             game.world.set(x, y, z, hopper).unwrap();
             game.world.set(x, y + 1, z, stone).unwrap();
-            game.hoppers
-                .insert((x, y, z), super::HopperState::default());
+            game.hoppers.insert(
+                game.world.block_entities.stored((x, y, z)),
+                super::HopperState::default(),
+            );
             game.world
                 .block_entities
                 .insert((x, y, z), BlockEntity::Chest(vec![None; 5]));
@@ -2576,7 +2653,10 @@ mod brewing_fuel_transfer_tests {
             .default_state("minecraft:hopper")
             .unwrap();
         game.world.set(pos.0, pos.1, pos.2, hopper).unwrap();
-        game.hoppers.insert(pos, HopperState::default());
+        game.hoppers.insert(
+            game.world.block_entities.stored(pos),
+            HopperState::default(),
+        );
         game.world
             .block_entities
             .insert(pos, BlockEntity::Chest(vec![None; HOPPER_SLOTS]));
@@ -2588,6 +2668,33 @@ mod brewing_fuel_transfer_tests {
         item.ticks = ticks;
         game.dropped.push(item);
         pos
+    }
+
+    /// On an aliased level a hopper keeps one cooldown, reached at any alias: caught at its stored
+    /// position, read and ticked at the alias 4 chunks east, and still one entry.
+    #[test]
+    #[ignore = "daily"]
+    fn a_hopper_keeps_one_cooldown_at_every_alias() {
+        #[derive(Debug)]
+        struct RepeatX4;
+        impl horizon_core::chunk_alias::ChunkAlias for RepeatX4 {
+            fn stored(&self, cx: i32, cz: i32) -> [i32; 2] {
+                [cx.rem_euclid(4), cz]
+            }
+        }
+        with_game(|game| {
+            game.world
+                .set_alias(horizon_core::chunk_alias::LevelAlias::new(Some(
+                    std::sync::Arc::new(RepeatX4),
+                )));
+            let pos = hopper_under_a_resting_item(game, 1);
+            game.hoppers_catch_items(&FxHashMap::from_iter([(2, None)]));
+            let alias = (pos.0 + 64, pos.1, pos.2);
+            assert_eq!(game.hopper_cooldown(alias), 8);
+            game.tick_hopper(alias);
+            assert_eq!(game.hopper_cooldown(pos), 7);
+            assert_eq!(game.hoppers.len(), 1);
+        });
     }
 
     /// An item resting in the bowl that ran its tick without moving is caught
@@ -2730,6 +2837,7 @@ mod brewing_fuel_transfer_tests {
                     None,
                     [false; 3],
                     false,
+                    false,
                 )
             },
         );
@@ -2832,7 +2940,10 @@ mod brewing_fuel_transfer_tests {
             for ((x, y, z), state) in [(west, west_state), (east, enabled)] {
                 game.world.set(x, y, z, state).unwrap();
                 game.world.set(x, y + 1, z, stone).unwrap();
-                game.hoppers.insert((x, y, z), HopperState::default());
+                game.hoppers.insert(
+                    game.world.block_entities.stored((x, y, z)),
+                    HopperState::default(),
+                );
                 game.world
                     .block_entities
                     .insert((x, y, z), BlockEntity::Chest(vec![None; HOPPER_SLOTS]));
@@ -3101,6 +3212,7 @@ mod item_column_tests {
             needs_sync: false,
             stuck: Vec3::ZERO,
             was_touching_water: false,
+            size_answer: None,
         }
     }
     /// `hopper_suck`'s test: some item box meets the hopper's SUCK_AABB.
@@ -3241,6 +3353,43 @@ mod mod_container_tests {
     use horizon_core::geometry::Direction;
     use std::sync::Arc;
 
+    /// A table written for the block facing north, read at each facing, lands where vanilla's
+    /// observer blockstate turns its north-facing model's faces (`y` 90/180/270 for
+    /// east/south/west, `x` 270 for up, `x` 90 for down): front, back and top as below, each
+    /// remaining side one of the table's four others, none twice.
+    #[test]
+    fn a_north_written_table_turns_as_the_observer_model() {
+        use Direction::{Down, East, North, South, Up, West};
+        let mut table = [""; 6];
+        table[North as usize] = "front";
+        table[South as usize] = "back";
+        table[Up as usize] = "top";
+        table[Down as usize] = "bottom";
+        table[West as usize] = "left";
+        table[East as usize] = "right";
+        // (facing, front, back, top, bottom), from observer.json; left and right follow.
+        for (facing, front, back, top, bottom) in [
+            (North, North, South, Up, Down),
+            (East, East, West, Up, Down),
+            (South, South, North, Up, Down),
+            (West, West, East, Up, Down),
+            (Up, Up, Down, South, North),
+            (Down, Down, Up, North, South),
+        ] {
+            let turned = super::turned_faces(&table, facing);
+            assert_eq!(turned[front as usize], "front", "{facing:?}");
+            assert_eq!(turned[back as usize], "back", "{facing:?}");
+            assert_eq!(turned[top as usize], "top", "{facing:?}");
+            assert_eq!(turned[bottom as usize], "bottom", "{facing:?}");
+            let mut seen = turned.to_vec();
+            seen.sort_unstable();
+            assert_eq!(seen, ["back", "bottom", "front", "left", "right", "top"]);
+        }
+        // The machine's own left (west while it faces north) is north when it faces east: the
+        // model's west face turned by `y` 90.
+        assert_eq!(super::turned_faces(&table, East)[North as usize], "left");
+    }
+
     /// A mod's container reaches the slots its block names for each face;
     /// without a face, every slot.
     #[test]
@@ -3258,6 +3407,7 @@ mod mod_container_tests {
                 inputs: vec![0, 1],
                 outputs: vec![2],
                 menu: None,
+                facing: None,
             })),
         };
         assert_eq!(
